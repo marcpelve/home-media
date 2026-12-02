@@ -3,7 +3,7 @@
 Lightweight native Windows media app to replace Kodi.
 Design: PLAN.md  ·  Detailed log: STATE.md  ·  Latest handoff: HANDOFF.md  ·  This file: phase checklist.
 
-**All build phases done. Current release: v0.2.1 (2026-11-15). Remaining: clean-machine installer run + end-to-end updater test.**
+**All build phases done. Current release: v0.2.1 (2026-11-15); v0.2.2 (logging, bundled mpv, Drive sign-in recovery) is in PR #2. Remaining: release v0.2.2 from CI, then test it on the second PC.**
 
 ## Phases
 
@@ -25,6 +25,8 @@ Design: PLAN.md  ·  Detailed log: STATE.md  ·  Latest handoff: HANDOFF.md  · 
       installer, .sig files, updater zip and latest.json
 - [x] v0.2.1 (2026-11-15) - Torbox resolve fix, download path fix, Failed
       downloads UI, Stop-only player with download speed
+- [ ] v0.2.2 (PR #2) - file logging, bundled mpv, survive + recover from an
+      expired Drive sign-in, stale-frontend build fix
 
 ## Cloud-storage sync (PLAN.md S16) - complete
 
@@ -50,6 +52,8 @@ Design: PLAN.md  ·  Detailed log: STATE.md  ·  Latest handoff: HANDOFF.md  · 
 - [x] TMDB + Torbox keys in-app (validated, stored in the settings table, .env fallback)
 - [x] Trakt sign-in + Import from Trakt
 - [x] Drive Connect + Sync now + last-sync / pending readout
+- [x] Drive sign-in recovery: Reconnect / Disconnect, top-bar Google Drive dot,
+      cancel-aware browser callback (PR #2)
 - [x] Service-health dots in the top bar, poster-cache readout + clear, update check
 
 ## Security
@@ -58,12 +62,22 @@ Design: PLAN.md  ·  Detailed log: STATE.md  ·  Latest handoff: HANDOFF.md  · 
 - [x] Browser-origin allowlist: CORS limited to the Tauri webview + local dev
       origins; requests with a foreign Origin get 403
 
+## Diagnostics + packaging
+
+- [x] Packaged backend + shell log to %LOCALAPPDATA%\HomeMedia\logs (PR #2)
+- [x] mpv bundled in the installer (pinned shinchiro build, sha256-checked) (PR #2)
+- [x] Frontend assets content-hashed so the webview can't serve stale JS/CSS (PR #2)
+
 ## Open
 
 - [ ] Clean-machine installer run (needs the user - see STATE.md handoff)
 - [ ] In-app updater tested end-to-end (install older build -> update)
 - [ ] Test v0.2.1 downloads end-to-end + failed-downloads UI (HANDOFF.md)
-- [ ] Re-run the full backend suite after `abd0015` (and with test_cors.py)
+- [ ] Merge PR #2, tag v0.2.2 (CI build), install it on the second PC and
+      read its logs; reconnect Drive there
+- [ ] Publish the Google OAuth consent screen (Testing -> In production) to
+      stop the 7-day sign-in expiry
+- [ ] Bump the pinned mpv build when shinchiro prunes it (CI fails loudly)
 - [ ] Known: intermittent ctypes access violation when seeking during playback (mpv.py)
 
 ## Legend

@@ -1,79 +1,93 @@
 # Project Handoff: home-media
 
-**Date:** 2026-11-27
-**Branch:** fix/cors-and-docs (from main @ 916bf07, v0.2.1)
+**Date:** 2026-12-01
+**Branch:** `feat/logging-bundle-mpv` -> PR #2 (from main @ 6e27745, which has
+the CORS lockdown from PR #1)
 
-## Done
-- CORS locked down (backend/app/main.py). The wildcard is gone: CORS allows only
-  `tauri://localhost`, `http(s)://tauri.localhost` (the Tauri v2 webview) and
-  `http(s)://localhost|127.0.0.1[:port]` (dev servers). A new
-  `reject_foreign_origins` middleware returns 403 for any request whose
-  Origin header is not on that list. Without it, CORS would still let
-  body-less "simple" POSTs from any web page run. Requests with no Origin are unaffected.
-- New `backend/tests/test_cors.py` covers the allowed origins, the refused ones
-  (look-alike hosts, `null`), a foreign POST /play/quit blocked, no-Origin
-  requests, and the webview preflight.
-- Refreshed the stale docs: README (Drive sync, one-time Trakt import, desktop/
-  layout), AGENTS (desktop/ not frontend/, Python versions, origin allowlist
-  rule, the piratebay.py exception), PLAN (status + "As built" notes), PROGRESS
-  (rewritten to current state), STATE (v0.2.0 / v0.2.1 / CORS entries,
-  resolved sections marked).
+## Where things stand
+- PR #1 (CORS lockdown + doc refresh) is merged. On the dev PC, 228 tests
+  passed and the app works against the locked-down backend (every request 200 OK).
+- PR #2 is ready to merge. It was verified on the dev PC: 240 tests passed,
+  a local PyInstaller + Tauri build was made, and the app was launched with
+  port 8790 free so the bundled backend actually ran. The user reconnected
+  Drive in the rebuilt app; it synced with nothing pending and no error.
 
-## Logging + bundled mpv (branch feat/logging-bundle-mpv, 2026-12-01)
-- **Packaged backend logs to `%LOCALAPPDATA%\HomeMedia\logs\backend.log`**
-  (rotating, 2 MB x 4). That covers startup info, data paths, the mpv path
-  and whether it was found, uvicorn errors including bind failures, print()
-  output, uncaught exceptions in any thread, and refused-origin requests.
-  Per-request access lines are off. The code is `backend/app/logsetup.py`,
-  called from `server.py` in frozen builds only (dev uvicorn keeps the console).
-- **The shell logs to `shell.log` in the same folder:** whether it reused :8790
-  or started the bundled backend, the backend path and pid, "executable not
-  found" (likely antivirus), spawn errors, and an early backend exit in the
-  first 30 s.
-- **mpv is bundled:** `release.yml` downloads a pinned, sha256-checked
-  shinchiro build into `resources/home-media/mpv.exe`, which is where the
-  packaged backend already looked. shinchiro prunes old releases, so the pin
-  will eventually 404 and need a bump, or a mirror in this repo's releases.
-  `build-tauri.bat` copies `C:\ai\mpv\mpv.exe` for local builds.
-- **The new logs found a real launch bug on the dev PC on the first try.**
-  The bundled backend exited at startup (code 3) because Google refused the
-  stored Drive refresh token (`token endpoint 400`). `make_cloud_backend`
-  raised inside the startup lifespan and aborted it. Being offline with an
-  expired access token did the same, and the 5-minute sync loop died silently
-  for the same reason. Fixed: a refused refresh token now logs, stores a
-  `drive_auth_error` "reconnect Drive" message (shown in the Sync panel with a
-  **Reconnect Drive** button, and cleared when new tokens arrive), and the app
-  runs without sync. Network errors are just logged. Startup and the loop now
-  guard all cloud errors. This is very likely what broke the second PC.
-  Refresh tokens dying after 7 days usually means the Google OAuth consent
-  screen is still in "Testing" publishing status. Publishing it ("In
-  production"; unverified is fine for personal use) stops the weekly expiry.
-- To diagnose the second PC: install the next CI build, launch it, then read
-  `%LOCALAPPDATA%\HomeMedia\logs\shell.log` and `backend.log`.
+## What PR #2 does
+- **File logging** to `%LOCALAPPDATA%\HomeMedia\logs\`:
+  - `backend.log` (`backend/app/logsetup.py`, frozen builds only): rotating,
+    2 MB x 4. Covers startup info, data paths, the mpv path and whether it was
+    found, the Drive sign-in state, uvicorn errors including bind failures,
+    print()/stderr output, uncaught exceptions in any thread, and refused
+    origins. Access lines are off.
+  - `shell.log` (`lib.rs`): reuse of :8790 vs starting the bundled backend, a
+    missing backend exe (antivirus), spawn errors, and an early backend exit in
+    the first 30 s.
+- **mpv bundled.** It had never shipped, so playback only worked on the dev
+  PC through the `C:/ai/mpv` fallback. `release.yml` now downloads a pinned,
+  sha256-checked shinchiro build next to the backend, and `build-tauri.bat`
+  copies the local mpv.
+- **Root cause of "window opens, backend doesn't start"** (very likely the
+  second PC): Google refused the stored Drive refresh token
+  (`token endpoint 400`), which raised out of the startup lifespan, so the
+  backend exited with code 3. Offline + expired access token did the same, and
+  both also killed the 5-minute sync loop. Now a refused refresh pauses sync
+  and stores `drive_auth_error`; network errors are only logged; startup and
+  the loop guard every cloud error.
+- **Signing back in works.** On main there was no way back: "connected" was
+  shown for dead tokens, with no reconnect or disconnect. Now:
+  - `/drive/status` has `needs_reconnect`, `pending` and `connect_error`.
+  - The browser callback ends the attempt on success, cancel
+    (`?error=access_denied`) or error, and shows a readable page. A stale link
+    doesn't clobber a newer attempt.
+  - New `POST /drive/disconnect` keeps the client credentials and the
+    HomeMedia folder.
+  - Sync panel: an amber message with Reconnect Drive / Disconnect; a healthy
+    connection still offers Reconnect / Disconnect links. A successful
+    reconnect syncs straight away.
+  - A top-bar **Google Drive** dot appears when the sign-in dies.
+- **Stale frontend in builds fixed.** `build-tauri.bat` never refreshed
+  `desktop/dist` (`beforeBuildCommand` is empty), and WebView2 cached
+  `main.js?v=2`, so local builds (and likely installed updates) ran old JS.
+  `build-tauri.bat` now runs `npm run build`, and `desktop/scripts/build.cjs`
+  stamps content hashes onto `main.js` / `styles.css`.
 
-## Verify before merging
-1. Run the full suite on the dev box:
-   `backend/.venv/Scripts/python -m pytest backend/tests -q`
-   (test_cors.py has NOT been run yet - it was written in an environment
-   without FastAPI).
-2. Launch the installed or dev build and confirm the app still loads data. If the
-   webview's origin is something other than `http://tauri.localhost`, every
-   request will 403. In that case, check DevTools -> Network for the Origin
-   header and add it to `ALLOWED_ORIGINS`.
-3. Connect Drive once (or re-run Sync now) to confirm the OAuth callback still works.
+## Next steps
+1. Merge PR #2 and push tag `v0.2.2`. Let CI build and publish; don't
+   upload a local build (v0.2.1's `setup.exe` was a local Python 3.14 build
+   that didn't match its `.sig` / `latest.json`).
+2. On the second PC: install v0.2.2, launch it, and reconnect Drive if the
+   amber dot shows. If anything still fails, read
+   `%LOCALAPPDATA%\HomeMedia\logs\shell.log`, then `backend.log`.
+3. Publish the Google OAuth consent screen (Testing -> In production;
+   unverified is fine for personal use) to stop the ~7-day sign-in expiry.
+4. When the pinned mpv 404s (shinchiro prunes old releases), bump
+   `MPV_URL` / `MPV_SHA256` in `release.yml`. The API lists each asset's sha256
+   `digest`. Alternatively, mirror the archive in this repo's releases.
+5. Review backlog: `claude/repo-review-2026-11-28.md` in the HomeMedia
+   project. Its first batch is the mpv command lock (likely the seek crash),
+   Torbox negative-cache TTL, download progress throttling, the updater
+   endpoint `{filename}` placeholder, pinning Python dependencies, and a test
+   workflow.
+6. Still open from before: clean-machine installer run, in-app updater
+   end-to-end test, v0.2.1 downloads / Failed-downloads UI test, optional
+   Host-header check.
 
-## Next steps (carried over)
-1. Test the v0.2.1 installer: downloads end-to-end and the Failed-downloads UI.
-2. Clean-machine installer run + in-app updater end-to-end test.
-3. Optional hardening: a Host-header check (127.0.0.1 / localhost) to block
-   DNS-rebinding. It needs "testserver" allowed for TestClient.
-
-## Resolved since the last handoff
-- `desktop/src-tauri/build-tauri.bat` is committed (it landed in 8c843d5).
+## Gotchas learned this session
+- `desktop.exe` reuses **anything** on 127.0.0.1:8790. Stop the dev uvicorn
+  before testing the bundled backend. `shell.log` says which one ran.
+- The dev uvicorn uses `data/` in the repo, while the packaged backend uses
+  `%LOCALAPPDATA%\HomeMedia`. They have different DBs, so different Drive
+  tokens and settings.
+- When git runs from a Linux shell against this Windows checkout, pass
+  `-c core.autocrlf=true`. Otherwise every file shows as modified (CRLF).
 
 ## References
-- Local DB: `%LOCALAPPDATA%\HomeMedia\home_media.db` (the settings table holds
-  Torbox/TMDB/Drive credentials, so never commit or print the values).
-- Release: push a `v*.*.*` tag, and `.github/workflows/release.yml` builds, signs and publishes.
-- Build: `cd desktop/src-tauri && cmd.exe /c build-tauri.bat`.
-- PyInstaller: `cd backend && .venv/Scripts/python -m PyInstaller backend.spec --clean -y`.
+- Data + DB (installed app): `%LOCALAPPDATA%\HomeMedia\` (the settings table
+  holds Torbox/TMDB/Drive credentials; never commit or print them).
+- Logs: `%LOCALAPPDATA%\HomeMedia\logs\{shell,backend}.log`.
+- Release: push a `v*.*.*` tag; `.github/workflows/release.yml` builds, bundles
+  mpv, signs and publishes.
+- Local build: PyInstaller (`cd backend && .venv/Scripts/python -m PyInstaller
+  backend.spec --noconfirm --distpath dist`), copy `backend/dist/home-media` to
+  `desktop/src-tauri/resources/home-media`, then
+  `cd desktop/src-tauri && cmd.exe /c build-tauri.bat`.

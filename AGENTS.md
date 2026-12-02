@@ -15,12 +15,18 @@ Full design: PLAN.md. Detailed log: STATE.md. Latest handoff: HANDOFF.md.
 - backend/    Python FastAPI app (the brain). Entry: backend/app/main.py
 - desktop/    Tauri v2 native shell. Frontend is vanilla JS/CSS/HTML in
               desktop/src/ (main.js, no framework, no bundler);
-              `npm run build` copies src/ -> dist/. Rust shell (sidecar
-              spawn/kill, updater) in desktop/src-tauri/src/lib.rs.
+              `npm run build` (desktop/scripts/build.cjs) copies src/ ->
+              dist/ and stamps content hashes on main.js/styles.css in
+              index.html. Rust shell (sidecar spawn/kill, shell.log,
+              updater) in desktop/src-tauri/src/lib.rs.
 - data/       runtime (dev): SQLite DB, caches, downloads (gitignored).
               The installed app uses %LOCALAPPDATA%\HomeMedia instead.
 - backend/.env  secrets - gitignored. NEVER commit, NEVER print, NEVER sync.
-- .github/workflows/release.yml  tag `v*.*.*` -> build, sign, publish.
+- .github/workflows/release.yml  tag `v*.*.*` -> build, bundle pinned mpv,
+              sign, publish.
+- Logs (installed app): %LOCALAPPDATA%\HomeMedia\logs\shell.log + backend.log
+              (backend/app/logsetup.py; frozen builds only - dev uvicorn
+              logs to the console).
 
 ## Python
 - Python 3.14 on this box (the plan said 3.11); CI builds with 3.12. Both
@@ -29,6 +35,20 @@ Full design: PLAN.md. Detailed log: STATE.md. Latest handoff: HANDOFF.md.
 - Install deps:  backend/.venv/Scripts/pip install -r backend/requirements.txt
 - Run backend:   from backend/ ->  .venv/Scripts/python -m uvicorn app.main:app --host 127.0.0.1 --port 8790
 - Run tests:     backend/.venv/Scripts/python -m pytest backend/tests -q
+
+## Building & testing the packaged app
+- Releases come from CI only (tag push). Never upload a local build to a
+  GitHub release - v0.2.1's setup.exe was a local Python 3.14 build that
+  didn't match its updater files.
+- Local build: PyInstaller (backend.spec) -> copy backend/dist/home-media to
+  desktop/src-tauri/resources/home-media -> desktop/src-tauri/build-tauri.bat
+  (it runs `npm run build` and bundles C:\ai\mpv\mpv.exe).
+- desktop.exe REUSES anything already on 127.0.0.1:8790. "Works on the dev
+  PC" proves nothing about the bundled backend unless the dev uvicorn was
+  stopped first. Check shell.log: "started backend pid ..." vs "reusing".
+- Don't hand-bump `?v=` in index.html; the build stamps content hashes.
+- Cloud sync is optional: nothing Drive-related may raise out of startup or
+  the sync loop (an expired sign-in once killed the backend at launch).
 
 ## Backend API (local, loopback only)
 - Health:  GET http://127.0.0.1:8790/health
