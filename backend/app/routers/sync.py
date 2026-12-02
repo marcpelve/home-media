@@ -11,7 +11,7 @@ import sqlite3
 
 from fastapi import APIRouter, Request
 
-from app.drive_auth import effective_backend, make_cloud_backend
+from app.drive_auth import DRIVE_AUTH_ERROR_KEY, effective_backend, make_cloud_backend
 from app.sync import pending_push_count, sync_all_cloud
 
 router = APIRouter(prefix="/sync", tags=["sync"])
@@ -36,7 +36,8 @@ async def sync(request: Request) -> dict:
     # is incomplete; report "not configured" instead of erroring the route.
     backend = await asyncio.to_thread(make_cloud_backend, _db_path(request))
     if backend is None:
-        return {"pushed": 0, "pulled": 0, "error": "sync not configured"}
+        reason = _settings(request).get(DRIVE_AUTH_ERROR_KEY) or "sync not configured"
+        return {"pushed": 0, "pulled": 0, "error": reason}
     # to_thread: blocking sqlite (and, later, blocking Drive calls) off the
     # event loop.
     return await asyncio.to_thread(sync_all_cloud, backend, _db_path(request))

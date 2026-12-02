@@ -2114,7 +2114,14 @@ async function loadSyncStatus() {
   html += '<p class="muted">Device: ' + esc(s.device_id || "") + '</p>';
 
   // 2. Drive
-  if (s.drive_connected) {
+  if (s.drive_connected && s.drive_auth_error) {
+    // Google refused the stored sign-in (expired/revoked): sync is paused
+    // until the user reconnects. Same button id as the first-time connect,
+    // so the existing handler runs the OAuth flow again.
+    html += '<p class="muted">Drive: ' + esc(s.drive_auth_error) + '</p>' +
+      '<button class="btn" id="sync-drive-connect">Reconnect Drive</button>' +
+      '<p class="trakt-msg muted" id="sync-connect-msg"></p>';
+  } else if (s.drive_connected) {
     let driveLine = "Drive: connected &check;";
     if (d && d.expires_at) {
       driveLine += ' &mdash; token expires ' + new Date(d.expires_at * 1000).toLocaleString();

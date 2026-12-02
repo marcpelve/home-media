@@ -12,6 +12,8 @@ import pytest
 
 from app.db import init_db
 from app.drive_auth import (
+    DRIVE_AUTH_ERROR_KEY,
+    DRIVE_REAUTH_MESSAGE,
     DRIVE_SCOPE,
     REDIRECT_URI,
     DriveAuthError,
@@ -467,3 +469,52 @@ def test_settings_view_device_defaults_to_username(db: str, monkeypatch):
 
     monkeypatch.delenv("USERNAME", raising=False)
     assert view(db)["device_id"] == "default"
+
+
+# ---------------------------------------------------------------------------
+# Tests: a dead Drive sign-in must never stop the backend
+# ---------------------------------------------------------------------------
+
+def _expired_drive_session(db: str) -> None:
+    _set(db, "storage_backend", "drive")
+    _set(db, "drive_root_folder_id", "folder_123")
+    _set(db, "drive_access_token", "at_old")
+    _set(db, "drive_access_expires_at", str(time.time() - 10))
+    _set(db, "drive_refresh_token", "rt_revoked")
+    _set(db, "drive_client_id", FAKE_CLIENT_ID)
+    _set(db, "drive_client_secret", FAKE_CLIENT_SECRET)
+
+
+def test_make_cloud_backend_refused_refresh_returns_none(db: str):
+    """Google rejects the refresh token (400 invalid_grant) -> None plus a
+    reconnect message; previously this raised and aborted backend startup."""
+    _expired_drive_session(db)
+    transport = _make_token_handler(
+        token_response=httpx.Response(400, json={"error": "invalid_grant"})
+    )
+    backend = make_cloud_backend(db, client=httpx.Client(transport=transport))
+    assert backend is None
+    assert _get(db, DRIVE_AUTH_ERROR_KEY) == DRIVE_REAUTH_MESSAGE
+
+
+def test_make_cloud_backend_offline_refresh_returns_none(db: str):
+    """Network failure during refresh (offline) -> None, no reconnect
+    message (it's transient)."""
+    _expired_drive_session(db)
+
+    def offline(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("no network", request=request)
+
+    client = httpx.Client(transport=httpx.MockTransport(offline))
+    assert make_cloud_backend(db, client=client) is None
+    assert not _get(db, DRIVE_AUTH_ERROR_KEY)
+
+
+def test_new_tokens_clear_reconnect_message(db: str):
+    """A successful refresh/reconnect clears the reconnect message."""
+    _expired_drive_session(db)
+    _set(db, DRIVE_AUTH_ERROR_KEY, DRIVE_REAUTH_MESSAGE)
+    transport = _make_token_handler()  # 200 with TOKEN_OK
+    backend = make_cloud_backend(db, client=httpx.Client(transport=transport))
+    assert isinstance(backend, DriveBackend)
+    assert _get(db, DRIVE_AUTH_ERROR_KEY) == ""
