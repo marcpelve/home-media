@@ -1,6 +1,6 @@
 @echo off
-rem Local release build: runs npx tauri build inside a proper MSVC environment
-rem (fixes linker PATH shadowing in git-bash).
+rem Local release build: refreshes desktop\dist from src, then runs npx tauri build
+rem inside a proper MSVC environment (fixes linker PATH shadowing in git-bash).
 rem
 rem Before building, makes sure mpv.exe is bundled next to the backend in
 rem resources\home-media (the packaged backend looks for it there). Source:
@@ -21,5 +21,12 @@ if exist "%MPV_SOURCE%" (
 ) else (
   echo WARNING: %MPV_SOURCE% not found - this build will have no bundled mpv.
 )
+
+rem tauri.conf.json has no beforeBuildCommand, so without this step a local
+rem build silently bundles whatever stale frontend is in desktop\dist.
+rem (CI runs the same npm script in its own step.)
+pushd ..
+call npm run build
+popd
 
 npx tauri build %*
