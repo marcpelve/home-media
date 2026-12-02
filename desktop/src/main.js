@@ -354,25 +354,30 @@ document.getElementById("power").addEventListener("click", exitAndSync);
 // it; "Open Settings" jumps to and highlights the relevant panel. Nothing
 // renders when every service is healthy. Driven by the three /status endpoints
 // (they read the in-app settings table, so no external calls — stays light).
-let svcStatus = null; // { tmdb: bool, torbox: bool, trakt: bool }
+let svcStatus = null; // { tmdb: bool, torbox: bool, trakt: bool, drive: bool }
 let updateAvailable = false;
 
 const SVC_MESSAGES = {
   tmdb: { name: "TMDB", msg: "Not configured. Add your token to enable metadata (trending, posters, titles)." },
   torbox: { name: "Torbox", msg: "Not connected. Add your key to enable debrid downloads." },
   trakt: { name: "Trakt", msg: "Not signed in. Sign in to sync watch history and continue-watching." },
+  drive: { name: "Google Drive", msg: "Sign-in expired. Reconnect Drive to resume syncing watch progress between PCs.", panel: "sync-panel" },
 };
 
 async function getServiceStatus() {
-  const [tmdb, torbox, trakt] = await Promise.allSettled([
+  const [tmdb, torbox, trakt, drive] = await Promise.allSettled([
     api("/tmdb/status"),
     api("/sources/status"),
     api("/trakt/status"),
+    api("/drive/status"),
   ]);
   svcStatus = {
     tmdb: tmdb.status === "fulfilled" && tmdb.value.configured,
     torbox: torbox.status === "fulfilled" && torbox.value.configured,
     trakt: trakt.status === "fulfilled" && trakt.value.authenticated,
+    // Drive is optional: no dot when it was never connected, only when a
+    // connected sign-in has died (otherwise sync just quietly stops).
+    drive: !(drive.status === "fulfilled" && drive.value.needs_reconnect),
   };
   return svcStatus;
 }
@@ -386,7 +391,7 @@ function renderServiceStatus() {
   if (!wrap) return;
   wrap.innerHTML = "";
   if (!svcStatus) return;
-  for (const key of ["tmdb", "torbox", "trakt"]) {
+  for (const key of ["tmdb", "torbox", "trakt", "drive"]) {
     if (svcStatus[key]) continue; // healthy -> no dot
     const m = SVC_MESSAGES[key];
     const dot = el("span", "svc-dot");
@@ -395,7 +400,7 @@ function renderServiceStatus() {
     tip.innerHTML =
       "<strong>" + m.name + "</strong>" +
       '<span class="svc-msg">' + m.msg + "</span>" +
-      '<button class="svc-fix" data-panel="' + key + '-panel">Open Settings</button>';
+      '<button class="svc-fix" data-panel="' + (m.panel || key + "-panel") + '">Open Settings</button>';
     dot.appendChild(tip);
     wrap.appendChild(dot);
   }
@@ -2116,17 +2121,19 @@ async function loadSyncStatus() {
   // 2. Drive
   if (s.drive_connected && s.drive_auth_error) {
     // Google refused the stored sign-in (expired/revoked): sync is paused
-    // until the user reconnects. Same button id as the first-time connect,
-    // so the existing handler runs the OAuth flow again.
-    html += '<p class="muted">Drive: ' + esc(s.drive_auth_error) + '</p>' +
-      '<button class="btn" id="sync-drive-connect">Reconnect Drive</button>' +
+    // until the user signs in again. Same button id as the first-time
+    // connect, so one handler runs the browser flow for both.
+    html += '<p class="sync-warn">Drive: ' + esc(s.drive_auth_error) + '</p>' +
+      '<button class="btn" id="sync-drive-connect">Reconnect Drive</button> ' +
+      '<a href="#" id="sync-drive-disconnect" class="creds-toggle">Disconnect</a>' +
       '<p class="trakt-msg muted" id="sync-connect-msg"></p>';
   } else if (s.drive_connected) {
-    let driveLine = "Drive: connected &check;";
-    if (d && d.expires_at) {
-      driveLine += ' &mdash; token expires ' + new Date(d.expires_at * 1000).toLocaleString();
-    }
-    html += '<p class="muted">' + driveLine + '</p>';
+    // Reconnect stays available even when things look healthy: Google can
+    // revoke a sign-in at any time, and the app only notices on next sync.
+    html += '<p class="muted">Drive: connected &check; &mdash; ' +
+      '<a href="#" id="sync-drive-connect" class="creds-toggle">Reconnect</a> &middot; ' +
+      '<a href="#" id="sync-drive-disconnect" class="creds-toggle">Disconnect</a></p>' +
+      '<p class="trakt-msg muted" id="sync-connect-msg"></p>';
   } else {
     html += '<button class="btn" id="sync-drive-connect">Connect Drive</button>' +
       '<p class="trakt-msg muted" id="sync-connect-msg"></p>';
@@ -2189,13 +2196,21 @@ async function loadSyncStatus() {
     } catch (e) { if (msg) msg.textContent = "Save failed: " + e.message; }
   });
 
-  // Drive connect. While the browser flow is in flight the button is
-  // disabled and a "cancel" link stops the wait; timeout also re-renders
-  // the panel clean so Connect Drive is always usable again.
+  // Drive connect / reconnect. While the browser flow is in flight the
+  // button is disabled and a "cancel" link stops the wait; timeout also
+  // re-renders the panel clean so the button is always usable again.
+  // The wait ends when the attempt is no longer pending (the callback
+  // clears it on success AND on failure), not when tokens exist: on a
+  // reconnect the old tokens are still stored, so "connected" was true
+  // before the user had even signed in.
   let pollTimer = null;
   const stopPoll = () => { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } };
   const connBtn = document.getElementById("sync-drive-connect");
-  if (connBtn) connBtn.addEventListener("click", async () => {
+  if (connBtn) connBtn.addEventListener("click", async (ev) => {
+    ev.preventDefault(); // the healthy-state Reconnect is a link
+    // A link can't be disabled, so guard against starting two flows.
+    if (connBtn.dataset.busy) return;
+    connBtn.dataset.busy = "1";
     const msg = document.getElementById("sync-connect-msg");
     connBtn.disabled = true;
     if (msg) msg.textContent = "Starting\u2026";
@@ -2212,27 +2227,50 @@ async function loadSyncStatus() {
           loadSyncStatus();
         });
       }
-      // Poll /drive/status every ~2s for up to ~120s
+      // Poll /drive/status every ~2s for up to ~3 min (Google's screens,
+      // account picker and "unverified app" warning take a while).
       let attempts = 0;
       pollTimer = setInterval(async () => {
         attempts++;
-        if (attempts > 60) {
+        if (attempts > 90) {
           stopPoll();
           loadSyncStatus();
           return;
         }
         try {
           const st = await api("/drive/status");
-          if (st.connected) {
-            stopPoll();
+          if (st.pending) return; // still in the browser
+          stopPoll();
+          await loadSyncStatus();
+          refreshSvcStatus();
+          const m = document.getElementById("sync-connect-msg");
+          if (st.connect_error) {
+            if (m) m.textContent = st.connect_error;
+          } else if (st.connected && !st.needs_reconnect) {
+            if (m) m.textContent = "Drive connected. Syncing\u2026";
+            // Sync right away so the other PC's progress shows up now,
+            // not on the next 5-minute tick.
+            try { await api("/sync", { method: "POST" }); } catch (_) {}
             loadSyncStatus();
           }
         } catch (_) { /* keep polling */ }
       }, 2000);
     } catch (e) {
       connBtn.disabled = false;
+      delete connBtn.dataset.busy;
       if (msg) msg.textContent = "Connect failed: " + e.message;
     }
+  });
+
+  // Drive disconnect: forget the stored sign-in (nothing on Drive changes).
+  const discLink = document.getElementById("sync-drive-disconnect");
+  if (discLink) discLink.addEventListener("click", async (e) => {
+    e.preventDefault();
+    if (!confirm("Disconnect Google Drive? Watch progress stops syncing between PCs until you connect again. Nothing in your Drive is deleted.")) return;
+    try { await api("/drive/disconnect", { method: "POST" }); } catch (_) {}
+    stopPoll();
+    await loadSyncStatus();
+    refreshSvcStatus();
   });
 
   // Sync now

@@ -471,6 +471,8 @@ select.focused { outline: 2px solid #fff; outline-offset: 2px; }
 }
 .trakt-auth-flow { margin-top: 14px; }
 .trakt-msg { font-size: 13px; min-height: 1em; margin-top: 10px; }
+/* Drive sign-in expired: sync is paused until the user reconnects. */
+.sync-warn { color: #f0b429; font-size: 14px; }
 .key-input {
   width: 100%;
   box-sizing: border-box;
