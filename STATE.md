@@ -484,6 +484,42 @@ Full design: PLAN.md. This file tracks multi-session progress.
   tests/test_cors.py. Not yet run on the dev box. Also refreshed stale docs
   (README, AGENTS, PLAN as-built notes, PROGRESS, this file).
 
+- (2026-12-01) PR #1 (CORS) merged into main and verified on the dev PC:
+  228 tests passed, and the app made only 200 OK requests against the
+  CORS-locked dev backend.
+- (2026-12-01) Branch feat/logging-bundle-mpv (PR #2), verified on the dev PC
+  (240 tests passed, local PyInstaller + Tauri build, launched with port 8790
+  free so the bundled backend actually ran):
+  - Packaged backend logs to %LOCALAPPDATA%\HomeMedia\logs\backend.log
+    (app/logsetup.py: rotating, stdout/stderr, uncaught exceptions, bind
+    errors, refused origins; access log off). Shell logs to shell.log (reuse vs
+    spawn, missing exe, spawn errors, early exit in the first 30 s).
+  - mpv was never bundled. The packaged backend looked for mpv.exe next to
+    itself, and only the dev PC worked (C:/ai/mpv fallback). release.yml now
+    bundles a pinned, sha256-checked shinchiro build. build-tauri.bat copies
+    the local mpv.
+  - ROOT CAUSE of "frontend opens, backend doesn't start" (very likely the
+    second PC): the logs showed the bundled backend exiting at startup (code 3)
+    because Google refused the stored Drive refresh token
+    (`token endpoint 400`), which raised out of the lifespan. Offline +
+    expired access token did the same, and both killed the 5-min sync loop.
+    Fixed: refused refresh -> sync paused + `drive_auth_error`; network errors
+    are logged only; startup and loop guard all cloud errors.
+  - Signing back in didn't work. /drive/status said "connected" for dead
+    tokens, there was no reconnect or disconnect, and the first Reconnect
+    button stopped polling immediately. Now: /drive/status has
+    needs_reconnect, pending and connect_error; the callback ends the attempt
+    on success, cancel or error; POST /drive/disconnect added; Sync panel has
+    Reconnect/Disconnect; a top-bar Google Drive dot appears when the sign-in
+    dies. The user reconnected on the dev PC: synced, nothing pending, no error.
+  - Local builds were running a stale frontend. build-tauri.bat never refreshed
+    desktop/dist (beforeBuildCommand is empty), and WebView2 cached main.js?v=2.
+    build-tauri.bat now runs `npm run build`, and desktop/scripts/build.cjs
+    stamps content hashes onto main.js/styles.css.
+  - Found along the way: v0.2.1's release setup.exe was a local Python 3.14
+    build, not the CI build its .sig/latest.json describe. Releases come from
+    CI only from now on.
+
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 
 RESOLVED by v0.2.0 (2026-11-14): the workflow now builds, signs and

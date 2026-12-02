@@ -339,6 +339,10 @@ Library screen for offline content and a 10-foot keyboard focus layer.)
   a middleware returns 403 for any request carrying a foreign Origin (CORS
   by itself would still let 'simple' POSTs execute).
 - mpv child process; IPC over a local socket (not network).
+- As built (v0.2.2): the packaged backend and shell log to
+  %LOCALAPPDATA%\HomeMedia\logs (no secrets; access lines off), so failed
+  starts on other PCs are diagnosable. mpv ships in the installer (pinned,
+  sha256-checked build) next to the backend exe.
 - Vendor Cocoscrapers read-only; no exec of untrusted input.
 
 ## 13. Build plan (each phase = one worktree + one fresh `opencode run`)
@@ -495,6 +499,14 @@ P-M7 Rollback / safety (runbook)
   - Trakt kept: the client (device-flow auth) and the one-time import
     (P-M5) remain; the removed ongoing-sync code is recoverable verbatim
     from git history (the parent of f752580).
+
+  As built (v0.2.2): a Google-refused refresh token (revoked, or the 7-day
+    expiry of an OAuth app left in "Testing") no longer raises: sync pauses,
+    `drive_auth_error` is stored, and the UI shows a top-bar Google Drive dot
+    plus Reconnect Drive / Disconnect in Settings -> Sync. Network errors during
+    refresh are transient and only logged. Startup and the sync loop guard
+    every cloud error. The browser callback ends a pending sign-in on success,
+    cancel or error (`/drive/status` -> pending / connect_error).
 
   Rollback levels:
   - L1 — stop Drive sync (keep local-folder snapshot sync):
