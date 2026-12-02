@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -29,6 +30,8 @@ import time
 from collections import deque
 from ctypes import wintypes
 from typing import Protocol
+
+log = logging.getLogger("app.mpv")
 
 _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
 _k32.CreateFileW.restype = wintypes.HANDLE
@@ -253,13 +256,23 @@ class MpvClient:
                 self._proc.kill()
             self._proc = None
 
+    @property
+    def mpv_path(self) -> str:
+        """The mpv executable this client will launch (after fallbacks)."""
+        return self._mpv_path
+
     def _spawn_process(self) -> None:
-        self._proc = subprocess.Popen(
-            [self._mpv_path, "--idle",
-             f"--input-ipc-server={self._pipe_path}", *self._extra_args],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        try:
+            self._proc = subprocess.Popen(
+                [self._mpv_path, "--idle",
+                 f"--input-ipc-server={self._pipe_path}", *self._extra_args],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except OSError as e:
+            log.error("could not start mpv at %r: %s", self._mpv_path, e)
+            raise
+        log.info("mpv started (pid %s): %s", self._proc.pid, self._mpv_path)
 
     def command(self, cmd: list, timeout: float = 10.0) -> dict:
         self._next_id += 1
