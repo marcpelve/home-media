@@ -530,6 +530,16 @@ Full design: PLAN.md. This file tracks multi-session progress.
   static `platforms.windows-x86_64` format and points at the signed setup
   .exe; the step fails if the manifest is malformed. Consequence: installed
   v0.2.1 can't auto-update; install v0.2.2 by hand once per PC.
+- (2026-12-01) The v0.2.2 tag was pushed from the dev PC (Marc as tagger). The
+  release run passed every step, including Bundle mpv. Verified afterwards:
+  - the updater URL serves the new latest.json, whose signature equals the
+    `.exe.sig`;
+  - the installer has python312.dll, mpv.exe, d3dcompiler_43.dll and the
+    new backend modules.
+
+  The installer grew from ~18 MB to ~54 MB, mostly mpv (static FFmpeg build).
+- (2026-12-02) Copied the full repo review into docs/review-2026-11-28.md so
+  local agents can read it. Before this it lived only in a claude.ai project.
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 

@@ -81,5 +81,5 @@ If the window opens but nothing loads ("Backend didn't start"), read
 
 See `PLAN.md` for the full design and phased build plan.
 See `STATE.md` for the detailed log, `PROGRESS.md` for the phase checklist,
-`HANDOFF.md` for the latest session handoff, and `AGENTS.md` for working
-conventions.
+`HANDOFF.md` for the latest session handoff, `docs/review-2026-11-28.md` for
+the improvement backlog, and `AGENTS.md` for working conventions.

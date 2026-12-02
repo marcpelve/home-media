@@ -10,6 +10,8 @@ mpv playback, watch tracking with a local SQLite source of truth synced
 across machines via Google Drive (Trakt is a one-time history import).
 
 Full design: PLAN.md. Detailed log: STATE.md. Latest handoff: HANDOFF.md.
+Improvement backlog: docs/review-2026-11-28.md (its progress note says
+what's done; file and line refs are to commit 6e27745, so re-check them).
 
 ## Layout
 - backend/    Python FastAPI app (the brain). Entry: backend/app/main.py

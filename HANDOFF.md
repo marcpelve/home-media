@@ -1,7 +1,9 @@
 # Project Handoff: home-media
 
-**Date:** 2026-12-01
-**Branch:** `main` (PR #2 merged, released as **v0.2.2**)
+**Date:** 2026-12-02
+**Branch:** `main` @ 9166e1a, tagged and released as **v0.2.2**
+**Pick up here:** the "Next steps" below. The improvement backlog is
+`docs/review-2026-11-28.md`, whose progress note says what's done.
 
 ## Where things stand
 - PR #1 (CORS lockdown + doc refresh) is merged. On the dev PC, 228 tests
@@ -9,6 +11,13 @@
 - PR #2 is merged and released as v0.2.2 by CI. The release commit also fixed
   the updater endpoint (`{filename}` was never substituted) and the
   latest.json format; see STATE.md. v0.2.1 installs can't auto-update.
+- The v0.2.2 release was verified after CI finished (every workflow step green):
+  - `releases/latest/download/latest.json` (the app's updater URL) serves
+    version 0.2.2 in the `platforms` format, pointing at the signed setup
+    `.exe`. Its signature equals the `.exe.sig` asset.
+  - The installer holds the CI backend (Python 3.12, no dev packages),
+    `mpv.exe` + `d3dcompiler_43.dll`, and the new modules (`app.logsetup`,
+    `app.routers.drive`).
 - PR #2 was verified on the dev PC before merging: 240 tests passed,
   a local PyInstaller + Tauri build was made, and the app was launched with
   port 8790 free so the bundled backend actually ran. The user reconnected
@@ -66,14 +75,20 @@
 4. When the pinned mpv 404s (shinchiro prunes old releases), bump
    `MPV_URL` / `MPV_SHA256` in `release.yml`. The API lists each asset's sha256
    `digest`. Alternatively, mirror the archive in this repo's releases.
-5. Review backlog: `claude/repo-review-2026-11-28.md` in the HomeMedia
-   project. Its first batch is the mpv command lock (likely the seek crash),
-   Torbox negative-cache TTL, download progress throttling, the updater
-   endpoint `{filename}` placeholder, pinning Python dependencies, and a test
-   workflow.
+5. Review backlog: `docs/review-2026-11-28.md`. What's left of its first batch:
+   - the mpv command lock (§1.2, likely the seek crash);
+   - the Torbox negative-cache TTL (§1.3);
+   - download progress throttling (§3.1);
+   - moving the Drive push off the event loop (§3.2);
+   - pinning Python dependencies (§5.3);
+   - a CI test workflow (§5.4).
 6. Still open from before: clean-machine installer run, the in-app updater
    end-to-end test (first possible on v0.2.2 -> v0.2.3), the
    downloads / Failed-downloads UI test, and the optional Host-header check.
+
+## Housekeeping
+- The merged PR branches `fix/cors-and-docs` and `feat/logging-bundle-mpv` still
+  exist on GitHub. They are safe to delete (Delete branch on PR #1 / #2).
 
 ## Gotchas learned this session
 - `desktop.exe` reuses **anything** on 127.0.0.1:8790. Stop the dev uvicorn
