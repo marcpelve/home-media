@@ -60,14 +60,16 @@ async def _cloud_sync_loop(app: FastAPI) -> None:
     """
     while True:
         await asyncio.sleep(CLOUD_SYNC_INTERVAL_S)
-        backend = await asyncio.to_thread(
-            make_cloud_backend, app.state.db_path
-        )
-        if backend is None:
-            continue
         try:
+            backend = await asyncio.to_thread(
+                make_cloud_backend, app.state.db_path
+            )
+            if backend is None:
+                continue
             await asyncio.to_thread(sync_all_cloud, backend, app.state.db_path)
         except Exception as e:
+            # Must never escape: an exception here ends the task, and cloud
+            # sync would silently stop for the rest of the session.
             log.warning("cloud sync failed: %s", e)
 
 
@@ -115,7 +117,13 @@ async def lifespan(app: FastAPI):
     # Cloud storage backend (P-M4b): make_cloud_backend returns a backend
     # with a valid token, or None when Drive is not connected — cloud sync
     # stays disabled until the user connects (local mode is unaffected).
-    app.state.cloud_backend = make_cloud_backend(_config.db_path)
+    try:
+        app.state.cloud_backend = make_cloud_backend(_config.db_path)
+    except Exception:
+        # Cloud sync is optional: nothing about it may stop the backend from
+        # starting (an expired Drive sign-in once did exactly that).
+        log.exception("cloud backend unavailable at startup; continuing without sync")
+        app.state.cloud_backend = None
     # Pusher takes a factory, not a backend: it outlives any single access
     # token (which expires ~1h) and gets a fresh one per push. It can always
     # be created; the factory returns None when not connected.

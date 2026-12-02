@@ -89,6 +89,9 @@ def view(db_path: str) -> dict:
         "drive_client_id": settings.get("drive_client_id"),
         "drive_root_folder_id": settings.get("drive_root_folder_id"),
         "drive_connected": bool(access and refresh),
+        # Set when Google refused the stored sign-in; the panel offers
+        # Reconnect. Empty/None when Drive is healthy or not connected.
+        "drive_auth_error": settings.get("drive_auth_error") or None,
         "sync": {
             "last_sync": last_sync,
             "pending_count": pending_push_count(db_path),

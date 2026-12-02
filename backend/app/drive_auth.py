@@ -8,6 +8,7 @@ in the settings table, never in logs.
 
 from __future__ import annotations
 
+import logging
 import secrets
 import sqlite3
 import time
@@ -16,6 +17,15 @@ from urllib.parse import urlencode
 import httpx
 
 from app.storage import StorageBackend, create_backend
+
+log = logging.getLogger("app.drive_auth")
+
+# Settings key holding a user-facing "reconnect Drive" message after Google
+# refuses the refresh token; cleared on the next successful token fetch.
+DRIVE_AUTH_ERROR_KEY = "drive_auth_error"
+DRIVE_REAUTH_MESSAGE = (
+    "Google Drive sign-in expired or was revoked - reconnect Drive in Settings"
+)
 
 DRIVE_SCOPE = "https://www.googleapis.com/auth/drive"
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -221,6 +231,9 @@ def _store_tokens(db_path: str, tokens: dict) -> None:
     _set_setting(
         db_path, "drive_access_expires_at", str(time.time() + expires_in)
     )
+    # Fresh tokens (first connect, reconnect or refresh) mean the sign-in
+    # works again: drop any "reconnect Drive" message.
+    _set_setting(db_path, DRIVE_AUTH_ERROR_KEY, "")
 
 
 # ---------------------------------------------------------------------------
@@ -305,9 +318,26 @@ def make_cloud_backend(
     eff["storage_backend"] = effective_backend(settings)
 
     if eff["storage_backend"] == "drive":
-        token = get_valid_access_token(db_path, client)
+        try:
+            token = get_valid_access_token(db_path, client)
+        except DriveAuthError as e:
+            # Google refused the refresh token: revoked, or expired (an OAuth
+            # app left in "Testing" publishing status gets refresh tokens
+            # that die after 7 days). Only reconnecting fixes it. This used
+            # to propagate out of the startup lifespan and kill the whole
+            # backend - cloud sync is optional, the app must still start.
+            log.warning("%s (%s)", DRIVE_REAUTH_MESSAGE, e)
+            _set_setting(db_path, DRIVE_AUTH_ERROR_KEY, DRIVE_REAUTH_MESSAGE)
+            return None
+        except httpx.HTTPError as e:
+            # Offline or Google unreachable: transient. Sync resumes on a
+            # later tick; nothing to tell the user.
+            log.warning("Drive token refresh failed (network): %s", e)
+            return None
         if token is None:
             return None
+        if settings.get(DRIVE_AUTH_ERROR_KEY):
+            _set_setting(db_path, DRIVE_AUTH_ERROR_KEY, "")
         eff["drive_access_token"] = token
         # Lazy bootstrap: connections made before the root folder existed
         # (or a wiped setting) get HomeMedia/ created on demand, so a

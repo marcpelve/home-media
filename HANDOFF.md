@@ -35,6 +35,19 @@
   packaged backend already looked. shinchiro prunes old releases, so the pin
   will eventually 404 and need a bump, or a mirror in this repo's releases.
   `build-tauri.bat` copies `C:\ai\mpv\mpv.exe` for local builds.
+- **The new logs found a real launch bug on the dev PC on the first try.**
+  The bundled backend exited at startup (code 3) because Google refused the
+  stored Drive refresh token (`token endpoint 400`). `make_cloud_backend`
+  raised inside the startup lifespan and aborted it. Being offline with an
+  expired access token did the same, and the 5-minute sync loop died silently
+  for the same reason. Fixed: a refused refresh token now logs, stores a
+  `drive_auth_error` "reconnect Drive" message (shown in the Sync panel with a
+  **Reconnect Drive** button, and cleared when new tokens arrive), and the app
+  runs without sync. Network errors are just logged. Startup and the loop now
+  guard all cloud errors. This is very likely what broke the second PC.
+  Refresh tokens dying after 7 days usually means the Google OAuth consent
+  screen is still in "Testing" publishing status. Publishing it ("In
+  production"; unverified is fine for personal use) stops the weekly expiry.
 - To diagnose the second PC: install the next CI build, launch it, then read
   `%LOCALAPPDATA%\HomeMedia\logs\shell.log` and `backend.log`.
 
