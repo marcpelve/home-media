@@ -182,15 +182,23 @@ jobs:
           echo "Uploading: $(basename "$ZIP_DST")"
           gh release upload "$TAG" "$ZIP_DST" --clobber
 
-          # Updater manifest (latest.json), built from the .nsis.zip signature.
-          SIG=$(cat "$NSIS/Home Media_${VERSION}_x64-setup.nsis.zip.sig" | tr -d '[:space:]')
+          # Updater manifest (latest.json) in Tauri v2's documented static format:
+          # a `platforms` map keyed OS-ARCH, each with the url + the .sig
+          # contents. (Earlier releases wrote the dynamic-server shape with a
+          # top-level url/signature.) It points at the signed setup .exe, which
+          # the v2 updater installs directly; the .nsis.zip is v1-era and is
+          # only still uploaded for older clients. The app's updater endpoint
+          # is releases/latest/download/latest.json (tauri.conf.json).
+          SIG=$(cat "$NSIS/Home Media_${VERSION}_x64-setup.exe.sig" | tr -d '[:space:]')
           jq -n \
             --arg version "$VERSION" \
             --arg tag "$TAG" \
             --arg sig "$SIG" \
             --arg pub_date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-            '{version: $version, notes: ("Home Media v" + $version), pub_date: $pub_date, url: ("https://github.com/marcpelve/home-media/releases/download/" + $tag + "/Home.Media_" + $version + "_x64-setup.nsis.zip"), signature: $sig}' \
+            '{version: $version, notes: ("Home Media v" + $version), pub_date: $pub_date, platforms: {"windows-x86_64": {url: ("https://github.com/marcpelve/home-media/releases/download/" + $tag + "/Home.Media_" + $version + "_x64-setup.exe"), signature: $sig}}}' \
             > "$BUNDLE/latest.json"
+          # Fail the release rather than publish a manifest the app can't use.
+          jq -e '.platforms["windows-x86_64"].url and .platforms["windows-x86_64"].signature' "$BUNDLE/latest.json" > /dev/null
           echo "latest.json:"
           cat "$BUNDLE/latest.json"
           echo "Uploading: latest.json"

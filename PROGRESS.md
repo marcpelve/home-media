@@ -3,7 +3,7 @@
 Lightweight native Windows media app to replace Kodi.
 Design: PLAN.md  ·  Detailed log: STATE.md  ·  Latest handoff: HANDOFF.md  ·  This file: phase checklist.
 
-**All build phases done. Current release: v0.2.1 (2026-11-15); v0.2.2 (logging, bundled mpv, Drive sign-in recovery) is in PR #2. Remaining: release v0.2.2 from CI, then test it on the second PC.**
+**All build phases done. Current release: v0.2.2 (2026-12-01, built by CI). Next: install it by hand on both PCs (v0.2.1 can't auto-update, because its updater address was broken), then test on the second PC.**
 
 ## Phases
 
@@ -25,8 +25,9 @@ Design: PLAN.md  ·  Detailed log: STATE.md  ·  Latest handoff: HANDOFF.md  · 
       installer, .sig files, updater zip and latest.json
 - [x] v0.2.1 (2026-11-15) - Torbox resolve fix, download path fix, Failed
       downloads UI, Stop-only player with download speed
-- [ ] v0.2.2 (PR #2) - file logging, bundled mpv, survive + recover from an
-      expired Drive sign-in, stale-frontend build fix
+- [x] v0.2.2 (2026-12-01) - file logging, bundled mpv, survive + recover from
+      an expired Drive sign-in, stale-frontend build fix, updater endpoint +
+      latest.json format fixed (first release the in-app updater can see)
 
 ## Cloud-storage sync (PLAN.md S16) - complete
 
@@ -71,10 +72,10 @@ Design: PLAN.md  ·  Detailed log: STATE.md  ·  Latest handoff: HANDOFF.md  · 
 ## Open
 
 - [ ] Clean-machine installer run (needs the user - see STATE.md handoff)
-- [ ] In-app updater tested end-to-end (install older build -> update)
 - [ ] Test v0.2.1 downloads end-to-end + failed-downloads UI (HANDOFF.md)
-- [ ] Merge PR #2, tag v0.2.2 (CI build), install it on the second PC and
-      read its logs; reconnect Drive there
+- [ ] Install v0.2.2 by hand on both PCs (v0.2.1's updater can't find it);
+      on the second PC read its logs and reconnect Drive
+- [ ] Confirm the in-app updater end-to-end on the next release (v0.2.2 -> v0.2.3)
 - [ ] Publish the Google OAuth consent screen (Testing -> In production) to
       stop the 7-day sign-in expiry
 - [ ] Bump the pinned mpv build when shinchiro prunes it (CI fails loudly)

@@ -520,6 +520,17 @@ Full design: PLAN.md. This file tracks multi-session progress.
     build, not the CI build its .sig/latest.json describe. Releases come from
     CI only from now on.
 
+- (2026-12-01) PR #2 merged (rebase, 6 commits under Marc's name). Released
+  v0.2.2: versions bumped (tauri.conf, package.json/lock, Cargo.toml/lock;
+  Cargo had drifted at 0.1.7). The updater endpoint was
+  `.../latest/download/{filename}`; Tauri v2 only substitutes
+  {{current_version}}/{{target}}/{{arch}}, so the app requested a literal
+  `{filename}` and never saw any release. It now points at
+  `.../latest/download/latest.json`. latest.json now uses the documented
+  static `platforms.windows-x86_64` format and points at the signed setup
+  .exe; the step fails if the manifest is malformed. Consequence: installed
+  v0.2.1 can't auto-update; install v0.2.2 by hand once per PC.
+
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 
 RESOLVED by v0.2.0 (2026-11-14): the workflow now builds, signs and

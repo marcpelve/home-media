@@ -1,13 +1,15 @@
 # Project Handoff: home-media
 
 **Date:** 2026-12-01
-**Branch:** `feat/logging-bundle-mpv` -> PR #2 (from main @ 6e27745, which has
-the CORS lockdown from PR #1)
+**Branch:** `main` (PR #2 merged, released as **v0.2.2**)
 
 ## Where things stand
 - PR #1 (CORS lockdown + doc refresh) is merged. On the dev PC, 228 tests
   passed and the app works against the locked-down backend (every request 200 OK).
-- PR #2 is ready to merge. It was verified on the dev PC: 240 tests passed,
+- PR #2 is merged and released as v0.2.2 by CI. The release commit also fixed
+  the updater endpoint (`{filename}` was never substituted) and the
+  latest.json format; see STATE.md. v0.2.1 installs can't auto-update.
+- PR #2 was verified on the dev PC before merging: 240 tests passed,
   a local PyInstaller + Tauri build was made, and the app was launched with
   port 8790 free so the bundled backend actually ran. The user reconnected
   Drive in the rebuilt app; it synced with nothing pending and no error.
@@ -52,11 +54,12 @@ the CORS lockdown from PR #1)
   stamps content hashes onto `main.js` / `styles.css`.
 
 ## Next steps
-1. Merge PR #2 and push tag `v0.2.2`. Let CI build and publish; don't
-   upload a local build (v0.2.1's `setup.exe` was a local Python 3.14 build
-   that didn't match its `.sig` / `latest.json`).
-2. On the second PC: install v0.2.2, launch it, and reconnect Drive if the
-   amber dot shows. If anything still fails, read
+1. Install v0.2.2 by hand on both PCs from the GitHub release (v0.2.1's
+   updater can't see it). Never upload a local build to a release (v0.2.1's
+   `setup.exe` was a local Python 3.14 build that didn't match its `.sig` /
+   `latest.json`).
+2. On the second PC: launch v0.2.2 and reconnect Drive if the amber dot
+   shows. If anything still fails, read
    `%LOCALAPPDATA%\HomeMedia\logs\shell.log`, then `backend.log`.
 3. Publish the Google OAuth consent screen (Testing -> In production;
    unverified is fine for personal use) to stop the ~7-day sign-in expiry.
@@ -68,9 +71,9 @@ the CORS lockdown from PR #1)
    Torbox negative-cache TTL, download progress throttling, the updater
    endpoint `{filename}` placeholder, pinning Python dependencies, and a test
    workflow.
-6. Still open from before: clean-machine installer run, in-app updater
-   end-to-end test, v0.2.1 downloads / Failed-downloads UI test, optional
-   Host-header check.
+6. Still open from before: clean-machine installer run, the in-app updater
+   end-to-end test (first possible on v0.2.2 -> v0.2.3), the
+   downloads / Failed-downloads UI test, and the optional Host-header check.
 
 ## Gotchas learned this session
 - `desktop.exe` reuses **anything** on 127.0.0.1:8790. Stop the dev uvicorn
