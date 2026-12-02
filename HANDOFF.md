@@ -19,6 +19,25 @@
   (rewritten to current state), STATE (v0.2.0 / v0.2.1 / CORS entries,
   resolved sections marked).
 
+## Logging + bundled mpv (branch feat/logging-bundle-mpv, 2026-12-01)
+- **Packaged backend logs to `%LOCALAPPDATA%\HomeMedia\logs\backend.log`**
+  (rotating, 2 MB x 4). That covers startup info, data paths, the mpv path
+  and whether it was found, uvicorn errors including bind failures, print()
+  output, uncaught exceptions in any thread, and refused-origin requests.
+  Per-request access lines are off. The code is `backend/app/logsetup.py`,
+  called from `server.py` in frozen builds only (dev uvicorn keeps the console).
+- **The shell logs to `shell.log` in the same folder:** whether it reused :8790
+  or started the bundled backend, the backend path and pid, "executable not
+  found" (likely antivirus), spawn errors, and an early backend exit in the
+  first 30 s.
+- **mpv is bundled:** `release.yml` downloads a pinned, sha256-checked
+  shinchiro build into `resources/home-media/mpv.exe`, which is where the
+  packaged backend already looked. shinchiro prunes old releases, so the pin
+  will eventually 404 and need a bump, or a mirror in this repo's releases.
+  `build-tauri.bat` copies `C:\ai\mpv\mpv.exe` for local builds.
+- To diagnose the second PC: install the next CI build, launch it, then read
+  `%LOCALAPPDATA%\HomeMedia\logs\shell.log` and `backend.log`.
+
 ## Verify before merging
 1. Run the full suite on the dev box:
    `backend/.venv/Scripts/python -m pytest backend/tests -q`

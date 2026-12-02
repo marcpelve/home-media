@@ -6,8 +6,11 @@ Run with:
 
 import asyncio
 import logging
+import os
 import re
+import shutil
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -94,6 +97,17 @@ async def lifespan(app: FastAPI):
     app.state.poster_dir = _config.poster_dir
     # mpv is spawned lazily on the first /play; stopped on shutdown.
     app.state.mpv = MpvClient(mpv_path=_config.mpv_path)
+    # Logged up front: a missing mpv otherwise only shows up as a failed
+    # /play much later (it was never bundled before v0.2.2).
+    mpv_path = app.state.mpv.mpv_path
+    log.info(
+        "data=%s db=%s downloads=%s mpv=%s (%s)",
+        Path(_config.db_path).parent,
+        _config.db_path,
+        _config.download_dir,
+        mpv_path,
+        "found" if shutil.which(mpv_path) or os.path.isfile(mpv_path) else "NOT FOUND",
+    )
     # Trakt client (device code flow) for watched tracking + sync.
     app.state.trakt = TraktClient(
         client_id=_config.trakt_client_id, db_path=_config.db_path
@@ -181,6 +195,9 @@ async def reject_foreign_origins(request: Request, call_next):
     # loads - are unaffected.
     origin = request.headers.get("origin")
     if origin is not None and not origin_allowed(origin):
+        # Logged: if the webview's origin ever changes, every request fails
+        # this way and this line is the only clue.
+        log.warning("refused %s %s from origin %s", request.method, request.url.path, origin)
         return JSONResponse({"detail": "origin not allowed"}, status_code=403)
     return await call_next(request)
 
