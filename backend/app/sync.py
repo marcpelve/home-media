@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Callable
 
 from app.storage import StorageBackend, build_doc, make_key, parse_key
+from app.title_identity import should_keep_local_type
 from app.trakt import TraktClient
 
 
@@ -391,8 +392,14 @@ def _merge_doc(conn: sqlite3.Connection, doc: dict) -> int:
         # Local catalog is authoritative for what exists.
         return 0
 
-    changed = 0
     t = doc.get("title") or {}
+    # A doc for the other title sharing this TMDB id (movie:79744 vs
+    # tv:79744) must not overwrite this one; see title_identity.
+    if should_keep_local_type(conn, tmdb_id, row["type"],
+                              doc.get("type") or t.get("type")):
+        return 0
+
+    changed = 0
     if normalize_ts(t.get("updated_at")) > normalize_ts(row["updated_at"]):
         conn.execute(
             "UPDATE titles SET title = ?, year = ?, type = ?, imdb_id = ?, "

@@ -989,7 +989,8 @@ function startBadgePoll() {
 
 async function openDetail(id, type, season, episode) {
   try {
-    const key = "detail:" + id;
+    // Typed key: a movie and a TV show can share a TMDB id (79744).
+    const key = "detail:" + id + ":" + (type || "");
     let d = cacheGet(key);
     if (!d) {
       const qs = (type === "movie" || type === "tv") ? "?type=" + type : "";

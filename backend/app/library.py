@@ -14,6 +14,7 @@ import sqlite3
 from pathlib import Path
 
 from app.db import get_db
+from app.title_identity import should_keep_local_type
 
 
 def _year_from_meta(meta: dict) -> int | None:
@@ -208,13 +209,19 @@ def local_file_for(
         conn.close()
 
 
-def local_poster_path(db_path: str, tmdb_id: int) -> str | None:
-    """Return the durable poster_path for a title, if stored locally."""
+def local_poster_path(db_path: str, tmdb_id: int,
+                      media_type: str | None = None) -> str | None:
+    """Return the durable poster_path for a title, if stored locally.
+
+    With media_type, only a row of that type counts, so a movie card never
+    gets the poster of the TV show that shares its TMDB id (and vice versa).
+    """
     conn = get_db(db_path)
     try:
         row = conn.execute(
-            "SELECT poster_path FROM titles WHERE tmdb_id=? AND poster_path IS NOT NULL",
-            (tmdb_id,),
+            "SELECT poster_path FROM titles WHERE tmdb_id=? AND poster_path IS NOT NULL"
+            " AND (? IS NULL OR type = ?)",
+            (tmdb_id, media_type, media_type),
         ).fetchone()
         return row["poster_path"] if row is not None else None
     finally:
@@ -231,7 +238,13 @@ def upsert_title(db_path: str, tmdb_id: int, meta: dict) -> int:
     year = _year_from_meta(meta)
     conn = get_db(db_path)
     try:
-        row = conn.execute("SELECT id FROM titles WHERE tmdb_id=?", (tmdb_id,)).fetchone()
+        row = conn.execute(
+            "SELECT id, type FROM titles WHERE tmdb_id=?", (tmdb_id,)
+        ).fetchone()
+        if row is not None and should_keep_local_type(conn, tmdb_id, row["type"], type_):
+            # The other title that shares this TMDB id (e.g. movie 79744 vs
+            # tv 79744): leave the stored one alone.
+            return row["id"]
         if row is None:
             # INSERT-only device stamping: a fresh title is this machine's;
             # the UPDATE path leaves device alone because the LWW merge owns
