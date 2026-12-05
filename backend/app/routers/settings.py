@@ -1,4 +1,5 @@
-"""Sync settings API: backend selection, device id, Drive credentials/folder.
+"""Settings API: sync (backend, device id, Drive credentials/folder) and the
+mpv playback mode.
 
 Tokens (drive_access_token, drive_refresh_token, ...) are written only by
 the OAuth flow, never by this endpoint.
@@ -12,6 +13,7 @@ import sqlite3
 from fastapi import APIRouter, HTTPException, Request
 
 from app.drive_auth import effective_backend
+from app.mpv import DEFAULT_MODE, PLAYBACK_MODES
 from app.sync import pending_push_count
 
 router = APIRouter(prefix="/settings", tags=["settings"])
@@ -25,6 +27,7 @@ _WHITELIST = {
     "drive_client_id",
     "drive_client_secret",
     "drive_root_folder_id",
+    "playback_mode",
 }
 
 
@@ -54,6 +57,12 @@ def _set_setting(db_path: str, key: str, value: str) -> None:
         conn.commit()
     finally:
         conn.close()
+
+
+def playback_mode(db_path: str) -> str:
+    """The stored mpv playback mode, or the default if unset or unknown."""
+    mode = _get_setting(db_path, "playback_mode")
+    return mode if mode in PLAYBACK_MODES else DEFAULT_MODE
 
 
 def view(db_path: str) -> dict:
@@ -92,6 +101,9 @@ def view(db_path: str) -> dict:
         # Set when Google refused the stored sign-in; the panel offers
         # Reconnect. Empty/None when Drive is healthy or not connected.
         "drive_auth_error": settings.get("drive_auth_error") or None,
+        "playback_mode": (settings.get("playback_mode")
+                          if settings.get("playback_mode") in PLAYBACK_MODES
+                          else DEFAULT_MODE),
         "sync": {
             "last_sync": last_sync,
             "pending_count": pending_push_count(db_path),
@@ -109,6 +121,9 @@ def update(db_path: str, updates: dict) -> dict:
         val = updates["storage_backend"]
         if val not in ("local", "drive"):
             raise ValueError(f"storage_backend must be 'local' or 'drive'")
+    if "playback_mode" in updates and updates["playback_mode"] not in PLAYBACK_MODES:
+        raise ValueError(
+            "playback_mode must be one of: " + ", ".join(PLAYBACK_MODES))
 
     for key, value in updates.items():
         if key in _WHITELIST:

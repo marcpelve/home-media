@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from app import watch
 from app.display import app_screen_index
 from app.mpv import MpvClient, MpvError
+from app.routers.settings import playback_mode
 from app.sync import push_key_for
 
 router = APIRouter(prefix="/play", tags=["play"])
@@ -64,8 +65,10 @@ def _safe_position(client: MpvClient) -> dict:
 def play(req: PlayRequest, request: Request):
     client = _client(request)
     target = _target(req)
-    # Open on the monitor the app is on, not always the primary.
-    client.ensure_running(screen=app_screen_index())
+    # Open on the monitor the app is on, not always the primary, in the
+    # playback mode chosen in Settings.
+    client.ensure_running(screen=app_screen_index(),
+                          mode=playback_mode(request.app.state.db_path))
     client.play(target)
     # Resume: seek to the saved position. A seek before the file loads is a
     # no-op in mpv, so wait for it to load first.

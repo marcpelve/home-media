@@ -1903,6 +1903,8 @@ async function renderSettings() {
   const app = document.getElementById("app");
   app.innerHTML =
     '<div class="settings"><h1>Settings</h1>' +
+    '<section class="trakt-panel" id="playback-panel"><h2>Playback</h2>' +
+    '<p class="muted">Loading&hellip;</p></section>' +
     '<section class="trakt-panel" id="trakt-panel"><h2>Trakt</h2>' +
     '<p class="muted">Loading&hellip;</p></section>' +
     '<section class="trakt-panel" id="sync-panel"><h2>Sync</h2>' +
@@ -1915,8 +1917,65 @@ async function renderSettings() {
     '<p class="muted">Loading&hellip;</p></section>' +
     '<section class="trakt-panel" id="updates-panel"><h2>Updates</h2>' +
     '<p class="muted">Loading&hellip;</p></section></div>';
-  await Promise.all([loadTraktStatus(), loadSyncStatus(), loadTmdbStatus(), loadTorboxStatus(), loadCacheStatus(), loadUpdatesStatus()]);
+  await Promise.all([loadPlaybackStatus(), loadTraktStatus(), loadSyncStatus(), loadTmdbStatus(), loadTorboxStatus(), loadCacheStatus(), loadUpdatesStatus()]);
   refreshSvcStatus();
+}
+
+/* Settings: playback mode (how mpv times frames; PUT /settings playback_mode).
+   Keys must match PLAYBACK_MODES in backend/app/mpv.py. Buttons, not a
+   <select>, so arrow-key navigation keeps working. */
+const PLAYBACK_MODE_INFO = [
+  { key: "exclusive", label: "Exclusive fullscreen",
+    desc: "Smoothest. mpv takes over the screen and times frames to its real refresh, with frame blending. Alt-tab is slower and the screen may blank briefly when entering or leaving fullscreen." },
+  { key: "windowed-kodi", label: "Fullscreen window, Kodi-style",
+    desc: "Like Kodi's default: frames timed from the clock, one frame queued at a time. Switches apps instantly. No frame blending in this mode." },
+  { key: "windowed-resample", label: "Fullscreen window, display-synced",
+    desc: "Frame blending and display-synced timing in a fullscreen window, one frame queued at a time. Can judder when your monitors run at different refresh rates." },
+];
+
+async function loadPlaybackStatus() {
+  const panel = document.getElementById("playback-panel");
+  if (!panel) return;
+  let s;
+  try { s = await api("/settings"); }
+  catch (e) { panel.innerHTML = '<h2>Playback</h2><p class="muted">Status unavailable.</p>'; return; }
+  renderPlaybackPanel(s.playback_mode || "exclusive");
+}
+
+function renderPlaybackPanel(current) {
+  const panel = document.getElementById("playback-panel");
+  if (!panel) return;
+  panel.innerHTML =
+    '<h2>Playback</h2>' +
+    '<div class="mode-list">' +
+    PLAYBACK_MODE_INFO.map(m =>
+      '<button class="btn" data-mode="' + m.key + '">' + esc(m.label) + '</button>').join("") +
+    '</div>' +
+    '<p class="muted" id="playback-desc"></p>' +
+    '<p class="muted" id="playback-msg"></p>';
+  const msg = panel.querySelector("#playback-msg");
+  // Update the existing buttons in place (no re-render) so keyboard focus
+  // stays on the button that was pressed.
+  const show = (mode, note) => {
+    current = mode;
+    panel.querySelectorAll("[data-mode]").forEach(b =>
+      b.classList.toggle("btn-ghost", b.dataset.mode !== mode));
+    const info = PLAYBACK_MODE_INFO.find(m => m.key === mode) || PLAYBACK_MODE_INFO[0];
+    panel.querySelector("#playback-desc").textContent = info.desc;
+    msg.textContent = note;
+  };
+  show(current, "Applies from the next video you play.");
+  panel.querySelectorAll("[data-mode]").forEach(b => b.addEventListener("click", async () => {
+    const mode = b.dataset.mode;
+    if (mode === current) return;
+    try {
+      await api("/settings", { method: "PUT", headers: { "Content-Type": "application/json" },
+                               body: JSON.stringify({ playback_mode: mode }) });
+      show(mode, "Saved. Applies from the next video you play.");
+    } catch (e) {
+      msg.textContent = "Couldn't save: " + e.message;
+    }
+  }));
 }
 
 /* Settings: app updates (Tauri updater via GitHub Releases). */
