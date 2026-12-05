@@ -34,6 +34,7 @@ class SeekRequest(BaseModel):
 
 class ProgressRequest(BaseModel):
     title_id: int
+    type: str | None = None
     season: int | None = None
     episode: int | None = None
 
@@ -119,11 +120,13 @@ def save_progress(req: ProgressRequest, request: Request):
         completed=completed,
         season=req.season,
         episode=req.episode,
+        media_type=req.type,
     )
     # Debounced cloud push: one write per title per quiet period.
     pusher = getattr(request.app.state, "pusher", None)
     if pusher is not None:
-        key = push_key_for(request.app.state.db_path, req.title_id)
+        key = push_key_for(request.app.state.db_path, req.title_id,
+                           row.get("type"))
         if key:
             pusher.schedule(key)
     return row

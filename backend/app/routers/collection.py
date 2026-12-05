@@ -7,7 +7,7 @@ no internet.
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 
 from app import library as lib
 
@@ -21,14 +21,15 @@ async def list_library(request: Request):
 
 
 @router.delete("/{tmdb_id}")
-async def delete_library_title(request: Request, tmdb_id: int):
+async def delete_library_title(request: Request, tmdb_id: int,
+                               media_type: str | None = Query(None, alias="type")):
     """Remove a title from the library (hard delete).
 
     Cancels any in-progress downloads for it, then deletes its files and
     rows, so it no longer appears in the library.
     """
     mgr = request.app.state.downloads
-    removed = mgr.remove_for_title(tmdb_id)
+    removed = mgr.remove_for_title(tmdb_id, media_type)
     return {"removed": removed}
 
 
@@ -42,10 +43,12 @@ async def delete_library_episode(request: Request, tmdb_id: int, episode: int):
 
 @router.get("/file")
 async def library_file(
-    request: Request, tmdb_id: int, season: int | None = None, episode: int | None = None
+    request: Request, tmdb_id: int, season: int | None = None, episode: int | None = None,
+    media_type: str | None = Query(None, alias="type"),
 ):
     """Resolve the local file path for a title (movie) or episode (TV)."""
-    fp = lib.local_file_for(request.app.state.db_path, tmdb_id, season=season, episode=episode)
+    fp = lib.local_file_for(request.app.state.db_path, tmdb_id, season=season,
+                            episode=episode, media_type=media_type)
     if not fp:
         raise HTTPException(status_code=404, detail="No local file")
     return {"file_path": fp}

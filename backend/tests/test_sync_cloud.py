@@ -10,6 +10,7 @@ import json
 import sqlite3
 
 from app.db import init_db
+from app.title_identity import resolve_type
 from app.storage import LocalFolderBackend, doc_is_valid
 from app.sync import (
     pending_push_count,
@@ -67,15 +68,19 @@ def _add_watch(
     completed=0,
     completed_at=None,
     device=None,
+    type_=None,
 ) -> None:
     conn = _conn(db_path)
     try:
+        # Rows are typed like the app writes them: episodes are tv, else the
+        # title's type (movie and tv TMDB ids collide).
+        type_ = resolve_type(conn, title_id, type_, season, episode)
         conn.execute(
-            "INSERT INTO watch_progress (title_id, season, episode, position_ms, "
-            "duration_ms, completed, completed_at, device, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (title_id, season, episode, position_ms, duration_ms, completed,
-             completed_at, device, updated_at),
+            "INSERT INTO watch_progress (title_id, type, season, episode, "
+            "position_ms, duration_ms, completed, completed_at, device, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (title_id, type_, season, episode, position_ms, duration_ms,
+             completed, completed_at, device, updated_at),
         )
         conn.commit()
     finally:

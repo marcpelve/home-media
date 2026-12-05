@@ -51,6 +51,9 @@ def _seed(tmp_path: Path):
     )
     conn.commit()
     conn.close()
+    # Rows above are untyped, like a pre-migration DB: re-running init_db
+    # (what startup does) types them.
+    init_db(db_path)
     return db_path, media, movie
 
 
@@ -70,7 +73,7 @@ def test_library_lists_local_files(tmp_path):
         assert tv["episodes"][0]["file_path"] == str(media)
         assert tv["episodes"][0]["position_ms"] == 5000
         assert tv["episodes"][0]["completed"] is False
-        assert tv["poster"] == "/tmdb/poster/123?size=w342"
+        assert tv["poster"] == "/tmdb/poster/123?size=w342&type=tv"
 
         mov = titles[456]
         assert mov["title"] == "Great Movie"
@@ -286,10 +289,14 @@ def test_watch_list_groups_by_show(tmp_path):
     conn.execute("INSERT INTO watch_progress (title_id, season, episode, position_ms, duration_ms, completed) VALUES (5, NULL, NULL, 90000, 90000, 1)")
     conn.commit()
     conn.close()
+    init_db(db_path)  # types the rows, as startup would
 
     class MockTMDB:
         async def title(self, tmdb_id):
             return {"title": f"Title {tmdb_id}", "_type": "movie" if tmdb_id >= 4 else "tv"}
+
+        async def title_typed(self, tmdb_id, media_type):
+            return {"title": f"Title {tmdb_id}", "_type": media_type}
 
     with TestClient(app) as client:
         # Set state inside the context: the app lifespan (entered here) resets

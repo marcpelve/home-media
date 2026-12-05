@@ -111,7 +111,9 @@ async def poster(request: Request, tmdb_id: int, size: str = Query("w342"), medi
     if db_path:
         from app.library import local_poster_path
 
-        poster_path = local_poster_path(db_path, tmdb_id)
+        poster_path = local_poster_path(
+            db_path, tmdb_id,
+            media_type if media_type in ("movie", "tv") else None)
     if poster_path is None:
         try:
             # TMDB shares numeric ids across media types; a movie-first lookup
