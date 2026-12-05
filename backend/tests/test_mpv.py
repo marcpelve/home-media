@@ -132,15 +132,25 @@ def test_launch_args_include_base_and_default_mode():
     assert not any(a.startswith("--screen=") for a in args)
 
 
-def test_windowed_kodi_mode_args():
+def test_windowed_mode_args():
+    client, spawns = _spawn_counting_client()
+    client.ensure_running(mode="windowed-resample")
+    try:
+        args = spawns[0]
+        for a in ("--d3d11-exclusive-fs=no", "--d3d11-flip=no",
+                  "--video-sync=display-resample", "--interpolation",
+                  "--swapchain-depth=1"):
+            assert a in args
+    finally:
+        client.stop()
+
+
+def test_removed_kodi_mode_falls_back_to_default():
+    # A saved "windowed-kodi" setting from before it was dropped.
     client, spawns = _spawn_counting_client()
     client.ensure_running(mode="windowed-kodi")
     try:
-        args = spawns[0]
-        for a in ("--d3d11-exclusive-fs=no", "--video-sync=audio",
-                  "--swapchain-depth=1"):
-            assert a in args
-        assert "--interpolation" not in args
+        assert client.mode == DEFAULT_MODE
     finally:
         client.stop()
 
@@ -196,7 +206,9 @@ def test_ensure_running_targets_screen():
     client, spawns = _spawn_counting_client()
     client.ensure_running(screen=2)
     try:
-        assert "--screen=2" in spawns[0] and "--fs-screen=2" in spawns[0]
+        assert "--screen=2" in spawns[0]
+        # Not pinned: fullscreen must follow the window to another monitor.
+        assert not any(a.startswith("--fs-screen") for a in spawns[0])
     finally:
         client.stop()
 
@@ -211,5 +223,17 @@ def test_ensure_running_restarts_on_a_different_screen_only():
     try:
         assert len(spawns) == 2
         assert "--screen=1" in spawns[1]
+    finally:
+        client.stop()
+
+
+def test_read_position_remembers_last_position_and_play_clears_it():
+    client, _ = _client()
+    try:
+        assert client.last_position is None
+        client.read_position()
+        assert client.last_position["time_pos"] == 0.0
+        client.play("x.mkv")
+        assert client.last_position is None
     finally:
         client.stop()

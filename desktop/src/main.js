@@ -257,7 +257,10 @@ function renderView(view, params) {
   if (view === "librarytitle") return openLibraryTitle(params.id, params.type);
   if (view === "downloads") return renderDownloads();
   if (view === "nowplaying") {
-    renderNowPlaying(cacheGet("detail:" + params.id) || {}, params.source, params.season, params.episode);
+    // Fall back to the id/type from the navigation so progress still saves
+    // (with the right title) even if the detail cache has no entry.
+    const d = cacheGet(detailKey(params.id, params.type)) || { id: params.id, _type: params.type };
+    renderNowPlaying(d, params.source, params.season, params.episode);
     return;
   }
   return renderHome(params && params.category);
@@ -802,8 +805,8 @@ async function playLocal(t, ep) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ file_path: ep.file_path, start_seconds: start }),
     });
-    cacheSet("detail:" + t.tmdb_id, { ...t, id: t.tmdb_id });
-    navPush("nowplaying", { id: t.tmdb_id, source: { quality: "Local" }, season, episode });
+    cacheSet(detailKey(t.tmdb_id, t.type), { ...t, id: t.tmdb_id, _type: t.type });
+    navPush("nowplaying", { id: t.tmdb_id, type: t.type, source: { quality: "Local" }, season, episode });
   } catch (e) {
     alert("Playback failed: " + e.message);
   }
@@ -990,15 +993,22 @@ function startBadgePoll() {
   setInterval(updateDlBadgeFromApi, 10000);
 }
 
+// Cache key for title details. Typed: a movie and a TV show can share a TMDB
+// id (79744). Every reader and writer of the detail cache must use this.
+function detailKey(id, type) {
+  return "detail:" + id + ":" + (type || "");
+}
+
 async function openDetail(id, type, season, episode) {
   try {
-    // Typed key: a movie and a TV show can share a TMDB id (79744).
-    const key = "detail:" + id + ":" + (type || "");
+    const key = detailKey(id, type);
     let d = cacheGet(key);
     if (!d) {
       const qs = (type === "movie" || type === "tv") ? "?type=" + type : "";
       d = await api(`/tmdb/title/${id}${qs}`);
       cacheSet(key, d);
+      // Also under its resolved type, which is what Now Playing looks up.
+      if (d && d._type && d._type !== type) cacheSet(detailKey(id, d._type), d);
     }
     let currentEp = null;
     if (d._type === "tv") {
@@ -1516,7 +1526,7 @@ async function pickSource(d, source, seasonSel, episodeSel, mode) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ url: resolved.download_url, file_path: label, start_seconds: start }),
     });
-    navPush("nowplaying", { id: d.id, source, season, episode });
+    navPush("nowplaying", { id: d.id, type: d._type, source, season, episode });
     return true;
   } catch (e) {
     alert("Playback failed: " + e.message);
@@ -1662,10 +1672,23 @@ function renderNowPlaying(d, source, season, episode) {
   });
 
   let lastSavedPos = 0;
+  let seenPlaying = false;
   playPollTimer = setInterval(async () => {
     try {
       const p = await api("/play/position");
-      if (!p.playing) return;
+      if (!p.playing) {
+        // mpv was closed with its own keys (q, or closing the window). Save
+        // where it got to (the backend keeps the last position it read) and
+        // leave the Now Playing screen, like pressing Stop.
+        if (seenPlaying) {
+          stopPlayPoll();
+          nowPlaying = null;
+          await api("/play/progress", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title_id: d.id, type: d._type, season, episode }) }).catch(() => {});
+          navBack();
+        }
+        return;
+      }
+      seenPlaying = true;
       cur.textContent = fmtTime(p.time_pos);
       dur.textContent = fmtTime(p.duration);
       if (p.duration) fill.style.width = Math.min(100, (p.time_pos / p.duration) * 100) + "%";
@@ -1933,10 +1956,8 @@ async function renderSettings() {
 const PLAYBACK_MODE_INFO = [
   { key: "exclusive", label: "Exclusive fullscreen",
     desc: "Smoothest. mpv takes over the screen and times frames to its real refresh, with frame blending. Alt-tab is slower and the screen may blank briefly when entering or leaving fullscreen." },
-  { key: "windowed-kodi", label: "Fullscreen window, Kodi-style",
-    desc: "Like Kodi's default: frames timed from the clock, one frame queued at a time. Switches apps instantly. No frame blending in this mode." },
-  { key: "windowed-resample", label: "Fullscreen window, display-synced",
-    desc: "Frame blending and display-synced timing in a fullscreen window, one frame queued at a time. Can judder when your monitors run at different refresh rates." },
+  { key: "windowed-resample", label: "Fullscreen window",
+    desc: "Frame blending and display-synced timing in a fullscreen window. Switching apps is instant, but playback is a little less smooth than exclusive when your monitors run at different refresh rates." },
 ];
 
 async function loadPlaybackStatus() {

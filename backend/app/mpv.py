@@ -106,18 +106,18 @@ PLAYBACK_MODES: dict[str, list[str]] = {
         "--interpolation",
         "--tscale=oversample",
     ],
-    # Kodi-style fullscreen window: frames timed from the clock (audio), not
-    # from vsync feedback the compositor may distort, and one frame in flight
-    # like Kodi's SetMaximumFrameLatency(1). mpv can't interpolate here.
-    "windowed-kodi": [
-        "--d3d11-exclusive-fs=no",
-        "--video-sync=audio",
-        "--swapchain-depth=1",
-    ],
-    # Fullscreen window with display-synced timing and interpolation, but one
-    # frame in flight. Shows whether the shorter queue alone is enough.
+    # Fullscreen window: display-synced timing and interpolation with one
+    # frame in flight; switching apps is instant. d3d11-flip=no (the older
+    # copy presentation model) because with flip, mpv reads DXGI's "displayed
+    # at" feedback, which through the compositor on a mixed-refresh PC covers
+    # under half the frames on the slower monitor's timing; mpv then
+    # "corrects" frames that weren't late (Mistimed/Delayed). Without the
+    # feedback it ticks on its own clock like Kodi, which looked smoother in
+    # testing. (A Kodi-style clock-timed window, video-sync=audio +
+    # swapchain-depth=1, tested least smooth and was dropped, 2026-12-05.)
     "windowed-resample": [
         "--d3d11-exclusive-fs=no",
+        "--d3d11-flip=no",
         "--video-sync=display-resample",
         "--interpolation",
         "--tscale=oversample",
@@ -267,6 +267,10 @@ class MpvClient:
         self._running = False
         self._next_id = 0
         self._events: deque = deque()
+        # Last position read while a file was playing. When mpv is closed
+        # with its own keys (in exclusive fullscreen the app is hidden behind
+        # it), it can't be asked any more, and this is what gets saved.
+        self.last_position: dict | None = None
 
     def start(self, spawn: bool = True, screen: int | None = None,
               mode: str | None = None) -> None:
@@ -284,8 +288,8 @@ class MpvClient:
                        mode: str | None = None) -> None:
         """Start mpv if needed, on monitor `screen` and in playback `mode`.
 
-        mpv only reads --screen/--fs-screen and the swapchain options when it
-        creates its window, so a running mpv on a different monitor or in a
+        mpv only reads --screen and the swapchain options when it creates its
+        window, so a running mpv on a different monitor or in a
         different mode is restarted. None for either keeps the current value.
         """
         if mode is not None and mode not in PLAYBACK_MODES:
@@ -311,7 +315,12 @@ class MpvClient:
                 f"--input-ipc-server={self._pipe_path}", *BASE_ARGS,
                 *PLAYBACK_MODES[self._mode]]
         if self._screen is not None:
-            args += [f"--screen={self._screen}", f"--fs-screen={self._screen}"]
+            # --screen alone: mpv places the window on that monitor before
+            # going fullscreen, and fullscreen follows whichever monitor the
+            # window is on (fs-screen defaults to "current"). --fs-screen=N
+            # would pin every later fullscreen to N, so a window moved to
+            # another monitor jumped back to the app's monitor on "f".
+            args += [f"--screen={self._screen}"]
         return args + self._extra_args
 
     def is_alive(self) -> bool:
@@ -367,6 +376,7 @@ class MpvClient:
             self._events.append(msg)
 
     def play(self, url_or_path: str) -> None:
+        self.last_position = None
         self.command(["loadfile", url_or_path, "replace"])
 
     def set_position(self, seconds: float) -> None:
@@ -403,11 +413,14 @@ class MpvClient:
             except MpvError:
                 return None
 
-        return {
+        pos = {
             "time_pos": _p("time-pos"),
             "duration": _p("duration"),
             "pause": _p("pause"),
         }
+        if pos["time_pos"] is not None:
+            self.last_position = dict(pos)
+        return pos
 
     def drain_events(self) -> list[dict]:
         out = list(self._events)
