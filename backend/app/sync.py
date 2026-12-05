@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Callable
 
 from app.storage import StorageBackend, build_doc, make_key, parse_key
+from app.title_identity import TYPES, resolve_type
 from app.trakt import TraktClient
 
 
@@ -55,15 +56,16 @@ def _set_setting(db_path, key: str, value: str) -> None:
 
 
 def _find_progress(
-    conn: sqlite3.Connection, title_id: int, season: int | None, episode: int | None
+    conn: sqlite3.Connection, title_id: int, season: int | None,
+    episode: int | None, media_type: str,
 ) -> sqlite3.Row | None:
-    # NULL-safe match on (season, episode).
+    # NULL-safe match on (season, episode), within the title's media type.
     s = -1 if season is None else season
     e = -1 if episode is None else episode
     return conn.execute(
-        "SELECT * FROM watch_progress WHERE title_id = ? AND "
+        "SELECT * FROM watch_progress WHERE title_id = ? AND type = ? AND "
         "COALESCE(season, -1) = ? AND COALESCE(episode, -1) = ?",
-        (title_id, s, e),
+        (title_id, media_type, s, e),
     ).fetchone()
 
 
@@ -159,7 +161,8 @@ async def import_from_trakt(client: TraktClient, db_path) -> dict:
             try:
                 # TITLE: create a minimal row only if the title is unknown.
                 title = conn.execute(
-                    "SELECT id FROM titles WHERE tmdb_id = ?", (p["tmdb_id"],)
+                    "SELECT id FROM titles WHERE tmdb_id = ? AND type = ?",
+                    (p["tmdb_id"], p["type"]),
                 ).fetchone()
                 if title is None:
                     conn.execute(
@@ -173,15 +176,15 @@ async def import_from_trakt(client: TraktClient, db_path) -> dict:
                     titles_created += 1
                 # PROGRESS: LWW — a strictly-newer local row wins.
                 row = _find_progress(
-                    conn, p["tmdb_id"], p["season"], p["episode"]
+                    conn, p["tmdb_id"], p["season"], p["episode"], p["type"]
                 )
                 if row is None:
                     conn.execute(
-                        "INSERT INTO watch_progress (title_id, season, episode, "
-                        "completed, completed_at, device, updated_at) "
-                        "VALUES (?, ?, ?, 1, ?, ?, ?)",
+                        "INSERT INTO watch_progress (title_id, type, season, "
+                        "episode, completed, completed_at, device, updated_at) "
+                        "VALUES (?, ?, ?, ?, 1, ?, ?, ?)",
                         (
-                            p["tmdb_id"], p["season"], p["episode"],
+                            p["tmdb_id"], p["type"], p["season"], p["episode"],
                             p["played_at"], device, now,
                         ),
                     )
@@ -230,20 +233,23 @@ def normalize_ts(value: str | None) -> str:
     return value.replace("T", " ").replace("Z", "")
 
 
-def build_title_doc(conn: sqlite3.Connection, tmdb_id: int) -> dict | None:
+def build_title_doc(conn: sqlite3.Connection, tmdb_id: int,
+                    media_type: str) -> dict | None:
     """Assemble a per-title doc from a titles row + its watch_progress rows.
 
-    watch_progress.title_id IS the tmdb_id app-wide, so the title row is
-    matched by tmdb_id and its watch rows are selected by title_id == tmdb_id.
+    watch_progress.title_id IS the tmdb_id app-wide, and (tmdb_id, type) names
+    a title (movie and tv ids collide), so both are matched on the pair.
     Returns None when the title row does not exist.
     """
     title = conn.execute(
-        "SELECT * FROM titles WHERE tmdb_id = ?", (tmdb_id,)
+        "SELECT * FROM titles WHERE tmdb_id = ? AND type = ?",
+        (tmdb_id, media_type),
     ).fetchone()
     if title is None:
         return None
     rows = conn.execute(
-        "SELECT * FROM watch_progress WHERE title_id = ?", (tmdb_id,)
+        "SELECT * FROM watch_progress WHERE title_id = ? AND type = ?",
+        (tmdb_id, media_type),
     ).fetchall()
     watch = [
         {
@@ -295,10 +301,10 @@ def build_local_doc(db_path, key: str) -> dict | None:
     Returns None when the title row does not exist. Thread-safe: a per-call
     connection means parallel push workers can each build their own doc.
     """
-    _t_type, tmdb_id = parse_key(key)
+    t_type, tmdb_id = parse_key(key)
     conn = _conn(db_path)
     try:
-        return build_title_doc(conn, tmdb_id)
+        return build_title_doc(conn, tmdb_id, t_type)
     finally:
         conn.close()
 
@@ -384,24 +390,29 @@ def _merge_doc(conn: sqlite3.Connection, doc: dict) -> int:
     watch rows absent from the doc are kept (they get pushed later).
     """
     tmdb_id = doc.get("tmdb_id")
+    t = doc.get("title") or {}
+    media_type = doc.get("type") or t.get("type")
+    if media_type not in TYPES:
+        return 0
+    # (tmdb_id, type) names the title: a movies/79744 doc only ever touches
+    # the movie 79744 row, never tv 79744 (and vice versa).
     row = conn.execute(
-        "SELECT * FROM titles WHERE tmdb_id = ?", (tmdb_id,)
+        "SELECT * FROM titles WHERE tmdb_id = ? AND type = ?",
+        (tmdb_id, media_type),
     ).fetchone()
     if row is None:
         # Local catalog is authoritative for what exists.
         return 0
 
     changed = 0
-    t = doc.get("title") or {}
     if normalize_ts(t.get("updated_at")) > normalize_ts(row["updated_at"]):
         conn.execute(
-            "UPDATE titles SET title = ?, year = ?, type = ?, imdb_id = ?, "
+            "UPDATE titles SET title = ?, year = ?, imdb_id = ?, "
             "overview = ?, genres = ?, poster_path = ?, backdrop_path = ?, "
             "device = ?, updated_at = ? WHERE id = ?",
             (
                 t.get("title"),
                 t.get("year"),
-                t.get("type"),
                 t.get("imdb_id"),
                 t.get("overview"),
                 json.dumps(t.get("genres") or []),
@@ -417,14 +428,19 @@ def _merge_doc(conn: sqlite3.Connection, doc: dict) -> int:
     for w in doc.get("watch") or []:
         season = w.get("season")
         episode = w.get("episode")
-        local = _find_progress(conn, tmdb_id, season, episode)
+        if media_type == "movie" and (season is not None or episode is not None):
+            # Episode rows in a movie doc came from the old tmdb_id-only
+            # bug (a show's progress pushed under movies/<id>): not this title's.
+            continue
+        local = _find_progress(conn, tmdb_id, season, episode, media_type)
         if local is None:
             conn.execute(
-                "INSERT INTO watch_progress (title_id, season, episode, "
+                "INSERT INTO watch_progress (title_id, type, season, episode, "
                 "position_ms, duration_ms, completed, completed_at, device, "
-                "updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     tmdb_id,
+                    media_type,
                     season,
                     episode,
                     w.get("position_ms", 0),
@@ -555,12 +571,16 @@ def sync_all_cloud(backend, db_path) -> dict:
 # cloud load flat during a long viewing session.
 
 
-def push_key_for(db_path, tmdb_id: int) -> str | None:
+def push_key_for(db_path, tmdb_id: int, media_type: str | None = None,
+                 season: int | None = None,
+                 episode: int | None = None) -> str | None:
     """make_key for a local title, None when the title row is absent."""
     conn = _conn(db_path)
     try:
+        media_type = resolve_type(conn, tmdb_id, media_type, season, episode)
         row = conn.execute(
-            "SELECT type FROM titles WHERE tmdb_id = ?", (tmdb_id,)
+            "SELECT type FROM titles WHERE tmdb_id = ? AND type = ?",
+            (tmdb_id, media_type),
         ).fetchone()
         if row is None:
             return None

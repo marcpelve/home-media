@@ -10,6 +10,8 @@ import os
 import sqlite3
 from pathlib import Path
 
+from app.title_identity import resolve_type
+
 
 def _conn(db_path: str | Path) -> sqlite3.Connection:
     conn = sqlite3.connect(str(db_path))
@@ -36,29 +38,32 @@ def upsert_progress(
     completed: bool = False,
     season: int | None = None,
     episode: int | None = None,
+    media_type: str | None = None,
 ) -> dict:
     """Insert or update the watch_progress row for a title (or episode)."""
     conn = _conn(db_path)
     try:
+        media_type = resolve_type(conn, title_id, media_type, season, episode)
         # Local observations are always this machine's id; a cloud pull can
         # overwrite device later (LWW), and the next local write re-stamps.
         device = _device_id(conn)
         row = conn.execute(
-            "SELECT id FROM watch_progress WHERE title_id = ? "
+            "SELECT id FROM watch_progress WHERE title_id = ? AND type = ? "
             "AND season IS ? AND episode IS ?",
-            (title_id, season, episode),
+            (title_id, media_type, season, episode),
         ).fetchone()
         if row is None:
             cur = conn.execute(
                 "INSERT INTO watch_progress "
-                "(title_id, season, episode, position_ms, duration_ms, "
+                "(title_id, type, season, episode, position_ms, duration_ms, "
                 " completed, completed_at, updated_at, device) "
-                "VALUES (?, ?, ?, ?, ?, ?, "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, "
                 " CASE WHEN ? THEN datetime('now') ELSE NULL END, "
                 " datetime('now'), ?)",
                 (
-                    title_id, season, episode, position_ms, duration_ms,
-                    1 if completed else 0, 1 if completed else 0, device,
+                    title_id, media_type, season, episode, position_ms,
+                    duration_ms, 1 if completed else 0, 1 if completed else 0,
+                    device,
                 ),
             )
             new_id = cur.lastrowid
@@ -79,7 +84,8 @@ def upsert_progress(
                 ),
             )
         conn.commit()
-        result = get_progress(db_path, title_id, season=season, episode=episode)
+        result = get_progress(db_path, title_id, season=season, episode=episode,
+                              media_type=media_type)
         assert result is not None
         return result
     finally:
@@ -91,14 +97,16 @@ def get_progress(
     title_id: int,
     season: int | None = None,
     episode: int | None = None,
+    media_type: str | None = None,
 ) -> dict | None:
     """Fetch the watch_progress row for a title (or episode), if any."""
     conn = _conn(db_path)
     try:
+        media_type = resolve_type(conn, title_id, media_type, season, episode)
         row = conn.execute(
-            "SELECT * FROM watch_progress WHERE title_id = ? "
+            "SELECT * FROM watch_progress WHERE title_id = ? AND type = ? "
             "AND season IS ? AND episode IS ?",
-            (title_id, season, episode),
+            (title_id, media_type, season, episode),
         ).fetchone()
         return dict(row) if row is not None else None
     finally:
@@ -110,6 +118,7 @@ def upsert_complete(
     title_id: int,
     season: int | None = None,
     episode: int | None = None,
+    media_type: str | None = None,
 ) -> dict:
     """Mark a title (or episode) as watched, preserving any saved position.
 
@@ -119,20 +128,21 @@ def upsert_complete(
     """
     conn = _conn(db_path)
     try:
+        media_type = resolve_type(conn, title_id, media_type, season, episode)
         # Local observation: always this machine's id (see upsert_progress).
         device = _device_id(conn)
         row = conn.execute(
-            "SELECT id FROM watch_progress WHERE title_id = ? "
+            "SELECT id FROM watch_progress WHERE title_id = ? AND type = ? "
             "AND season IS ? AND episode IS ?",
-            (title_id, season, episode),
+            (title_id, media_type, season, episode),
         ).fetchone()
         if row is None:
             conn.execute(
                 "INSERT INTO watch_progress "
-                "(title_id, season, episode, position_ms, duration_ms, "
+                "(title_id, type, season, episode, position_ms, duration_ms, "
                 " completed, completed_at, updated_at, device) "
-                "VALUES (?, ?, ?, 0, 0, 1, datetime('now'), datetime('now'), ?)",
-                (title_id, season, episode, device),
+                "VALUES (?, ?, ?, ?, 0, 0, 1, datetime('now'), datetime('now'), ?)",
+                (title_id, media_type, season, episode, device),
             )
         else:
             conn.execute(
@@ -142,7 +152,8 @@ def upsert_complete(
                 (device, row["id"]),
             )
         conn.commit()
-        result = get_progress(db_path, title_id, season=season, episode=episode)
+        result = get_progress(db_path, title_id, season=season, episode=episode,
+                              media_type=media_type)
         assert result is not None
         return result
     finally:

@@ -14,7 +14,9 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from app import watch
+from app.display import app_screen_index
 from app.mpv import MpvClient, MpvError
+from app.routers.settings import playback_mode
 from app.sync import push_key_for
 
 router = APIRouter(prefix="/play", tags=["play"])
@@ -32,6 +34,7 @@ class SeekRequest(BaseModel):
 
 class ProgressRequest(BaseModel):
     title_id: int
+    type: str | None = None
     season: int | None = None
     episode: int | None = None
 
@@ -63,7 +66,10 @@ def _safe_position(client: MpvClient) -> dict:
 def play(req: PlayRequest, request: Request):
     client = _client(request)
     target = _target(req)
-    client.ensure_running()
+    # Open on the monitor the app is on, not always the primary, in the
+    # playback mode chosen in Settings.
+    client.ensure_running(screen=app_screen_index(),
+                          mode=playback_mode(request.app.state.db_path))
     client.play(target)
     # Resume: seek to the saved position. A seek before the file loads is a
     # no-op in mpv, so wait for it to load first.
@@ -114,11 +120,13 @@ def save_progress(req: ProgressRequest, request: Request):
         completed=completed,
         season=req.season,
         episode=req.episode,
+        media_type=req.type,
     )
     # Debounced cloud push: one write per title per quiet period.
     pusher = getattr(request.app.state, "pusher", None)
     if pusher is not None:
-        key = push_key_for(request.app.state.db_path, req.title_id)
+        key = push_key_for(request.app.state.db_path, req.title_id,
+                           row.get("type"))
         if key:
             pusher.schedule(key)
     return row

@@ -10,7 +10,7 @@ import queue
 
 import pytest
 
-from app.mpv import MpvClient, MpvError
+from app.mpv import DEFAULT_MODE, PLAYBACK_MODES, MpvClient, MpvError
 
 
 class InMemoryTransport:
@@ -115,5 +115,101 @@ def test_command_timeout_raises():
     try:
         with pytest.raises(MpvError):
             client.command(["get_property", "duration"], timeout=0.3)
+    finally:
+        client.stop()
+
+
+def test_launch_args_include_base_and_default_mode():
+    client = MpvClient(mpv_path="mpv.exe", socket_name="t")
+    args = client.launch_args()
+    assert args[:2] == ["mpv.exe", "--idle"]
+    assert args[2].startswith("--input-ipc-server=")
+    assert DEFAULT_MODE == "exclusive"
+    for a in ("--hwdec=auto-safe", "--fs", "--d3d11-exclusive-fs=yes",
+              "--video-sync=display-resample", "--interpolation",
+              "--tscale=oversample"):
+        assert a in args
+    assert not any(a.startswith("--screen=") for a in args)
+
+
+def test_windowed_kodi_mode_args():
+    client, spawns = _spawn_counting_client()
+    client.ensure_running(mode="windowed-kodi")
+    try:
+        args = spawns[0]
+        for a in ("--d3d11-exclusive-fs=no", "--video-sync=audio",
+                  "--swapchain-depth=1"):
+            assert a in args
+        assert "--interpolation" not in args
+    finally:
+        client.stop()
+
+
+def test_unknown_mode_falls_back_to_default():
+    client, spawns = _spawn_counting_client()
+    client.ensure_running(mode="nonsense")
+    try:
+        assert client.mode == DEFAULT_MODE
+        assert "--d3d11-exclusive-fs=yes" in spawns[0]
+    finally:
+        client.stop()
+
+
+def test_mode_change_restarts_mpv_and_keeps_screen():
+    client, spawns = _spawn_counting_client()
+    client.ensure_running(screen=1, mode="exclusive")
+    client.ensure_running(screen=None, mode="exclusive")  # same: reuse
+    assert len(spawns) == 1
+    client.ensure_running(screen=None, mode="windowed-resample")
+    try:
+        assert len(spawns) == 2
+        assert "--screen=1" in spawns[1]
+        assert "--swapchain-depth=1" in spawns[1]
+    finally:
+        client.stop()
+
+
+def test_every_mode_is_fullscreen_with_hwdec():
+    for mode in PLAYBACK_MODES:
+        client = MpvClient(mpv_path="mpv.exe")
+        client._mode = mode
+        args = client.launch_args()
+        assert "--fs" in args and "--hwdec=auto-safe" in args
+
+
+def test_launch_args_extra_args_come_last():
+    # Extra args are appended after the defaults so they can override them.
+    client = MpvClient(mpv_path="mpv.exe", extra_args=["--hwdec=no"])
+    args = client.launch_args()
+    assert args[-1] == "--hwdec=no"
+    assert args.index("--hwdec=auto-safe") < args.index("--hwdec=no")
+
+
+def _spawn_counting_client():
+    spawns = []
+    client = MpvClient(transport=InMemoryTransport(make_responder({})))
+    client._spawn_process = lambda: spawns.append(client.launch_args())
+    return client, spawns
+
+
+def test_ensure_running_targets_screen():
+    client, spawns = _spawn_counting_client()
+    client.ensure_running(screen=2)
+    try:
+        assert "--screen=2" in spawns[0] and "--fs-screen=2" in spawns[0]
+    finally:
+        client.stop()
+
+
+def test_ensure_running_restarts_on_a_different_screen_only():
+    client, spawns = _spawn_counting_client()
+    client.ensure_running(screen=0)
+    client.ensure_running(screen=0)     # same screen: reuse
+    client.ensure_running(screen=None)  # unknown screen: reuse
+    assert len(spawns) == 1
+    client.ensure_running(screen=1)     # moved: restart there
+    try:
+        assert len(spawns) == 2
+        assert "--screen=1" in spawns[1]
     finally:
         client.stop()
