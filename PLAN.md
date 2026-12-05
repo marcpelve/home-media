@@ -141,6 +141,20 @@ PROGRESS.md, HANDOFF.md and .github/workflows/release.yml at the root.
   trakt_sync(last_sync_at, pending_count, last_error)
   settings(key PK, value)
 
+As built (v0.2.3, 2026-12-05):
+- A title's identity is (tmdb_id, type). TMDB numbers movies and TV shows
+  separately, so one id can be two titles: tv 79744 is The Rookie, movie
+  79744 is Susanna tutta panna. There's a unique index on
+  titles(tmdb_id, type).
+- watch_progress and downloads have a `type` column. Their `title_id` holds
+  the TMDB id, not titles.id (the REFERENCES clause is historical), so
+  (title_id, type) names the title.
+- titles and watch_progress have `device` (sync, S16). trakt_sync is unused
+  since S16, and episodes and sources_cache are unused.
+- Migrations live in db.py and run on every start, idempotently.
+  _migrate_type_identity backs the DB up to <db>.pre-type-identity.bak before
+  its one-time rewrite.
+
 Watch tracking model (the key requirement):
 - Every play/resume writes watch_progress to the local DB immediately. This
   is authoritative and works fully offline.
@@ -276,12 +290,36 @@ ranked list of {hash, magnet, quality, size, seeders} without Kodi installed.
 - Read back time-pos periodically -> update local watch_progress.
 - Respawn on crash; health-check the socket.
 
+As built (v0.2.3, 2026-12-05), see docs/playback-smoothness.md:
+- One mpv process is spawned on demand (`--idle`, a named-pipe IPC server)
+  with BASE_ARGS (`--hwdec=auto-safe --fs`), the chosen playback mode's
+  options, and `--screen=<app's monitor>`:
+  - `exclusive` (the default): `--d3d11-exclusive-fs=yes`,
+    `--video-sync=display-resample`, `--interpolation`, `--tscale=oversample`.
+  - `windowed-resample`: `--d3d11-exclusive-fs=no`, `--d3d11-flip=no`,
+    display-resample, interpolation, `--swapchain-depth=1`.
+- The app's monitor is found by backend/app/display.py: the Home Media
+  window's monitor, as an EnumDisplayMonitors index, which is what mpv's
+  --screen means on Windows. --fs-screen isn't passed, so fullscreen follows
+  the window.
+- mpv is restarted when the monitor or the mode changes, because it reads
+  both only at startup.
+- Progress is saved by the Now Playing screen (an autosave every 10 s of
+  playback, plus Stop or mpv closing) through POST /play/progress. The backend
+  uses the live position, else MpvClient.last_position, and never stores a
+  missing position. Moving tracking into the backend is open (review
+  2026-12-05 §4.1).
+
 ## 9. Backend API surface (local FastAPI, 127.0.0.1 only)
 
 As built: routes are grouped by router without an /api prefix - /tmdb,
 /sources (scrape + resolve + Torbox auth), /downloads, /play, /watch,
 /library, /trakt (auth, status, import), /sync, /drive, /settings,
-/config, /health. The original sketch:
+/config, /health. Since v0.2.3, every route that takes a title id also takes
+`type` (movie|tv), as a query parameter or a body field. It's optional for
+older clients; when it's missing, title_identity.resolve_type infers it.
+PUT /settings accepts `playback_mode`, validated against PLAYBACK_MODES in
+mpv.py. The original sketch:
 
   GET  /api/titles/{type}/trending
   GET  /api/titles/continue-watching
@@ -312,7 +350,10 @@ As built: routes are grouped by router without an /api prefix - /tmdb,
   seeders) shown when playing.
 - Downloads: list with progress bars, cancel/remove, open-folder.
 - Settings: TMDB key, Torbox key, Trakt login, download directory, quality
-  prefs, cache size.
+  prefs, cache size. (As built: Playback (mode), Trakt, Sync (Drive), TMDB,
+  Torbox, Cache, Updates panels.)
+- Now Playing: title, progress bar and Stop. mpv itself handles pause and
+  seek. Closing mpv returns here, saves and goes back.
 
 Styling: dark Netflix-like theme, Tailwind, poster rows with hover scale,
 keyboard + mouse nav. (As built: hand-written CSS, no Tailwind; plus a

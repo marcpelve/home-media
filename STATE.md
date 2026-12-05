@@ -540,6 +540,74 @@ Full design: PLAN.md. This file tracks multi-session progress.
   The installer grew from ~18 MB to ~54 MB, mostly mpv (static FFmpeg build).
 - (2026-12-02) Copied the full repo review into docs/review-2026-11-28.md so
   local agents can read it. Before this it lived only in a claude.ai project.
+- (2026-12-05) Playback investigation: mpv judder vs Kodi on the dev PC
+  (main monitor ~160 Hz, second monitor 60 Hz; test file The Rookie S08E09,
+  4K HEVC SDR, 25 fps). Full write-up: docs/playback-smoothness.md.
+  - mpv had been launched with no options: no hwdec, video-sync=audio,
+    windowed, on the primary monitor.
+  - mpv's stats: "60 Hz (specified)" but "~160 Hz (estimated)" on either
+    monitor, VSync ratio 6.4, hundreds of Mistimed/Delayed frames.
+  - Read Kodi's source: with sync-to-display off it uses a fullscreen window,
+    QPC as master clock and per-pass frame selection, and never reads
+    presentation feedback.
+  - PresentMon 2.6.1 (30 s per capture, 60 Hz monitor):
+    - Kodi and mpv's window both Composed: Flip, 160 presents/s, ~45% shown;
+    - mpv exclusive: Hardware: Independent Flip, 60/s.
+  - Root cause: mpv's flip-model "displayed at" feedback is wrong through a
+    compositor running at the highest refresh rate.
+- (2026-12-05) PR #3 (fix/mpv-playback-screen), merged:
+  - hwdec=auto-safe and fs on every launch;
+  - mpv opens on the app's monitor (backend/app/display.py, EnumDisplayMonitors
+    index = mpv --screen on Windows);
+  - playback_mode setting + Settings -> Playback panel, exclusive fullscreen
+    as default (commits e6ff0ed, 73d9d91, 559f38d).
+- (2026-12-05) PR #4 (fix/tmdb-id-collision), merged (f7ebd2b stopgap, then
+  c610579 full fix): titles, watch_progress and downloads keyed by
+  (tmdb_id, type).
+  - Startup migration db._migrate_type_identity: type columns + backfill,
+    unique index titles(tmdb_id, type), a one-time repair of flipped rows,
+    and a DB backup <db>.pre-type-identity.bak.
+  - Continue Watching now uses the typed TMDB lookup; its untyped,
+    movie-first lookup was what turned The Rookie (tv 79744) into Susanna
+    tutta panna (movie 79744).
+  - Sync docs build and merge by type; episode rows in movie docs are dropped.
+  - Every API takes an optional type (inferred by
+    title_identity.resolve_type when missing).
+  - Verified on the dev PC: the DB migrated, the backup was written, The
+    Rookie was restored. 267 tests at the time.
+- (2026-12-05) PR #5 (fix/stop-saves-position), merged (65d6bad, d71c504,
+  9f0a4a6, 1f6d44b):
+  - progress never saved after #4: the nowplaying route read detail:<id>
+    while the cache key had become detail:<id>:<type>, so saves had no
+    title_id (422, swallowed). Fixed with detailKey() plus a fallback.
+    Found by reading the user's DB (the last updated_at was hours old).
+    Confirmed with a headless-browser harness (real backend, fake mpv):
+    before, 0 rows written; after, autosave and Stop both write;
+  - Stop after mpv was closed stored 0: added MpvClient.last_position;
+    /play/progress never stores a missing position;
+  - fullscreen pinned to the app's monitor: dropped --fs-screen;
+  - Kodi-style window mode removed;
+  - window mode uses --d3d11-flip=no.
+
+  All tested on the dev PC before the PR was opened.
+- (2026-12-05) Built main @ 51da84d into the main checkout on the dev PC:
+  local main = origin/main, 272 tests passed, exe and installer built.
+- (2026-12-05) PR #6 (release/v0.2.3) merged; tag v0.2.3 on 0979810 pushed
+  from the dev PC. Release run 47576611419 passed every step. The release is
+  published and latest; latest.json is 0.2.3, signed, and points at
+  Home.Media_0.2.3_x64-setup.exe.
+- (2026-12-05) Cleanup on the dev PC (scripted, plan shown and confirmed):
+  - removed worktrees home-media-mpv, -p0a, -p0b, -p1, -p2 (all clean,
+    nothing unpushed) and the test worktree home-media-pr4 (content identical
+    to 1f6d44b);
+  - removed the empty home-media-torbox folder;
+  - deleted merged local branches (mpv, p0a/backend-scaffold, p0b/tauri-shell,
+    p1/tmdb, p2/cocoscrapers, pm1/device-column, pm2/storage-adapter,
+    pm3/sync-engine, torbox) and merged GitHub branches. GitHub now has only
+    main.
+- (2026-12-05) Docs: HANDOFF, STATE, PLAN, PROGRESS, README and AGENTS
+  updated. New docs/playback-smoothness.md (the investigation) and
+  docs/review-2026-12-05.md (review of the v0.2.3 work + open backlog).
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 
@@ -662,6 +730,23 @@ Resolved since the prior handoff:
 - P0a before P0b: the backend is the brain and is verifiable without Rust.
 - DB path is <repo-root>/data/home_media.db (config.py resolves 3 parents up
   from app/config.py). main.py creates it on startup via the lifespan.
+- (2026-12-05) A title is (tmdb_id, type), never tmdb_id alone: in the DB
+  (unique titles(tmdb_id, type); type on watch_progress and downloads), in
+  sync docs, in API calls and in the frontend detail cache (detailKey).
+  TMDB reuses numbers across movies and shows.
+- (2026-12-05) mpv playback modes are launch options, kept as data in
+  PLAYBACK_MODES (mpv.py). Exclusive fullscreen is the default because only
+  it gives mpv the monitor's real vsync on a mixed-refresh PC. The window mode
+  uses the copy model (--d3d11-flip=no) so mpv ignores the compositor's wrong
+  feedback. Background: docs/playback-smoothness.md.
+- (2026-12-05) mpv gets --screen (the app's monitor) but never --fs-screen,
+  so fullscreen follows the window. mpv only reads screen and swapchain
+  options at startup, so a change restarts it.
+- (2026-12-05) The migration backs up the DB once before rewriting rows. Any
+  future data-rewriting migration should do the same.
+- (2026-12-05) Workflow: runtime experiments first, then a branch built and
+  tested on the dev PC, and a PR only after the user confirms. Commits under
+  the user's name with no AI attribution lines.
 
 ## Already tried / didn't work
 - Delegating P0a to opencode: it wrote all files and passed 3 tests, but wedged
@@ -680,6 +765,22 @@ Resolved since the prior handoff:
   continued - the P1 code and tests were complete by the time of the kill; I
   just re-verified (pytest) and committed.
 
+- (2026-12-05) mpv "Kodi-style" window (video-sync=audio, swapchain-depth=1):
+  least smooth of all modes (it presents each frame once, so one missed
+  compositor deadline is a visible hitch). Removed.
+- (2026-12-05) mpv video-sync=desync (system clock, like Kodi): no visible
+  change, which ruled out the audio clock as the cause.
+- (2026-12-05) Interpolation on vs off in the window mode: no visible
+  difference to the user; left on.
+- (2026-12-05) A stopgap for the TMDB collision (only let a write change a
+  title's type when watch history backs it; f7ebd2b) was replaced the same day
+  by the full (tmdb_id, type) identity; a single row per id can't hold both
+  titles.
+- (2026-12-05) This session's sandbox couldn't delete GitHub branches or run
+  PowerShell, and a terminal can't be typed into via computer use, so
+  PC-side git work went through double-click .bat/.ps1 scripts that print a
+  plan and ask before acting.
+
 ## Blockers / notes
 - Tauri CLI installed (npm -g @tauri-apps/cli, v2.12.4) and on PATH.
 - Trakt auth uses Device Code Flow (no client_secret - deprecated by Trakt).
@@ -691,15 +792,9 @@ Resolved since the prior handoff:
   restores DEFAULT_CIPHERS before import. cfscrape is only ever imported as the
   bundled submodule (cocoscrapers.modules.cfscrape), so no top-level cfscrape
   is needed (the broken pip one was uninstalled).
-- P2 worktree C:/ai/repos/home-media-p2 (branch p2/cocoscrapers) is merged; the
-  venv (fastapi+httpx+pytest+pyaes) lives there. Remove with `git worktree remove`.
-- P0a worktree C:/ai/repos/home-media-p0a (branch p0a/backend-scaffold) is merged;
-  can be removed with `git worktree remove`.
-- P1 worktree C:/ai/repos/home-media-p1 (branch p1/tmdb) is merged; the venv
-  (httpx+pytest) lives there. Remove with `git worktree remove` when done.
-- P3 worktree C:/ai/repos/home-media-torbox (branch torbox) is merged; the venv
-  (fastapi+httpx+pytest+urllib3) lives there. Remove with `git worktree remove`.
-- P4 worktree C:/ai/repos/home-media-mpv (branch mpv) is merged; the venv
-  (fastapi+httpx+pytest) lives there. Remove with `git worktree remove`.
+- (2026-12-05) All phase worktrees (p0a, p0b, p1, p2, mpv) and their branches
+  are removed, as is the leftover home-media-torbox folder (no longer a
+  worktree) and the torbox branch. Only the main checkout
+  C:/ai/repos/home-media remains.
 - mpv binary lives at C:/ai/mpv/mpv.exe (v0.42.0, portable with DLLs in
   C:/ai/mpv/mpv/). config.py `mpv_path` defaults to it.
