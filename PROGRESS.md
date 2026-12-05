@@ -3,7 +3,7 @@
 Lightweight native Windows media app to replace Kodi.
 Design: PLAN.md  ·  Detailed log: STATE.md  ·  Latest handoff: HANDOFF.md  ·  This file: phase checklist.
 
-**All build phases done. Current release: v0.2.2 (2026-12-01, built by CI). Next: install it by hand on both PCs (v0.2.1 can't auto-update, because its updater address was broken), then test on the second PC.**
+**All build phases done. Current release: v0.2.3 (2026-12-05, built by CI). Next: update the second PC to v0.2.3 (in-app updater from v0.2.2, or the installer), which also confirms the updater end to end.**
 
 ## Phases
 
@@ -28,6 +28,12 @@ Design: PLAN.md  ·  Detailed log: STATE.md  ·  Latest handoff: HANDOFF.md  · 
 - [x] v0.2.2 (2026-12-01) - file logging, bundled mpv, survive + recover from
       an expired Drive sign-in, stale-frontend build fix, updater endpoint +
       latest.json format fixed (first release the in-app updater can see)
+- [x] v0.2.3 (2026-12-05) - mpv: hardware decoding, opens on the app's monitor,
+      Playback setting (exclusive fullscreen default; fullscreen window with
+      the copy presentation model); titles keyed by (TMDB id, type) so a movie
+      and a show sharing an id no longer overwrite each other (DB migration
+      with backup); progress saves from Now Playing and when mpv is closed
+      first (PRs #3-#5)
 
 ## Cloud-storage sync (PLAN.md S16) - complete
 
@@ -75,7 +81,7 @@ Design: PLAN.md  ·  Detailed log: STATE.md  ·  Latest handoff: HANDOFF.md  · 
 - [ ] Test v0.2.1 downloads end-to-end + failed-downloads UI (HANDOFF.md)
 - [ ] Install v0.2.2 by hand on both PCs (v0.2.1's updater can't find it);
       on the second PC read its logs and reconnect Drive
-- [ ] Confirm the in-app updater end-to-end on the next release (v0.2.2 -> v0.2.3)
+- [ ] Confirm the in-app updater end-to-end (v0.2.2 -> v0.2.3, on the second PC)
 - [ ] Publish the Google OAuth consent screen (Testing -> In production) to
       stop the 7-day sign-in expiry
 - [ ] Bump the pinned mpv build when shinchiro prunes it (CI fails loudly)
