@@ -257,7 +257,10 @@ function renderView(view, params) {
   if (view === "librarytitle") return openLibraryTitle(params.id, params.type);
   if (view === "downloads") return renderDownloads();
   if (view === "nowplaying") {
-    renderNowPlaying(cacheGet("detail:" + params.id) || {}, params.source, params.season, params.episode);
+    // Fall back to the id/type from the navigation so progress still saves
+    // (with the right title) even if the detail cache has no entry.
+    const d = cacheGet(detailKey(params.id, params.type)) || { id: params.id, _type: params.type };
+    renderNowPlaying(d, params.source, params.season, params.episode);
     return;
   }
   return renderHome(params && params.category);
@@ -802,8 +805,8 @@ async function playLocal(t, ep) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ file_path: ep.file_path, start_seconds: start }),
     });
-    cacheSet("detail:" + t.tmdb_id, { ...t, id: t.tmdb_id });
-    navPush("nowplaying", { id: t.tmdb_id, source: { quality: "Local" }, season, episode });
+    cacheSet(detailKey(t.tmdb_id, t.type), { ...t, id: t.tmdb_id, _type: t.type });
+    navPush("nowplaying", { id: t.tmdb_id, type: t.type, source: { quality: "Local" }, season, episode });
   } catch (e) {
     alert("Playback failed: " + e.message);
   }
@@ -990,15 +993,22 @@ function startBadgePoll() {
   setInterval(updateDlBadgeFromApi, 10000);
 }
 
+// Cache key for title details. Typed: a movie and a TV show can share a TMDB
+// id (79744). Every reader and writer of the detail cache must use this.
+function detailKey(id, type) {
+  return "detail:" + id + ":" + (type || "");
+}
+
 async function openDetail(id, type, season, episode) {
   try {
-    // Typed key: a movie and a TV show can share a TMDB id (79744).
-    const key = "detail:" + id + ":" + (type || "");
+    const key = detailKey(id, type);
     let d = cacheGet(key);
     if (!d) {
       const qs = (type === "movie" || type === "tv") ? "?type=" + type : "";
       d = await api(`/tmdb/title/${id}${qs}`);
       cacheSet(key, d);
+      // Also under its resolved type, which is what Now Playing looks up.
+      if (d && d._type && d._type !== type) cacheSet(detailKey(id, d._type), d);
     }
     let currentEp = null;
     if (d._type === "tv") {
@@ -1516,7 +1526,7 @@ async function pickSource(d, source, seasonSel, episodeSel, mode) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ url: resolved.download_url, file_path: label, start_seconds: start }),
     });
-    navPush("nowplaying", { id: d.id, source, season, episode });
+    navPush("nowplaying", { id: d.id, type: d._type, source, season, episode });
     return true;
   } catch (e) {
     alert("Playback failed: " + e.message);
