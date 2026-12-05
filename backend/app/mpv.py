@@ -283,8 +283,8 @@ class MpvClient:
                        mode: str | None = None) -> None:
         """Start mpv if needed, on monitor `screen` and in playback `mode`.
 
-        mpv only reads --screen/--fs-screen and the swapchain options when it
-        creates its window, so a running mpv on a different monitor or in a
+        mpv only reads --screen and the swapchain options when it creates its
+        window, so a running mpv on a different monitor or in a
         different mode is restarted. None for either keeps the current value.
         """
         if mode is not None and mode not in PLAYBACK_MODES:
@@ -310,7 +310,12 @@ class MpvClient:
                 f"--input-ipc-server={self._pipe_path}", *BASE_ARGS,
                 *PLAYBACK_MODES[self._mode]]
         if self._screen is not None:
-            args += [f"--screen={self._screen}", f"--fs-screen={self._screen}"]
+            # --screen alone: mpv places the window on that monitor before
+            # going fullscreen, and fullscreen follows whichever monitor the
+            # window is on (fs-screen defaults to "current"). --fs-screen=N
+            # would pin every later fullscreen to N, so a window moved to
+            # another monitor jumped back to the app's monitor on "f".
+            args += [f"--screen={self._screen}"]
         return args + self._extra_args
 
     def is_alive(self) -> bool:

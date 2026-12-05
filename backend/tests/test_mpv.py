@@ -205,7 +205,9 @@ def test_ensure_running_targets_screen():
     client, spawns = _spawn_counting_client()
     client.ensure_running(screen=2)
     try:
-        assert "--screen=2" in spawns[0] and "--fs-screen=2" in spawns[0]
+        assert "--screen=2" in spawns[0]
+        # Not pinned: fullscreen must follow the window to another monitor.
+        assert not any(a.startswith("--fs-screen") for a in spawns[0])
     finally:
         client.stop()
 
