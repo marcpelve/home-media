@@ -18,7 +18,6 @@ from fastapi.responses import JSONResponse
 
 from app.config import load_config
 from app.db import init_db
-from app.title_identity import repair_title_types
 from app.drive_auth import make_cloud_backend
 from app.sync import ProgressPusher, pull, sync_all_cloud
 from app.tmdb import TmdbClient
@@ -78,12 +77,6 @@ async def _cloud_sync_loop(app: FastAPI) -> None:
 async def lifespan(app: FastAPI):
     # Create the local DB (source of truth) on startup if it is absent.
     init_db(_config.db_path)
-    # Undo TMDB id collisions that already flipped a TV title to a movie.
-    # Best-effort: a repair problem must never stop the backend starting.
-    try:
-        repair_title_types(_config.db_path)
-    except Exception:
-        log.exception("title type repair failed")
     # Create the TMDB client and store it on app state for routers.
     # Posters cache in their own folder, decoupled from the download dir.
     app.state.tmdb_client = TmdbClient(

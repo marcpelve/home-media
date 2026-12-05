@@ -6,7 +6,7 @@ const app = document.getElementById("app");
 const searchInput = document.getElementById("search");
 
 let playPollTimer = null;
-let nowPlaying = null; // { id, season, episode } of the current playback
+let nowPlaying = null; // /play/progress body of the current playback: { title_id, type, season, episode }
 let homeStash = null; // detached live home DOM while we're away from home
 
 async function api(path, opts) {
@@ -254,7 +254,7 @@ function renderView(view, params) {
   if (view === "detail") return openDetail(params.id, params.type, params.season, params.episode);
   if (view === "settings") return renderSettings();
   if (view === "library") return renderLibrary();
-  if (view === "librarytitle") return openLibraryTitle(params.id);
+  if (view === "librarytitle") return openLibraryTitle(params.id, params.type);
   if (view === "downloads") return renderDownloads();
   if (view === "nowplaying") {
     renderNowPlaying(cacheGet("detail:" + params.id) || {}, params.source, params.season, params.episode);
@@ -726,14 +726,14 @@ function makeLibraryCard(t) {
   trash.innerHTML = TRASH_SVG;
   trash.addEventListener("click", (e) => {
     e.stopPropagation();
-    removeFromLibrary(t.tmdb_id, null, t.title);
+    removeFromLibrary(t.tmdb_id, null, t.title, t.type);
   });
   card.appendChild(trash);
-  card.addEventListener("click", () => navPush("librarytitle", { id: t.tmdb_id }));
+  card.addEventListener("click", () => navPush("librarytitle", { id: t.tmdb_id, type: t.type }));
   return card;
 }
 
-async function openLibraryTitle(id) {
+async function openLibraryTitle(id, type) {
   stopPlayPoll();
   hideHero();
   app.innerHTML = "";
@@ -744,7 +744,8 @@ async function openLibraryTitle(id) {
     app.appendChild(el("p", "muted", "Could not load library: " + e.message));
     return;
   }
-  const t = (data.titles || []).find((x) => x.tmdb_id === id);
+  // A movie and a show can share a TMDB id, so match the type too.
+  const t = (data.titles || []).find((x) => x.tmdb_id === id && (!type || x.type === type));
   if (!t) {
     app.appendChild(el("p", "muted", "Title not found."));
     return;
@@ -779,7 +780,7 @@ async function openLibraryTitle(id) {
       trash.addEventListener("click", (e) => {
         e.stopPropagation();
         const label = t.title + (ep.episode != null ? ` E${ep.episode}` : "");
-        removeFromLibrary(t.tmdb_id, ep.episode != null ? ep.episode : null, label);
+        removeFromLibrary(t.tmdb_id, ep.episode != null ? ep.episode : null, label, t.type);
       });
       rowEl.appendChild(trash);
       list.appendChild(rowEl);
@@ -795,7 +796,7 @@ async function playLocal(t, ep) {
   try {
     const season = t.type === "tv" && ep.episode != null ? 1 : null;
     const episode = ep.episode != null ? ep.episode : null;
-    const start = await savedStartSeconds(t.tmdb_id, season, episode);
+    const start = await savedStartSeconds(t.tmdb_id, season, episode, t.type);
     await api("/play", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -831,16 +832,18 @@ function toast(msg) {
   toastTimer = setTimeout(() => t.classList.remove("show"), 2200);
 }
 
-async function removeFromLibrary(titleId, episode, label) {
+async function removeFromLibrary(titleId, episode, label, type) {
   const msg = episode != null
     ? `Remove "${label}" from your library? This deletes the downloaded file.`
     : `Remove "${label}" from your library? This deletes all of its downloaded files.`;
   if (!confirm(msg)) return;
   try {
-    const path = episode != null ? `/library/${titleId}/episodes/${episode}` : `/library/${titleId}`;
+    const path = episode != null
+      ? `/library/${titleId}/episodes/${episode}`
+      : `/library/${titleId}` + (type ? `?type=${type}` : "");
     await api(path, { method: "DELETE" });
     if (history.state && history.state.view === "librarytitle") {
-      openLibraryTitle(titleId);
+      openLibraryTitle(titleId, type);
     } else {
       renderLibrary();
     }
@@ -1006,7 +1009,7 @@ async function openDetail(id, type, season, episode) {
       } else {
         // Cheap localhost read of local watch progress; defaults the picker and
         // the background prefetch to the episode the user is on.
-        const wp = await api("/watch/progress/" + id).catch(() => null);
+        const wp = await api("/watch/progress/" + id + "?type=tv").catch(() => null);
         if (wp && wp.episode != null) currentEp = { season: wp.season, episode: wp.episode };
       }
     }
@@ -1289,7 +1292,7 @@ function renderDetail(d, currentEp) {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
-              title_id: d.id, season: s.season_number,
+              title_id: d.id, type: d._type, season: s.season_number,
               whole_season: true, episode_count: s.episode_count || 1,
             }),
           });
@@ -1355,7 +1358,7 @@ function renderDetail(d, currentEp) {
 // POST /watch/complete for the current selection. wholeSeason marks every
 // episode in the season (1..episodeCount).
 async function markComplete(d, season, episode, wholeSeason, btn, episodeCount) {
-  const body = { title_id: d.id };
+  const body = { title_id: d.id, type: d._type };
   if (season != null) body.season = season;
   if (episode != null) body.episode = episode;
   if (wholeSeason) { body.whole_season = true; body.episode_count = episodeCount; }
@@ -1481,8 +1484,9 @@ function showPickerMessage(handles, msg) {
 
 // Seconds to resume a title/episode at, from local watch progress. A saved
 // position under 30s (or a completed item) starts from the top.
-async function savedStartSeconds(id, season, episode) {
+async function savedStartSeconds(id, season, episode, type) {
   const params = new URLSearchParams();
+  if (type === "movie" || type === "tv") params.set("type", type);
   if (season != null) params.set("season", season);
   if (episode != null) params.set("episode", episode);
   const qs = params.toString() ? "?" + params.toString() : "";
@@ -1506,7 +1510,7 @@ async function pickSource(d, source, seasonSel, episodeSel, mode) {
       return false;
     }
     const label = (source.title || d.title || d.name) + (episode ? ` S${season}E${episode}` : "");
-    const start = await savedStartSeconds(d.id, season, episode);
+    const start = await savedStartSeconds(d.id, season, episode, d._type);
     await api("/play", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -1526,7 +1530,7 @@ async function pickSource(d, source, seasonSel, episodeSel, mode) {
 // caller can close the picker), false on failure.
 async function pickSourceDownload(d, source, season, episode) {
   try {
-    const existing = await findDownload(d.id, episode);
+    const existing = await findDownload(d.id, episode, d._type);
     if (existing && existing.status === "done") { toast("Already in library"); return true; }
     if (existing && (existing.status === "queued" || existing.status === "downloading")) {
       toast("Already downloading");
@@ -1549,6 +1553,7 @@ async function pickSourceDownload(d, source, season, episode) {
         hash: source.hash,
         file_url: resolved.download_url,
         title_id: d.id,
+        type: d._type,
         episode: episode,
         size_bytes: target.size || null,
         filename: target.name || null,
@@ -1564,10 +1569,10 @@ async function pickSourceDownload(d, source, season, episode) {
 
 // Look up an existing download row for (title, episode) to dedupe before
 // starting a new one.
-async function findDownload(titleId, episode) {
+async function findDownload(titleId, episode, type) {
   const data = await api("/downloads").catch(() => null);
   const list = (data && data.downloads) || [];
-  return list.find((r) => r.title_id === titleId &&
+  return list.find((r) => r.title_id === titleId && (!type || !r.type || r.type === type) &&
     (episode == null ? r.episode == null : r.episode === episode)) || null;
 }
 
@@ -1619,7 +1624,7 @@ function fmtTime(sec) {
 function renderNowPlaying(d, source, season, episode) {
   stopPlayPoll();
   hideHero();
-  nowPlaying = { id: d.id, season, episode };
+  nowPlaying = { title_id: d.id, type: d._type, season, episode };
   app.innerHTML = "";
   const wrap = el("div", "nowplaying");
   wrap.appendChild(el("div", "np-title", d.title || d.name || "Now playing"));
@@ -1650,7 +1655,7 @@ function renderNowPlaying(d, source, season, episode) {
     stopPlayPoll();
     nowPlaying = null;
     try {
-      await api("/play/progress", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title_id: d.id, season, episode }) });
+      await api("/play/progress", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title_id: d.id, type: d._type, season, episode }) });
     } catch (e) { /* best-effort save */ }
     await api("/play/quit", { method: "POST" });
     navBack();
@@ -1668,7 +1673,7 @@ function renderNowPlaying(d, source, season, episode) {
       // (Stop also saves; this covers the gap between saves).
       if (p.time_pos - lastSavedPos >= 10) {
         lastSavedPos = p.time_pos;
-        api("/play/progress", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title_id: d.id, season, episode }) }).catch(() => {});
+        api("/play/progress", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title_id: d.id, type: d._type, season, episode }) }).catch(() => {});
       }
     } catch (e) { /* ignore transient poll errors */ }
   }, 2000);

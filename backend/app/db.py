@@ -41,7 +41,9 @@ CREATE TABLE IF NOT EXISTS episodes (
 
 CREATE TABLE IF NOT EXISTS watch_progress (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    -- title_id is the TMDB id, not titles.id; (title_id, type) names the title.
     title_id      INTEGER NOT NULL REFERENCES titles(id),
+    type          TEXT CHECK(type IN ('movie','tv')),
     season        INTEGER,
     episode       INTEGER,
     position_ms   INTEGER NOT NULL DEFAULT 0,
@@ -73,7 +75,9 @@ CREATE TABLE IF NOT EXISTS debrid_state (
 
 CREATE TABLE IF NOT EXISTS downloads (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    -- title_id is the TMDB id, not titles.id; (title_id, type) names the title.
     title_id     INTEGER NOT NULL REFERENCES titles(id),
+    type         TEXT CHECK(type IN ('movie','tv')),
     episode      INTEGER,
     hash         TEXT NOT NULL,
     file_path    TEXT,
@@ -165,15 +169,102 @@ def _migrate_default_device(conn: sqlite3.Connection) -> None:
         )
 
 
+def _migrate_type_identity(conn: sqlite3.Connection) -> None:
+    """Make (tmdb_id, type) the identity of a title. Idempotent.
+
+    TMDB numbers movies and TV shows separately, so one id can be two titles
+    (tv 79744 The Rookie, movie 79744 Susanna tutta panna). titles,
+    watch_progress and downloads used to be keyed by tmdb_id alone, so a
+    movie lookup could overwrite a show. Steps:
+
+    1. On the migrating start only: a title stored as 'movie' that has
+       episode progress was flipped by that bug, so set it back to 'tv' (its
+       name is rewritten by the next typed TMDB lookup).
+    2. Add a type column to watch_progress and downloads and fill rows that
+       lack one: episode rows are tv; otherwise the title's type; else movie.
+       Re-run on every start, it also types rows a pre-migration build wrote.
+    3. One titles row per (tmdb_id, type), enforced by a unique index.
+    """
+    wp_cols = {row[1] for row in conn.execute("PRAGMA table_info(watch_progress)")}
+    if "type" not in wp_cols:
+        # Only on the migrating start: afterwards a movie and a show with the
+        # same id are separate rows, and episode progress for the show says
+        # nothing about the movie.
+        conn.execute(
+            "UPDATE titles SET type = 'tv' WHERE type = 'movie' AND tmdb_id IN "
+            "(SELECT title_id FROM watch_progress "
+            " WHERE season IS NOT NULL OR episode IS NOT NULL)"
+        )
+    for table in ("watch_progress", "downloads"):
+        cols = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+        if "type" not in cols:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN type TEXT")
+    title_type = (
+        "(SELECT t.type FROM titles t WHERE t.tmdb_id = {tbl}.title_id "
+        "ORDER BY t.id LIMIT 1)"
+    )
+    conn.execute(
+        "UPDATE watch_progress SET type = CASE "
+        "WHEN season IS NOT NULL OR episode IS NOT NULL THEN 'tv' "
+        f"ELSE COALESCE({title_type.format(tbl='watch_progress')}, 'movie') END "
+        "WHERE type IS NULL"
+    )
+    conn.execute(
+        "UPDATE downloads SET type = CASE "
+        "WHEN episode IS NOT NULL THEN 'tv' "
+        f"ELSE COALESCE({title_type.format(tbl='downloads')}, 'movie') END "
+        "WHERE type IS NULL"
+    )
+    conn.execute(
+        "DELETE FROM titles WHERE id NOT IN "
+        "(SELECT MIN(id) FROM titles GROUP BY tmdb_id, type)"
+    )
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_titles_tmdb_type "
+        "ON titles(tmdb_id, type)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_watch_progress_title "
+        "ON watch_progress(title_id, type)"
+    )
+
+
+def _backup_before_type_migration(conn: sqlite3.Connection, path: Path) -> None:
+    """Copy an existing DB aside once, before the (tmdb_id, type) migration.
+
+    That migration rewrites rows (and drops duplicate title rows), so keep
+    the pre-migration state next to the DB as <name>.pre-type-identity.bak.
+    Uses SQLite's backup API, which is consistent even with a WAL file.
+    """
+    has_wp = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='watch_progress'"
+    ).fetchone()
+    if not has_wp:
+        return  # fresh DB: nothing to migrate
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(watch_progress)")}
+    if "type" in cols:
+        return  # already migrated
+    backup_path = path.with_name(path.name + ".pre-type-identity.bak")
+    if backup_path.exists():
+        return
+    dest = sqlite3.connect(str(backup_path))
+    try:
+        conn.backup(dest)
+    finally:
+        dest.close()
+
+
 def init_db(db_path: str | Path) -> None:
     """Create the data directory (if needed) and all tables (if not present)."""
     path = Path(db_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(path))
     try:
+        _backup_before_type_migration(conn, path)
         conn.executescript(_SCHEMA)
         _migrate_device_column(conn)
         _migrate_default_device(conn)
+        _migrate_type_identity(conn)
         conn.commit()
     finally:
         conn.close()

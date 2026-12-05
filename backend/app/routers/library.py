@@ -9,11 +9,12 @@ from __future__ import annotations
 
 import sqlite3
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel
 
 from app import watch
 from app.sync import push_key_for
+from app.title_identity import TYPES, resolve_type_db
 
 router = APIRouter(prefix="/watch", tags=["library"])
 
@@ -33,7 +34,7 @@ async def watch_list(request: Request):
     conn.row_factory = sqlite3.Row
     try:
         rows = conn.execute(
-            "SELECT title_id, season, episode, position_ms, duration_ms, "
+            "SELECT title_id, type, season, episode, position_ms, duration_ms, "
             "completed, updated_at FROM watch_progress "
             "ORDER BY updated_at DESC"
         ).fetchall()
@@ -42,13 +43,15 @@ async def watch_list(request: Request):
 
     # Group rows by title. Rows arrive most-recent-first, so each title's first
     # row is its most recent and the dict's insertion order is the display order.
+    # Keyed by (tmdb_id, type): movie and tv ids collide (tv 79744 is The
+    # Rookie, movie 79744 Susanna tutta panna).
     by_title = {}
     for r in rows:
-        by_title.setdefault(r["title_id"], []).append(r)
+        by_title.setdefault((r["title_id"], r["type"]), []).append(r)
 
     client = request.app.state.tmdb_client
     items = []
-    for title_id, trows in by_title.items():
+    for (title_id, media_type), trows in by_title.items():
         ep_rows = [
             r for r in trows
             if r["season"] is not None and r["episode"] is not None
@@ -72,15 +75,19 @@ async def watch_list(request: Request):
         else:
             continue
 
+        if media_type not in TYPES:
+            media_type = "tv" if ep_rows else "movie"
         try:
-            details = await client.title(title_id)
+            # Typed lookup: the untyped one tries movie first and turned
+            # The Rookie's card into a 1957 movie.
+            details = await client.title_typed(title_id, media_type)
         except Exception:
             continue
         items.append({
             "title_id": title_id,
             "title": details.get("title") or details.get("name"),
-            "type": details.get("_type"),
-            "poster": f"/tmdb/poster/{title_id}?size=w342",
+            "type": media_type,
+            "poster": f"/tmdb/poster/{title_id}?size=w342&type={media_type}",
             "season": resume["season"],
             "episode": resume["episode"],
             "position_ms": resume["position_ms"],
@@ -93,7 +100,8 @@ async def watch_list(request: Request):
 
 @router.get("/progress/{tmdb_id}")
 async def watch_progress(request: Request, tmdb_id: int,
-                        season: int | None = None, episode: int | None = None):
+                        season: int | None = None, episode: int | None = None,
+                        media_type: str | None = Query(None, alias="type")):
     """Progress for a title (and a specific episode when given).
 
     With season+episode, returns that exact row. Without them, returns the
@@ -101,31 +109,33 @@ async def watch_progress(request: Request, tmdb_id: int,
     (TV). Returns an empty object when there is none, so the caller falls back
     to its own default (e.g. S01E01).
     """
-    conn = sqlite3.connect(request.app.state.db_path)
+    db = request.app.state.db_path
+    media_type = resolve_type_db(db, tmdb_id, media_type, season, episode)
+    conn = sqlite3.connect(db)
     conn.row_factory = sqlite3.Row
     try:
         if season is not None and episode is not None:
             row = conn.execute(
                 "SELECT season, episode, position_ms, duration_ms, completed "
-                "FROM watch_progress WHERE title_id = ? AND season IS ? "
-                "AND episode IS ?",
-                (tmdb_id, season, episode),
+                "FROM watch_progress WHERE title_id = ? AND type = ? "
+                "AND season IS ? AND episode IS ?",
+                (tmdb_id, media_type, season, episode),
             ).fetchone()
         else:
             row = conn.execute(
                 "SELECT season, episode, position_ms, duration_ms, completed "
-                "FROM watch_progress WHERE title_id = ? AND episode IS NOT NULL "
-                "ORDER BY updated_at DESC LIMIT 1",
-                (tmdb_id,),
+                "FROM watch_progress WHERE title_id = ? AND type = ? "
+                "AND episode IS NOT NULL ORDER BY updated_at DESC LIMIT 1",
+                (tmdb_id, media_type),
             ).fetchone()
             if row is None:
                 # No episode rows (a movie): fall back to the title-level row so
                 # resume can read a movie's saved position.
                 row = conn.execute(
                     "SELECT season, episode, position_ms, duration_ms, completed "
-                    "FROM watch_progress WHERE title_id = ? AND episode IS NULL "
-                    "ORDER BY updated_at DESC LIMIT 1",
-                    (tmdb_id,),
+                    "FROM watch_progress WHERE title_id = ? AND type = ? "
+                    "AND episode IS NULL ORDER BY updated_at DESC LIMIT 1",
+                    (tmdb_id, media_type),
                 ).fetchone()
     finally:
         conn.close()
@@ -148,8 +158,8 @@ async def watch_season_progress(request: Request, tmdb_id: int, season: int):
     try:
         rows = conn.execute(
             "SELECT episode, position_ms, duration_ms, completed "
-            "FROM watch_progress WHERE title_id = ? AND season = ? "
-            "AND episode IS NOT NULL",
+            "FROM watch_progress WHERE title_id = ? AND type = 'tv' "
+            "AND season = ? AND episode IS NOT NULL",
             (tmdb_id, season),
         ).fetchall()
     finally:
@@ -166,6 +176,7 @@ async def watch_season_progress(request: Request, tmdb_id: int, season: int):
 
 class CompleteRequest(BaseModel):
     title_id: int
+    type: str | None = None
     season: int | None = None
     episode: int | None = None
     whole_season: bool = False
@@ -181,20 +192,21 @@ def complete(req: CompleteRequest, request: Request):
     flagged complete) so the row still feeds the Trakt push on next sync.
     """
     db = request.app.state.db_path
+    media_type = resolve_type_db(db, req.title_id, req.type, req.season, req.episode)
     if req.whole_season and req.season is not None:
         count = req.episode_count or 0
         for ep in range(1, count + 1):
-            watch.upsert_complete(db, req.title_id, req.season, ep)
+            watch.upsert_complete(db, req.title_id, req.season, ep, media_type)
     elif req.season is not None and req.episode is not None:
-        watch.upsert_complete(db, req.title_id, req.season, req.episode)
+        watch.upsert_complete(db, req.title_id, req.season, req.episode, media_type)
         count = 1
     else:
-        watch.upsert_complete(db, req.title_id, None, None)
+        watch.upsert_complete(db, req.title_id, None, None, media_type)
         count = 1
     # Debounced cloud push: a whole-season mark is one title doc.
     pusher = getattr(request.app.state, "pusher", None)
     if pusher is not None:
-        key = push_key_for(db, req.title_id)
+        key = push_key_for(db, req.title_id, media_type)
         if key:
             pusher.schedule(key)
     return {"completed": count}

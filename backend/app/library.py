@@ -14,7 +14,7 @@ import sqlite3
 from pathlib import Path
 
 from app.db import get_db
-from app.title_identity import should_keep_local_type
+from app.title_identity import resolve_type
 
 
 def _year_from_meta(meta: dict) -> int | None:
@@ -24,16 +24,21 @@ def _year_from_meta(meta: dict) -> int | None:
     return None
 
 
-def _cached_title_meta(db_path: str, tmdb_id: int) -> dict | None:
+def _cached_title_meta(db_path: str, tmdb_id: int,
+                       media_type: str | None = None) -> dict | None:
     """Best-effort: read title details from tmdb_cache, ignoring TTL.
 
     Used only when no durable titles row exists, so a stale-but-present
-    payload is better than nothing while offline.
+    payload is better than nothing while offline. With media_type only that
+    type's payload counts (movie and tv ids collide).
     """
+    paths = [f"movie/{tmdb_id}", f"tv/{tmdb_id}?append_to=external_ids"]
+    if media_type in ("movie", "tv"):
+        paths = [p for p in paths if p.startswith(media_type)]
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     try:
-        for path in (f"movie/{tmdb_id}", f"tv/{tmdb_id}?append_to=external_ids"):
+        for path in paths:
             row = conn.execute(
                 "SELECT payload FROM tmdb_cache WHERE path = ?", (path,)
             ).fetchone()
@@ -46,7 +51,8 @@ def _cached_title_meta(db_path: str, tmdb_id: int) -> dict | None:
         conn.close()
 
 
-def _meta_for(db_path: str, tmdb_id: int, title_row) -> dict:
+def _meta_for(db_path: str, tmdb_id: int, title_row,
+              media_type: str | None = None) -> dict:
     """Resolve title metadata: durable titles row > tmdb_cache > guess."""
     if title_row is not None:
         return {
@@ -57,7 +63,7 @@ def _meta_for(db_path: str, tmdb_id: int, title_row) -> dict:
             "poster_path": title_row["poster_path"],
             "overview": title_row["overview"],
         }
-    cached = _cached_title_meta(db_path, tmdb_id)
+    cached = _cached_title_meta(db_path, tmdb_id, media_type)
     if cached is not None:
         return {
             "tmdb_id": tmdb_id,
@@ -69,7 +75,7 @@ def _meta_for(db_path: str, tmdb_id: int, title_row) -> dict:
         }
     return {
         "tmdb_id": tmdb_id,
-        "type": None,
+        "type": media_type,
         "title": None,
         "year": None,
         "poster_path": None,
@@ -105,39 +111,41 @@ def build_library(db_path: str) -> dict:
     """
     conn = get_db(db_path)
     try:
-        # Local files: finished downloads whose file still exists on disk.
-        files: dict[int, list[dict]] = {}
+        # Local files: finished downloads whose file still exists on disk,
+        # keyed by (tmdb_id, type) -- a movie and a show can share an id.
+        files: dict[tuple, list[dict]] = {}
         for r in conn.execute(
-            "SELECT title_id, episode, file_path FROM downloads WHERE status='done'"
+            "SELECT title_id, type, episode, file_path FROM downloads WHERE status='done'"
         ):
             fp = r["file_path"]
             if fp and Path(fp).exists():
-                files.setdefault(r["title_id"], []).append(
+                files.setdefault((r["title_id"], r["type"]), []).append(
                     {"episode": r["episode"], "file_path": fp}
                 )
-        # Watch progress keyed by (tmdb_id, season, episode).
-        progress = {}
+        # Watch progress grouped by (tmdb_id, type).
+        progress: dict[tuple, list] = {}
         for r in conn.execute(
-            "SELECT title_id, season, episode, position_ms, duration_ms, completed, "
-            "updated_at FROM watch_progress"
+            "SELECT title_id, type, season, episode, position_ms, duration_ms, "
+            "completed, updated_at FROM watch_progress"
         ):
-            progress[(r["title_id"], r["season"], r["episode"])] = r
-        # Durable title metadata keyed by tmdb_id.
+            progress.setdefault((r["title_id"], r["type"]), []).append(r)
+        # Durable title metadata keyed by (tmdb_id, type).
         titles = {}
         for r in conn.execute(
             "SELECT tmdb_id, type, title, year, poster_path, overview FROM titles"
         ):
-            titles[r["tmdb_id"]] = r
+            titles[(r["tmdb_id"], r["type"])] = r
     finally:
         conn.close()
 
     # Only titles with at least one local file belong in the library. A title
     # that was merely viewed (metadata upserted) but not downloaded is excluded.
-    ids = set(files)
     out = []
-    for tid in sorted(ids):
-        meta = _meta_for(db_path, tid, titles.get(tid))
-        local_files = files.get(tid, [])
+    for key in sorted(files, key=lambda k: (k[0], k[1] or "")):
+        tid, dl_type = key
+        meta = _meta_for(db_path, tid, titles.get(key), dl_type)
+        local_files = files[key]
+        title_progress = progress.get(key, [])
 
         # Per-episode list (TV): one entry per local file, with best-effort
         # watch state matched by episode number.
@@ -145,7 +153,7 @@ def build_library(db_path: str) -> dict:
         for f in local_files:
             ep_num = f["episode"]
             match = next(
-                (pr for (t2, s, e), pr in progress.items() if t2 == tid and e == ep_num),
+                (pr for pr in title_progress if pr["episode"] == ep_num),
                 None,
             )
             episodes.append({
@@ -157,10 +165,9 @@ def build_library(db_path: str) -> dict:
             })
 
         # Overall watch state (movie, or the most recent progress row).
-        title_progress = [pr for (t2, s, e), pr in progress.items() if t2 == tid]
         overall = max(title_progress, key=lambda pr: pr["updated_at"]) if title_progress else None
 
-        type_ = meta["type"]
+        type_ = dl_type or meta["type"]
         if type_ is None:
             type_ = "tv" if any(f["episode"] is not None for f in local_files) else "movie"
         name = meta["title"] or _name_from_files(local_files) or f"#{tid}"
@@ -170,7 +177,8 @@ def build_library(db_path: str) -> dict:
             "type": type_,
             "title": name,
             "year": meta["year"],
-            "poster": f"/tmdb/poster/{tid}?size=w342" if meta["poster_path"] else None,
+            "poster": (f"/tmdb/poster/{tid}?size=w342&type={type_}"
+                       if meta["poster_path"] else None),
             "overview": meta["overview"],
             "file_count": len(local_files),
             "episodes": episodes,
@@ -184,22 +192,24 @@ def build_library(db_path: str) -> dict:
 
 
 def local_file_for(
-    db_path: str, tmdb_id: int, season: int | None = None, episode: int | None = None
+    db_path: str, tmdb_id: int, season: int | None = None, episode: int | None = None,
+    media_type: str | None = None,
 ) -> str | None:
     """Resolve the local file_path for a title (movie) or episode (TV)."""
     conn = get_db(db_path)
     try:
+        media_type = resolve_type(conn, tmdb_id, media_type, season, episode)
         if episode is not None:
             row = conn.execute(
                 "SELECT file_path FROM downloads "
-                "WHERE status='done' AND title_id=? AND episode=?",
-                (tmdb_id, episode),
+                "WHERE status='done' AND title_id=? AND type=? AND episode=?",
+                (tmdb_id, media_type, episode),
             ).fetchone()
         else:
             row = conn.execute(
                 "SELECT file_path FROM downloads "
-                "WHERE status='done' AND title_id=? AND episode IS NULL",
-                (tmdb_id,),
+                "WHERE status='done' AND title_id=? AND type=? AND episode IS NULL",
+                (tmdb_id, media_type),
             ).fetchone()
         if row is None:
             return None
@@ -233,18 +243,17 @@ def upsert_title(db_path: str, tmdb_id: int, meta: dict) -> int:
     # _type is our authoritative media type ("movie"/"tv", set by the client);
     # TMDB's own "type" field is the TV content type ("Scripted", "Animated",
     # ...) and would fail the CHECK constraint if used.
-    type_ = meta.get("_type") or meta.get("type")
+    hint = meta.get("_type") or meta.get("type")
     title = meta.get("title") or meta.get("name")
     year = _year_from_meta(meta)
     conn = get_db(db_path)
     try:
+        # (tmdb_id, type) is the identity: movie 79744 and tv 79744 are two
+        # rows, so a lookup of one never touches the other.
+        type_ = resolve_type(conn, tmdb_id, hint)
         row = conn.execute(
-            "SELECT id, type FROM titles WHERE tmdb_id=?", (tmdb_id,)
+            "SELECT id FROM titles WHERE tmdb_id=? AND type=?", (tmdb_id, type_)
         ).fetchone()
-        if row is not None and should_keep_local_type(conn, tmdb_id, row["type"], type_):
-            # The other title that shares this TMDB id (e.g. movie 79744 vs
-            # tv 79744): leave the stored one alone.
-            return row["id"]
         if row is None:
             # INSERT-only device stamping: a fresh title is this machine's;
             # the UPDATE path leaves device alone because the LWW merge owns
@@ -274,11 +283,10 @@ def upsert_title(db_path: str, tmdb_id: int, meta: dict) -> int:
             return new_id
         conn.execute(
             "UPDATE titles SET "
-            " type=COALESCE(?,type), title=COALESCE(?,title), year=COALESCE(?,year), "
+            " title=COALESCE(?,title), year=COALESCE(?,year), "
             " poster_path=COALESCE(?,poster_path), backdrop_path=COALESCE(?,backdrop_path), "
             " overview=COALESCE(?,overview), updated_at=datetime('now') WHERE id=?",
             (
-                type_,
                 title,
                 year,
                 meta.get("poster_path"),

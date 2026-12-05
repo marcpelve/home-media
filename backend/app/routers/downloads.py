@@ -18,6 +18,7 @@ class DownloadRequest(BaseModel):
     hash: str
     file_url: str
     title_id: int = 0
+    type: str | None = None
     episode: int | None = None
     size_bytes: int | None = None
     filename: str | None = None
@@ -37,6 +38,7 @@ async def start_download(req: DownloadRequest, request: Request):
         episode=req.episode,
         size_bytes=req.size_bytes,
         filename=req.filename,
+        media_type=req.type,
     )
     return {"id": dl_id}
 
