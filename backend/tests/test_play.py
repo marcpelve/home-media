@@ -13,8 +13,8 @@ class FakeMpv:
         self.calls: list[tuple] = []
         self._pos = {"time_pos": 0.0, "duration": 60.0, "pause": False}
 
-    def ensure_running(self):
-        self.calls.append(("ensure_running",))
+    def ensure_running(self, screen=None):
+        self.calls.append(("ensure_running", screen))
 
     def play(self, target):
         self.calls.append(("play", target))
@@ -114,3 +114,13 @@ def test_save_progress_seek_back_keeps_completed(tmp_path):
         assert r.status_code == 200
         assert r.json()["completed"] == 1
         assert r.json()["position_ms"] == 5000
+
+
+def test_play_opens_mpv_on_the_apps_monitor(monkeypatch):
+    monkeypatch.setattr("app.routers.play.app_screen_index", lambda: 1)
+    with TestClient(app) as client:
+        fake = FakeMpv()
+        app.state.mpv = fake
+        r = client.post("/play", json={"url": "http://x/v.mkv"})
+        assert r.status_code == 200
+        assert fake.calls[0] == ("ensure_running", 1)

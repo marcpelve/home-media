@@ -117,3 +117,51 @@ def test_command_timeout_raises():
             client.command(["get_property", "duration"], timeout=0.3)
     finally:
         client.stop()
+
+
+def test_launch_args_include_playback_defaults():
+    client = MpvClient(mpv_path="mpv.exe", socket_name="t")
+    args = client.launch_args()
+    assert args[:2] == ["mpv.exe", "--idle"]
+    assert args[2].startswith("--input-ipc-server=")
+    for a in ("--hwdec=auto-safe", "--video-sync=display-resample", "--fs"):
+        assert a in args
+    assert not any(a.startswith("--screen=") for a in args)
+
+
+def test_launch_args_extra_args_come_last():
+    # Extra args are appended after the defaults so they can override them.
+    client = MpvClient(mpv_path="mpv.exe", extra_args=["--hwdec=no"])
+    args = client.launch_args()
+    assert args[-1] == "--hwdec=no"
+    assert args.index("--hwdec=auto-safe") < args.index("--hwdec=no")
+
+
+def _spawn_counting_client():
+    spawns = []
+    client = MpvClient(transport=InMemoryTransport(make_responder({})))
+    client._spawn_process = lambda: spawns.append(client.launch_args())
+    return client, spawns
+
+
+def test_ensure_running_targets_screen():
+    client, spawns = _spawn_counting_client()
+    client.ensure_running(screen=2)
+    try:
+        assert "--screen=2" in spawns[0] and "--fs-screen=2" in spawns[0]
+    finally:
+        client.stop()
+
+
+def test_ensure_running_restarts_on_a_different_screen_only():
+    client, spawns = _spawn_counting_client()
+    client.ensure_running(screen=0)
+    client.ensure_running(screen=0)     # same screen: reuse
+    client.ensure_running(screen=None)  # unknown screen: reuse
+    assert len(spawns) == 1
+    client.ensure_running(screen=1)     # moved: restart there
+    try:
+        assert len(spawns) == 2
+        assert "--screen=1" in spawns[1]
+    finally:
+        client.stop()

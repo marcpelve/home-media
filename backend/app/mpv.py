@@ -84,6 +84,20 @@ class _OVERLAPPED(ctypes.Structure):
     ]
 
 
+# Playback defaults, passed on every launch (they override a user mpv.conf).
+# - hwdec=auto-safe: hardware decoding (d3d11va here) when it's known to work.
+# - video-sync=display-resample: time frames to the display's refresh instead
+#   of the audio clock, so 25 fps on 60 Hz gets a steady 2-3 cadence (as Kodi
+#   does) rather than a randomly wobbling one.
+# - fs: fullscreen. A windowed mpv is composited by DWM, which on a mixed-
+#   refresh multi-monitor setup can pace it to another display's refresh.
+DEFAULT_ARGS = [
+    "--hwdec=auto-safe",
+    "--video-sync=display-resample",
+    "--fs",
+]
+
+
 class MpvError(RuntimeError):
     """Raised when mpv replies with an error, times out, or IPC fails."""
 
@@ -216,25 +230,45 @@ class MpvClient:
         self._socket_name = socket_name or f"hm-mpv-{os.getpid()}"
         self._pipe_path = f"\\\\.\\pipe\\{self._socket_name}"
         self._extra_args = list(extra_args or [])
+        # Monitor index mpv was launched on (None = mpv's default).
+        self._screen: int | None = None
         self._transport = transport or PipeTransport(self._pipe_path)
         self._proc: subprocess.Popen | None = None
         self._running = False
         self._next_id = 0
         self._events: deque = deque()
 
-    def start(self, spawn: bool = True) -> None:
+    def start(self, spawn: bool = True, screen: int | None = None) -> None:
         if self._running:
             return
+        self._screen = screen
         if spawn:
             self._spawn_process()
         self._transport.connect()
         self._running = True
 
-    def ensure_running(self) -> None:
+    def ensure_running(self, screen: int | None = None) -> None:
+        """Start mpv if needed, on monitor `screen` when given.
+
+        mpv only reads --screen/--fs-screen when it creates its window, so if
+        it is already open on a different monitor it is restarted there.
+        screen=None keeps a running mpv wherever it is.
+        """
         if self._running and self.is_alive():
-            return
+            if screen is None or screen == self._screen:
+                return
+            log.info("moving mpv from screen %s to %s (restart)",
+                     self._screen, screen)
         self.stop()
-        self.start()
+        self.start(screen=screen)
+
+    def launch_args(self) -> list[str]:
+        """The full mpv command line for the next spawn."""
+        args = [self._mpv_path, "--idle",
+                f"--input-ipc-server={self._pipe_path}", *DEFAULT_ARGS]
+        if self._screen is not None:
+            args += [f"--screen={self._screen}", f"--fs-screen={self._screen}"]
+        return args + self._extra_args
 
     def is_alive(self) -> bool:
         if self._proc is not None:
@@ -264,15 +298,15 @@ class MpvClient:
     def _spawn_process(self) -> None:
         try:
             self._proc = subprocess.Popen(
-                [self._mpv_path, "--idle",
-                 f"--input-ipc-server={self._pipe_path}", *self._extra_args],
+                self.launch_args(),
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
         except OSError as e:
             log.error("could not start mpv at %r: %s", self._mpv_path, e)
             raise
-        log.info("mpv started (pid %s): %s", self._proc.pid, self._mpv_path)
+        log.info("mpv started (pid %s, screen %s): %s", self._proc.pid,
+                 self._screen, self._mpv_path)
 
     def command(self, cmd: list, timeout: float = 10.0) -> dict:
         self._next_id += 1
