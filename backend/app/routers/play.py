@@ -105,10 +105,27 @@ def seek(req: SeekRequest, request: Request):
     return {"seeked_to": req.seconds}
 
 
+def _position_to_save(client: MpvClient) -> dict | None:
+    """The position to store: live from mpv, else the last one read.
+
+    mpv may already be gone (closed with its own keys) or idle after the end
+    of the file; then the live read has no time_pos, and the last position
+    seen during playback (polled every 2 s by the Now Playing screen) is used.
+    None when there is nothing to save. Storing a missing position as 0 used
+    to wipe the saved resume point when Stop was pressed after mpv closed.
+    """
+    pos = _safe_position(client) if client.is_alive() else {}
+    if pos.get("time_pos") is None:
+        pos = getattr(client, "last_position", None) or {}
+    return pos if pos.get("time_pos") is not None else None
+
+
 @router.post("/progress")
 def save_progress(req: ProgressRequest, request: Request):
     client = _client(request)
-    pos = client.read_position()
+    pos = _position_to_save(client)
+    if pos is None:
+        return {"saved": False}
     position_ms = int((pos.get("time_pos") or 0) * 1000)
     duration_ms = int((pos.get("duration") or 0) * 1000)
     completed = duration_ms > 0 and position_ms >= COMPLETE_FRACTION * duration_ms

@@ -1662,10 +1662,23 @@ function renderNowPlaying(d, source, season, episode) {
   });
 
   let lastSavedPos = 0;
+  let seenPlaying = false;
   playPollTimer = setInterval(async () => {
     try {
       const p = await api("/play/position");
-      if (!p.playing) return;
+      if (!p.playing) {
+        // mpv was closed with its own keys (q, or closing the window). Save
+        // where it got to (the backend keeps the last position it read) and
+        // leave the Now Playing screen, like pressing Stop.
+        if (seenPlaying) {
+          stopPlayPoll();
+          nowPlaying = null;
+          await api("/play/progress", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title_id: d.id, type: d._type, season, episode }) }).catch(() => {});
+          navBack();
+        }
+        return;
+      }
+      seenPlaying = true;
       cur.textContent = fmtTime(p.time_pos);
       dur.textContent = fmtTime(p.duration);
       if (p.duration) fill.style.width = Math.min(100, (p.time_pos / p.duration) * 100) + "%";
@@ -1933,10 +1946,8 @@ async function renderSettings() {
 const PLAYBACK_MODE_INFO = [
   { key: "exclusive", label: "Exclusive fullscreen",
     desc: "Smoothest. mpv takes over the screen and times frames to its real refresh, with frame blending. Alt-tab is slower and the screen may blank briefly when entering or leaving fullscreen." },
-  { key: "windowed-kodi", label: "Fullscreen window, Kodi-style",
-    desc: "Like Kodi's default: frames timed from the clock, one frame queued at a time. Switches apps instantly. No frame blending in this mode." },
-  { key: "windowed-resample", label: "Fullscreen window, display-synced",
-    desc: "Frame blending and display-synced timing in a fullscreen window, one frame queued at a time. Can judder when your monitors run at different refresh rates." },
+  { key: "windowed-resample", label: "Fullscreen window",
+    desc: "Frame blending and display-synced timing in a fullscreen window. Switching apps is instant, but playback is a little less smooth than exclusive when your monitors run at different refresh rates." },
 ];
 
 async function loadPlaybackStatus() {

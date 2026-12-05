@@ -12,6 +12,8 @@ class FakeMpv:
     def __init__(self):
         self.calls: list[tuple] = []
         self._pos = {"time_pos": 0.0, "duration": 60.0, "pause": False}
+        self.alive = True
+        self.last_position = None
 
     def ensure_running(self, screen=None, mode=None):
         self.calls.append(("ensure_running", screen, mode))
@@ -30,7 +32,7 @@ class FakeMpv:
         return dict(self._pos)
 
     def is_alive(self):
-        return True
+        return self.alive
 
     def stop(self):
         self.calls.append(("stop",))
@@ -136,11 +138,11 @@ def test_play_uses_the_saved_playback_mode(monkeypatch, tmp_path):
         app.state.db_path = str(db_path)
         client.post("/play", json={"url": "http://x/v.mkv"})
         assert fake.calls[0] == ("ensure_running", None, "exclusive")
-        r = client.put("/settings", json={"playback_mode": "windowed-kodi"})
+        r = client.put("/settings", json={"playback_mode": "windowed-resample"})
         assert r.status_code == 200
-        assert r.json()["playback_mode"] == "windowed-kodi"
+        assert r.json()["playback_mode"] == "windowed-resample"
         client.post("/play", json={"url": "http://x/v.mkv"})
-        assert fake.calls[-2] == ("ensure_running", None, "windowed-kodi")
+        assert fake.calls[-2] == ("ensure_running", None, "windowed-resample")
 
 
 def test_invalid_playback_mode_is_rejected(tmp_path):
@@ -150,3 +152,55 @@ def test_invalid_playback_mode_is_rejected(tmp_path):
         app.state.db_path = str(db_path)
         r = client.put("/settings", json={"playback_mode": "bogus"})
         assert r.status_code == 400
+
+
+def _progress_client(tmp_path):
+    db_path = tmp_path / "test.db"
+    init_db(db_path)
+    return str(db_path)
+
+
+def test_progress_after_mpv_closed_uses_last_position(tmp_path):
+    # mpv closed with its own keys: the live read is gone, the last position
+    # seen during playback is what gets saved.
+    db = _progress_client(tmp_path)
+    with TestClient(app) as client:
+        fake = FakeMpv()
+        fake.alive = False
+        fake.last_position = {"time_pos": 1234.5, "duration": 2700.0, "pause": False}
+        app.state.mpv = fake
+        app.state.db_path = db
+        r = client.post("/play/progress", json={"title_id": 7, "type": "tv",
+                                                "season": 1, "episode": 2})
+        assert r.status_code == 200
+        assert r.json()["position_ms"] == 1234500
+
+
+def test_progress_with_no_position_does_not_overwrite(tmp_path):
+    db = _progress_client(tmp_path)
+    with TestClient(app) as client:
+        fake = FakeMpv()
+        app.state.mpv = fake
+        app.state.db_path = db
+        fake._pos = {"time_pos": 600.0, "duration": 2700.0, "pause": False}
+        client.post("/play/progress", json={"title_id": 7, "type": "movie"})
+        # mpv gone and nothing cached: the saved 600 s must survive.
+        fake.alive = False
+        fake.last_position = None
+        r = client.post("/play/progress", json={"title_id": 7, "type": "movie"})
+        assert r.json() == {"saved": False}
+        r = client.get("/watch/progress/7?type=movie")
+        assert r.json()["position_ms"] == 600000
+
+
+def test_progress_idle_after_eof_uses_last_position(tmp_path):
+    # mpv still running but idle (file ended): no live time_pos.
+    db = _progress_client(tmp_path)
+    with TestClient(app) as client:
+        fake = FakeMpv()
+        fake._pos = {"time_pos": None, "duration": None, "pause": None}
+        fake.last_position = {"time_pos": 2650.0, "duration": 2700.0, "pause": False}
+        app.state.mpv = fake
+        app.state.db_path = db
+        r = client.post("/play/progress", json={"title_id": 7, "type": "movie"})
+        assert r.json()["completed"] == 1
