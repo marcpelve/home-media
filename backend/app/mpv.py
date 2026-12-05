@@ -89,11 +89,16 @@ class _OVERLAPPED(ctypes.Structure):
 # - video-sync=display-resample: time frames to the display's refresh instead
 #   of the audio clock, so 25 fps on 60 Hz gets a steady 2-3 cadence (as Kodi
 #   does) rather than a randomly wobbling one.
+# - interpolation + tscale=oversample: blend the two neighbouring frames on
+#   the refresh where the cadence steps (e.g. 6 -> 7 vsyncs at 160 Hz), which
+#   evens out the remaining judder. Cheap, and needs display-resample.
 # - fs: fullscreen. A windowed mpv is composited by DWM, which on a mixed-
 #   refresh multi-monitor setup can pace it to another display's refresh.
 DEFAULT_ARGS = [
     "--hwdec=auto-safe",
     "--video-sync=display-resample",
+    "--interpolation",
+    "--tscale=oversample",
     "--fs",
 ]
 

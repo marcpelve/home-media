@@ -124,7 +124,8 @@ def test_launch_args_include_playback_defaults():
     args = client.launch_args()
     assert args[:2] == ["mpv.exe", "--idle"]
     assert args[2].startswith("--input-ipc-server=")
-    for a in ("--hwdec=auto-safe", "--video-sync=display-resample", "--fs"):
+    for a in ("--hwdec=auto-safe", "--video-sync=display-resample",
+              "--interpolation", "--tscale=oversample", "--fs"):
         assert a in args
     assert not any(a.startswith("--screen=") for a in args)
 
