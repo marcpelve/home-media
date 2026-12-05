@@ -137,8 +137,9 @@ def test_windowed_mode_args():
     client.ensure_running(mode="windowed-resample")
     try:
         args = spawns[0]
-        for a in ("--d3d11-exclusive-fs=no", "--video-sync=display-resample",
-                  "--interpolation", "--swapchain-depth=1"):
+        for a in ("--d3d11-exclusive-fs=no", "--d3d11-flip=no",
+                  "--video-sync=display-resample", "--interpolation",
+                  "--swapchain-depth=1"):
             assert a in args
     finally:
         client.stop()

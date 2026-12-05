@@ -107,12 +107,17 @@ PLAYBACK_MODES: dict[str, list[str]] = {
         "--tscale=oversample",
     ],
     # Fullscreen window: display-synced timing and interpolation with one
-    # frame in flight. A little less smooth than exclusive on a mixed-refresh
-    # PC, but switching apps is instant. (A Kodi-style clock-timed window,
-    # video-sync=audio + swapchain-depth=1, tested least smooth and was
-    # dropped, 2026-12-05.)
+    # frame in flight; switching apps is instant. d3d11-flip=no (the older
+    # copy presentation model) because with flip, mpv reads DXGI's "displayed
+    # at" feedback, which through the compositor on a mixed-refresh PC covers
+    # under half the frames on the slower monitor's timing; mpv then
+    # "corrects" frames that weren't late (Mistimed/Delayed). Without the
+    # feedback it ticks on its own clock like Kodi, which looked smoother in
+    # testing. (A Kodi-style clock-timed window, video-sync=audio +
+    # swapchain-depth=1, tested least smooth and was dropped, 2026-12-05.)
     "windowed-resample": [
         "--d3d11-exclusive-fs=no",
+        "--d3d11-flip=no",
         "--video-sync=display-resample",
         "--interpolation",
         "--tscale=oversample",
