@@ -1619,7 +1619,9 @@ async function runMarkButton(btn, fn, relabel) {
 // the mouse, or an element for the keyboard (the menu opens over it).
 // Opened by right-click, the Menu key / Shift+F10, or holding Enter for
 // HOLD_MS on a card (Kodi-style); a short Enter press still activates.
-const HOLD_MS = 2000;
+const HOLD_MS = 1400;
+// The hold bar's fill time (styles.css) reads this, so the two can't drift.
+document.documentElement.style.setProperty("--hold-ms", HOLD_MS + "ms");
 let ctxMenuEl = null;
 let ctxReturnFocus = null;
 
