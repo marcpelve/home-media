@@ -13,7 +13,7 @@ from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel
 
 from app import watch
-from app.sync import push_key_for
+from app.sync import normalize_ts, push_key_for
 from app.title_identity import TYPES, resolve_type_db
 
 router = APIRouter(prefix="/watch", tags=["library"])
@@ -57,7 +57,12 @@ def next_aired_episode(details: dict, season: int, episode: int):
 
 @router.get("")
 async def watch_list(request: Request):
-    """Continue Watching: one card per show/movie, most-recently-touched first.
+    """Continue Watching: one card per show/movie, most recently watched first.
+
+    "Watched" is when you finished an episode (completed_at) or, for one in
+    progress, its last update. Not updated_at alone: a Trakt import stamps
+    every row it writes with the import time (sync needs that), which would
+    put years-old shows at the front.
 
     A TV show stays while there is something left to watch, as one card:
     - the furthest completed episode (highest season, then episode; specials
@@ -77,14 +82,13 @@ async def watch_list(request: Request):
     try:
         rows = conn.execute(
             "SELECT title_id, type, season, episode, position_ms, duration_ms, "
-            "completed, updated_at FROM watch_progress "
+            "completed, completed_at, updated_at FROM watch_progress "
             "ORDER BY updated_at DESC"
         ).fetchall()
     finally:
         conn.close()
 
-    # Group rows by title. Rows arrive most-recent-first, so each title's first
-    # row is its most recent and the dict's insertion order is the display order.
+    # Group rows by title; display order is sorted by last watched below.
     # Keyed by (tmdb_id, type): movie and tv ids collide (tv 79744 is The
     # Rookie, movie 79744 Susanna tutta panna).
     by_title = {}
@@ -93,6 +97,7 @@ async def watch_list(request: Request):
 
     client = request.app.state.tmdb_client
     items = []
+    last_watched = {}
     for (title_id, media_type), trows in by_title.items():
         ep_rows = [
             r for r in trows
@@ -127,6 +132,7 @@ async def watch_list(request: Request):
 
         if media_type not in TYPES:
             media_type = "tv" if ep_rows else "movie"
+        last_watched[(title_id, media_type)] = max(_watched_at(r) for r in trows)
         try:
             # Typed lookup: the untyped one tries movie first and turned
             # The Rookie's card into a 1957 movie.
@@ -162,7 +168,15 @@ async def watch_list(request: Request):
             "completed": bool(resume["completed"]),
             "updated_at": resume["updated_at"],
         })
+    items.sort(key=lambda it: last_watched[(it["title_id"], it["type"])],
+               reverse=True)
     return {"items": items}
+
+
+def _watched_at(row) -> str:
+    if row["completed"] and row["completed_at"]:
+        return normalize_ts(row["completed_at"])
+    return normalize_ts(row["updated_at"])
 
 
 @router.get("/progress/{tmdb_id}")
