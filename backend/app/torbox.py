@@ -4,15 +4,120 @@ Wraps the Torbox REST API (base https://api.torbox.app, Bearer auth). Used by
 the /sources/resolve router. Repeated resolve calls for the same hash short-
 circuit through the debrid_state table so we do not re-hit the API. The API
 key comes from Config and is never logged.
+
+Adding a torrent (2026-12-06): `mylist` is a server-side cached response
+unless `bypass_cache=true` is sent, so a torrent added a moment ago was often
+missing from it, and every source not already in the account failed with "no
+stream link". resolve() now takes the `torrent_id` that createtorrent returns
+and polls `mylist?id=<id>&bypass_cache=true` (which returns that one torrent)
+until its files are listed. Torbox errors use an envelope
+{success: false, error: CODE, detail: message}; they're logged and turned
+into a readable reason instead of being swallowed.
 """
 
 from __future__ import annotations
 
 import asyncio
+import logging
+import re
 import sqlite3
+import time
 from pathlib import Path
 
 import httpx
+
+log = logging.getLogger("app.torbox")
+
+# Readable reasons for Torbox's documented error codes
+# (https://api-docs.torbox.app/docs/errors, /docs/rate-limits).
+_ERROR_REASONS = {
+    "ACTIVE_LIMIT": "Torbox: you've reached your limit of active downloads.",
+    "MONTHLY_LIMIT": "Torbox: you've reached your monthly download limit.",
+    "DOWNLOAD_TOO_LARGE": "Torbox: this download is larger than your plan allows.",
+    "BAD_TOKEN": "Torbox rejected the API key. Check it in Settings.",
+    "RATE_LIMIT_EXCEEDED": "Torbox rate limit reached. Try again in a minute.",
+}
+
+# How long resolve() waits for a newly added torrent to list its files, and
+# the pause before each check. Cached torrents usually appear within seconds.
+_ADD_WAIT_SECONDS = 15.0
+_ADD_POLL_DELAYS = (0.5, 1.0, 1.0, 1.5, 2.0, 2.0, 2.0, 2.5, 2.5)
+
+VIDEO_EXTENSIONS = (".mkv", ".mp4", ".avi", ".m4v", ".ts", ".m2ts", ".mov",
+                    ".wmv", ".webm", ".mpg", ".mpeg")
+
+
+class TorboxError(Exception):
+    """A Torbox API failure, with its error code and detail when given."""
+
+    def __init__(self, step: str, status: int, code: str | None, detail: str | None):
+        self.step, self.status, self.code, self.detail = step, status, code, detail
+        super().__init__(f"{step}: HTTP {status} {code or ''} {detail or ''}".strip())
+
+    @property
+    def reason(self) -> str:
+        if self.code in _ERROR_REASONS:
+            return _ERROR_REASONS[self.code]
+        return f"Torbox error ({self.code or self.status}): {self.detail or 'no details'}"
+
+
+def _raise_for_torbox(step: str, resp: httpx.Response) -> dict:
+    """Return the JSON envelope, or raise TorboxError for an HTTP error status
+    or `success: false`. Validation errors (422) use FastAPI's
+    {"detail": [...]} shape instead of the envelope."""
+    try:
+        body = resp.json()
+    except ValueError:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    if resp.status_code >= 400 or body.get("success") is False:
+        detail = body.get("detail")
+        if not isinstance(detail, str) and detail is not None:
+            detail = str(detail)[:300]
+        raise TorboxError(step, resp.status_code, body.get("error"), detail)
+    return body
+
+
+def _episode_patterns(season: int, episode: int) -> list[re.Pattern]:
+    """Name patterns for one episode: S08E09 / s8e9 / 8x09, not S08E091."""
+    return [
+        re.compile(rf"(?<![a-z0-9])s0*{season}[ ._-]?e0*{episode}(?!\d)", re.I),
+        re.compile(rf"(?<![a-z0-9]){season}x0*{episode}(?!\d)", re.I),
+    ]
+
+
+def pick_file(files: list[dict], season: int | None = None,
+              episode: int | None = None) -> dict | None:
+    """The file to play or download from a torrent's file list.
+
+    Only video files count, and samples/extras are skipped. With an episode,
+    a file whose name matches it wins (largest if several); otherwise the
+    largest video file. Falls back to the first file if nothing looks like a
+    video (the old behaviour).
+    """
+    if not files:
+        return None
+
+    def name(f):
+        return str(f.get("name") or "")
+
+    videos = [f for f in files
+              if name(f).lower().endswith(VIDEO_EXTENSIONS)
+              and not re.search(r"(?<![a-z])(sample|trailer)(?![a-z])", name(f), re.I)]
+    if not videos:
+        return files[0]
+    by_size = sorted(videos, key=lambda f: f.get("size") or 0, reverse=True)
+    if season is not None and episode is not None:
+        pats = _episode_patterns(season, episode)
+        # Match on the file's own name, not its folder (a season-pack folder
+        # name like "Show.S08" must not decide the episode).
+        matches = [f for f in by_size
+                   if any(p.search(name(f).replace("\\", "/").rsplit("/", 1)[-1])
+                          for p in pats)]
+        if matches:
+            return matches[0]
+    return by_size[0]
 
 
 class TorboxClient:
@@ -151,11 +256,12 @@ class TorboxClient:
     # -- core fetch ----------------------------------------------------------
 
     async def _get(self, path: str, params: dict | None = None):
-        """GET a Torbox path; return the `data` field of the JSON envelope."""
+        """GET a Torbox path; return the `data` field of the JSON envelope.
+
+        Raises TorboxError on an HTTP error or `success: false`."""
         client = self._client
         resp = await client.get(path, params=params, headers=self._auth_headers())
-        resp.raise_for_status()
-        return resp.json().get("data")
+        return _raise_for_torbox(path.rsplit("/", 1)[-1], resp).get("data")
 
     # -- public API methods --------------------------------------------------
 
@@ -170,9 +276,13 @@ class TorboxClient:
         self._state_upsert(hash, 1 if cached else 0, 0, None)
         return cached
 
-    async def find_in_account(self, hash: str) -> dict | None:
-        """Find a torrent in our account by hash (case-insensitive)."""
-        data = await self._get("/v1/api/torrents/mylist")
+    async def find_in_account(self, hash: str, bypass_cache: bool = False) -> dict | None:
+        """Find a torrent in our account by hash (case-insensitive).
+
+        bypass_cache asks Torbox for fresh data; its mylist is otherwise a
+        cached response that can miss a torrent added moments ago."""
+        params = {"bypass_cache": "true"} if bypass_cache else None
+        data = await self._get("/v1/api/torrents/mylist", params=params)
         if not isinstance(data, list):
             return None
         h = str(hash).lower()
@@ -181,10 +291,29 @@ class TorboxClient:
                 return t
         return None
 
+    async def get_torrent(self, torrent_id) -> dict | None:
+        """One torrent of our account by id, fresh (bypass_cache).
+
+        With `id`, mylist returns a single object rather than a list; a list
+        is handled too in case that changes."""
+        data = await self._get(
+            "/v1/api/torrents/mylist",
+            params={"id": torrent_id, "bypass_cache": "true"},
+        )
+        if isinstance(data, dict):
+            return data
+        if isinstance(data, list):
+            for t in data:
+                if isinstance(t, dict) and str(t.get("id")) == str(torrent_id):
+                    return t
+        return None
+
     async def add_to_account(self, magnet: str) -> dict:
         """Add a torrent to the account via its magnet link.
 
-        Field name `magnet` verified against the live API.
+        Field name `magnet` verified against the live API. On success `data`
+        holds `torrent_id`, `hash` and `name` (Torbox changelog, Jan 2024).
+        Raises TorboxError on failure (e.g. ACTIVE_LIMIT).
         """
         client = self._client
         resp = await client.post(
@@ -192,8 +321,7 @@ class TorboxClient:
             data={"magnet": magnet},
             headers=self._auth_headers(),
         )
-        resp.raise_for_status()
-        data = resp.json().get("data")
+        data = _raise_for_torbox("createtorrent", resp).get("data")
         return data if isinstance(data, dict) else {}
 
     async def request_download(self, torrent_id: int, file_id: int) -> str | None:
@@ -208,8 +336,7 @@ class TorboxClient:
             },
             headers=self._auth_headers(),
         )
-        resp.raise_for_status()
-        return self._extract_url(resp.json().get("data"))
+        return self._extract_url(_raise_for_torbox("requestdl", resp).get("data"))
 
     @staticmethod
     def _extract_url(data) -> str | None:
@@ -251,44 +378,97 @@ class TorboxClient:
 
     # -- high-level resolve --------------------------------------------------
 
+    async def _sleep(self, seconds: float) -> None:
+        # A method so tests can skip the waits.
+        await asyncio.sleep(seconds)
+
+    async def _wait_for_files(self, hash: str, torrent_id) -> dict | None:
+        """Poll a just-added torrent until Torbox lists its files.
+
+        By id when createtorrent returned one, else by hash; both bypass
+        Torbox's mylist cache. Bounded by _ADD_WAIT_SECONDS."""
+        deadline = time.monotonic() + _ADD_WAIT_SECONDS
+        last = None
+        for delay in _ADD_POLL_DELAYS:
+            await self._sleep(delay)
+            try:
+                if torrent_id is not None:
+                    last = await self.get_torrent(torrent_id)
+                if not last or not last.get("files"):
+                    last = await self.find_in_account(hash, bypass_cache=True) or last
+            except TorboxError as e:
+                log.warning("resolve %s: polling the new torrent failed: %s", hash[:12], e)
+            if last and last.get("files"):
+                return last
+            if time.monotonic() >= deadline:
+                break
+        return last
+
     async def resolve(self, hash: str) -> dict:
         """Resolve a hash to debrid status + our account's torrent/files.
 
         When the hash is cached on the debrid but not yet in our account,
         it is added via its magnet link so a download URL can be issued.
+        `error` is a readable reason when no torrent with files was found.
         """
-        cached = await self.check_cached(hash)
-        result = {"hash": hash, "cached": cached, "torrent_id": None, "files": []}
+        result = {"hash": hash, "cached": False, "torrent_id": None, "files": [],
+                  "error": None}
+        try:
+            cached = await self.check_cached(hash)
+        except TorboxError as e:
+            log.warning("resolve %s: checkcached failed: %s", hash[:12], e)
+            result["error"] = e.reason
+            return result
+        result["cached"] = cached
         if not cached:
+            result["error"] = "This source isn't cached on Torbox. Try a cached source."
             return result
 
-        torrent = await self.find_in_account(hash)
-        if not torrent:
-            # Cached on the debrid but absent from our account — add it.
-            magnet = f"magnet:?xt=urn:btih:{hash}"
-            try:
-                await self.add_to_account(magnet)
-                # The create response lacks `files`, so re-search the
-                # account for the full torrent object.  The API needs a
-                # moment to register the new entry.
-                for _ in range(3):
-                    await asyncio.sleep(2)
-                    torrent = await self.find_in_account(hash)
-                    if torrent:
-                        break
-            except Exception:
-                pass
+        try:
+            torrent = await self.find_in_account(hash, bypass_cache=True)
+        except TorboxError as e:
+            log.warning("resolve %s: mylist failed: %s", hash[:12], e)
+            result["error"] = e.reason
+            return result
 
-        if torrent:
-            result["torrent_id"] = torrent.get("id")
-            result["files"] = [
-                {
-                    "file_id": f.get("id"),
-                    "name": f.get("name"),
-                    "size": f.get("size"),
-                    "mimetype": f.get("mimetype"),
-                }
-                for f in (torrent.get("files") or [])
-                if isinstance(f, dict)
-            ]
+        if not torrent or not torrent.get("files"):
+            torrent_id = torrent.get("id") if torrent else None
+            if not torrent:
+                # Cached on the debrid but absent from our account: add it.
+                try:
+                    created = await self.add_to_account(f"magnet:?xt=urn:btih:{hash}")
+                except TorboxError as e:
+                    log.warning("resolve %s: createtorrent failed: %s", hash[:12], e)
+                    result["error"] = e.reason
+                    return result
+                except httpx.HTTPError as e:
+                    log.warning("resolve %s: createtorrent failed: %s", hash[:12],
+                                type(e).__name__)
+                    result["error"] = "Couldn't reach Torbox. Check your connection."
+                    return result
+                torrent_id = created.get("torrent_id", created.get("id"))
+                log.info("resolve %s: added to Torbox (torrent_id %s)", hash[:12], torrent_id)
+            torrent = await self._wait_for_files(hash, torrent_id)
+
+        if not torrent or not torrent.get("files"):
+            log.warning("resolve %s: torrent not ready after %.0f s", hash[:12],
+                        _ADD_WAIT_SECONDS)
+            result["error"] = ("Torbox is still preparing this torrent. "
+                               "Try again in a moment.")
+            if torrent:
+                result["torrent_id"] = torrent.get("id")
+            return result
+
+        result["torrent_id"] = torrent.get("id")
+        result["files"] = [
+            {
+                "file_id": f.get("id"),
+                "name": f.get("name") or f.get("short_name"),
+                "size": f.get("size"),
+                "mimetype": f.get("mimetype"),
+            }
+            for f in (torrent.get("files") or [])
+            if isinstance(f, dict)
+        ]
+        self._state_upsert(hash, 1, 1, None)
         return result
