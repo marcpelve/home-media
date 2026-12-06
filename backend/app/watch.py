@@ -145,9 +145,13 @@ def upsert_complete(
                 (title_id, media_type, season, episode, device),
             )
         else:
+            # Re-marking something already watched keeps its watch date
+            # (Continue Watching orders by it).
             conn.execute(
-                "UPDATE watch_progress SET completed = 1, "
-                "completed_at = datetime('now'), device = ?, "
+                "UPDATE watch_progress SET "
+                "completed_at = CASE WHEN completed = 1 AND COALESCE(completed_at, '') != '' "
+                "THEN completed_at ELSE datetime('now') END, "
+                "completed = 1, device = ?, "
                 "updated_at = datetime('now') WHERE id = ?",
                 (device, row["id"]),
             )
@@ -156,5 +160,36 @@ def upsert_complete(
                               media_type=media_type)
         assert result is not None
         return result
+    finally:
+        conn.close()
+
+
+def upsert_uncomplete(
+    db_path: str | Path,
+    title_id: int,
+    season: int | None = None,
+    episode: int | None = None,
+    media_type: str | None = None,
+) -> bool:
+    """Mark a title (or episode) as not watched: clears completed and the
+    saved position, so it reads as never started.
+
+    The row is kept, not deleted, with a fresh updated_at: cloud sync merges
+    rows last-write-wins and never deletes, so a deleted row would come back
+    from another device's doc, while a newer "unwatched" row wins there too.
+    Returns False when there was no row (nothing to unmark).
+    """
+    conn = _conn(db_path)
+    try:
+        media_type = resolve_type(conn, title_id, media_type, season, episode)
+        device = _device_id(conn)
+        cur = conn.execute(
+            "UPDATE watch_progress SET completed = 0, completed_at = NULL, "
+            "position_ms = 0, device = ?, updated_at = datetime('now') "
+            "WHERE title_id = ? AND type = ? AND season IS ? AND episode IS ?",
+            (device, title_id, media_type, season, episode),
+        )
+        conn.commit()
+        return cur.rowcount > 0
     finally:
         conn.close()

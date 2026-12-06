@@ -251,7 +251,13 @@ function renderView(view, params) {
   if (sourcePrefetchTimer) { clearTimeout(sourcePrefetchTimer); sourcePrefetchTimer = null; }
   if (view !== "detail") abortStalePrefetch(null);
   if (view === "search") return renderSearch(params.query, params.category || "all");
-  if (view === "detail") return openDetail(params.id, params.type, params.season, params.episode);
+  if (view === "detail") {
+    if (params.autoplay && history.state && history.state.view === "detail") {
+      // One-shot: going back to this entry must not start playback again.
+      history.replaceState({ ...history.state, params: { ...params, autoplay: false } }, "", "");
+    }
+    return openDetail(params.id, params.type, params.season, params.episode, params.autoplay);
+  }
   if (view === "settings") return renderSettings();
   if (view === "library") return renderLibrary();
   if (view === "librarytitle") return openLibraryTitle(params.id, params.type);
@@ -317,6 +323,7 @@ window.addEventListener("popstate", (e) => {
       app.innerHTML = "";
       while (homeStash.firstChild) app.appendChild(homeStash.firstChild);
       homeStash = null;
+      if (continueStale) refreshContinueWatching();
       setTimeout(() => {
         window.scrollTo(0, (s && s.scroll) || 0);
         if (s && s.focus) {
@@ -541,9 +548,11 @@ function makeCard(item, { withProgress = false } = {}) {
       navPush("detail", { id: item.id, type: item.type, season: item.season, episode: item.episode });
     }
   });
+  card._ctxMenu = (c, at) => openContextMenu(() => posterMenuItems(item, withProgress), at || c);
   // Netflix/Prime-style: hovering a card updates the backdrop at the top
   // and moves the focus there so keyboard nav picks up from the mouse.
   card.addEventListener("mouseenter", () => {
+    if (ctxMenuEl) return; // don't move focus under an open menu
     // Ignore hovers that are just the page scrolling under a stationary cursor
     // (no physical mouse move, or still within the scroll lock). A real mouse
     // move sets pointerMoved, so deliberate hover-to-navigate still works; this
@@ -590,21 +599,25 @@ function tmdbItems(movie, tv) {
   ].filter((it) => it.poster_path);
 }
 
+// GET /watch -> Continue Watching card items.
+function continueItems(watch) {
+  return ((watch && watch.items) || []).map((it) => ({
+    id: it.title_id,
+    title: it.title,
+    type: it.type,
+    poster: it.poster,
+    position_ms: it.position_ms,
+    duration_ms: it.duration_ms,
+    completed: it.completed,
+    season: it.season,
+    episode: it.episode,
+  }));
+}
+
 function buildHomeRows(watch, popular, trending, latest, recs) {
   const rows = [];
   if (watch.status === "fulfilled") {
-    const items = (watch.value.items || []).map((it) => ({
-      id: it.title_id,
-      title: it.title,
-      type: it.type,
-      poster: it.poster,
-      position_ms: it.position_ms,
-      duration_ms: it.duration_ms,
-      completed: it.completed,
-      season: it.season,
-      episode: it.episode,
-    }));
-    rows.push(["Continue Watching", items, { withProgress: true }]);
+    rows.push(["Continue Watching", continueItems(watch.value), { withProgress: true }]);
   }
   if (popular.status === "fulfilled") {
     rows.push(["Popular", tmdbItems(popular.value.movie, popular.value.tv)]);
@@ -1022,7 +1035,7 @@ function detailKey(id, type) {
   return "detail:" + id + ":" + (type || "");
 }
 
-async function openDetail(id, type, season, episode) {
+async function openDetail(id, type, season, episode, autoplay) {
   try {
     const key = detailKey(id, type);
     let d = cacheGet(key);
@@ -1046,13 +1059,13 @@ async function openDetail(id, type, season, episode) {
         if (wp && wp.episode != null) currentEp = { season: wp.season, episode: wp.episode };
       }
     }
-    renderDetail(d, currentEp);
+    renderDetail(d, currentEp, autoplay);
   } catch (e) {
     app.appendChild(el("p", "muted", "Could not load details: " + e.message));
   }
 }
 
-function renderDetail(d, currentEp) {
+function renderDetail(d, currentEp, autoplay) {
   stopPlayPoll();
   app.innerHTML = "";
   const wrap = el("div", "detail");
@@ -1071,6 +1084,13 @@ function renderDetail(d, currentEp) {
 
   let seasonSel = null, episodeSel = null, selectedEp = 1, curSeason = 1, curEp = 1;
   let picker = null, pickerActiveEl = null, seasonBtn = null, grid = null;
+  // TV watched state: completed episodes by season (all seasons) and the
+  // shown season's per-episode progress. Labels/ticks read these and
+  // repaint after every mark, so nothing waits for a reload.
+  const wm = {};
+  let seasonProgress = {};
+  let updateMarkLabels = () => {};
+  let paintAllEpisodes = () => {};
   if (d._type === "tv" && Array.isArray(d.seasons) && d.seasons.length) {
     // Proxies so the downstream play/prefetch/mark-watched code that reads
     // *.value keeps working; the episode grid and the season dropdown are the
@@ -1107,6 +1127,63 @@ function renderDetail(d, currentEp) {
       selectedEp = n;
       grid.querySelectorAll(".ep-card").forEach((c) =>
         c.classList.toggle("selected", Number(c.dataset.ep) === n));
+      updateMarkLabels();
+    };
+    // Progress bar + check on an episode card, from wm/seasonProgress.
+    const paintEpisode = (card) => {
+      const n = Number(card.dataset.ep);
+      const pw = card.querySelector(".poster-wrap");
+      if (!pw) return;
+      pw.querySelectorAll(".card-progress, .card-check").forEach((x) => x.remove());
+      const done = isEpWatched(wm, curSeason, n);
+      const p = seasonProgress[n];
+      const frac = done ? 1 : (p && p.duration_ms > 0 ? Math.min(1, p.position_ms / p.duration_ms) : 0);
+      if (frac > 0) {
+        const bar = el("div", "card-progress");
+        const fill = el("i");
+        fill.style.width = (frac * 100) + "%";
+        bar.appendChild(fill);
+        pw.appendChild(bar);
+      }
+      if (done) pw.appendChild(el("span", "card-check", "\u2713"));
+    };
+    paintAllEpisodes = () => grid.querySelectorAll(".ep-card").forEach(paintEpisode);
+    // Mark/unmark from a menu or button, then repaint. Unmarking also
+    // clears the saved position (the backend does the same).
+    const changeWatched = async (fn, season, eps, watched) => {
+      await fn();
+      if (season === curSeason && !watched) {
+        for (const e of eps || Object.keys(seasonProgress).map(Number)) {
+          if (seasonProgress[e]) seasonProgress[e] = { ...seasonProgress[e], position_ms: 0, completed: false };
+        }
+      }
+      paintAllEpisodes();
+      updateMarkLabels();
+    };
+    const episodeMenu = (n) => {
+      const s = curSeason;
+      const watched = isEpWatched(wm, s, n);
+      const upTo = [];
+      for (let e = 1; e <= n; e++) if (!isEpWatched(wm, s, e)) upTo.push(e);
+      const seasonDone = seasonAllWatched(d, wm, s);
+      return [
+        { label: `Play E${n}`, action: () => { setEp(n); startPlayback(d, btn, seasonSel, episodeSel); } },
+        { separator: true },
+        {
+          label: watched ? "Unmark episode watched" : "Mark episode watched",
+          action: () => changeWatched(() => setEpisodesWatched(d, wm, s, [n], !watched), s, [n], !watched),
+        },
+        {
+          label: "Mark watched up to here",
+          disabled: !upTo.length,
+          action: () => changeWatched(() => setEpisodesWatched(d, wm, s, upTo, true), s, upTo, true),
+        },
+        {
+          label: seasonDone ? "Unmark season watched" : "Mark season watched",
+          disabled: !seasonDone && !airedCount(d, s),
+          action: () => changeWatched(() => setSeasonWatched(d, wm, s, !seasonDone), s, null, !seasonDone),
+        },
+      ];
     };
     // Keep keyboard focus in the episode list (the current card) rather than
     // letting it fall back to the Play button.
@@ -1170,7 +1247,6 @@ function renderDetail(d, currentEp) {
       grid.innerHTML = "";
       grid.appendChild(el("div", "ep-loading", "Loading episodes..."));
       let eps = [];
-      let seasonProgress = {};
       try {
         const [data, prog] = await Promise.all([
           api(`/tmdb/season/${d.id}/${season}`),
@@ -1178,7 +1254,11 @@ function renderDetail(d, currentEp) {
         ]);
         eps = (data.episodes || []).slice()
           .sort((a, b) => a.episode_number - b.episode_number);
-        seasonProgress = prog;
+        seasonProgress = prog || {};
+        // This season's rows are the freshest view of its watched state.
+        const set = new Set();
+        for (const [e, p] of Object.entries(seasonProgress)) if (p.completed) set.add(Number(e));
+        if (set.size) wm[season] = set; else delete wm[season];
       } catch (e) {
         grid.innerHTML = "";
         grid.appendChild(el("div", "muted", "Could not load episodes."));
@@ -1202,24 +1282,15 @@ function renderDetail(d, currentEp) {
         const posterWrap = el("div", "poster-wrap");
         posterWrap.appendChild(img);
         card.appendChild(posterWrap);
-        const epProg = seasonProgress[ep.episode_number];
-        if (epProg) {
-          const frac = epProg.completed ? 1 : (epProg.duration_ms > 0 ? Math.min(1, epProg.position_ms / epProg.duration_ms) : 0);
-          if (frac > 0) {
-            const bar = el("div", "card-progress");
-            const fill = el("i");
-            fill.style.width = (frac * 100) + "%";
-            bar.appendChild(fill);
-            posterWrap.appendChild(bar);
-            if (epProg.completed) posterWrap.appendChild(el("span", "card-check", "\u2713"));
-          }
-        }
+        paintEpisode(card);
         const body = el("div", "ep-body");
         body.appendChild(el("div", "ep-name", `E${ep.episode_number} \u00b7 ${ep.name || "Untitled"}`));
         if (ep.overview) body.appendChild(el("div", "ep-overview", ep.overview));
         card.appendChild(body);
         card.addEventListener("click", () => { setEp(ep.episode_number); startPlayback(d, btn, seasonSel, episodeSel); });
+        card._ctxMenu = (c, at) => openContextMenu(episodeMenu(ep.episode_number), at || c);
         card.addEventListener("mouseenter", () => {
+          if (ctxMenuEl) return; // don't move the selection under an open menu
           // Same pointer-moved guard as the home rows: card.focus() scrolls the
           // card into view, which would otherwise leave a different card under
           // the stationary cursor and chain into a re-hover loop. Ignore hovers
@@ -1236,6 +1307,7 @@ function renderDetail(d, currentEp) {
       // Default to the user's current episode if it's in this season, else E1.
       const cur = currentEp && currentEp.season === season ? currentEp.episode : null;
       setEp(cur && cur >= 1 ? cur : 1);
+      paintAllEpisodes();
       focusCurrentCard();
     };
 
@@ -1294,7 +1366,16 @@ function renderDetail(d, currentEp) {
       curEp = (currentEp.episode && currentEp.episode >= 1) ? currentEp.episode : 1;
     }
     seasonBtn.textContent = `Season ${curSeason}`;
+    // Set now, not when the season's episodes load, so Play (and autoplay
+    // from a Continue Watching card) targets the right episode at once.
+    selectedEp = curEp;
     renderEpisodes(curSeason);
+    fetchWatchedMap(d.id).then((m) => {
+      // Keep the shown season's fresher rows; take the rest.
+      for (const [k, v] of Object.entries(m)) if (Number(k) !== curSeason || !wm[curSeason]) wm[k] = v;
+      paintAllEpisodes();
+      updateMarkLabels();
+    });
   }
 
   const playLabel = playLabelFor(d, seasonSel, episodeSel);
@@ -1302,46 +1383,64 @@ function renderDetail(d, currentEp) {
   btn.addEventListener("click", () => startPlayback(d, btn, seasonSel, episodeSel));
 
   // Mark-as-watched controls (manual). A movie marks the title; a show marks
-  // the selected episode, or the whole season.
+  // the selected episode, its season, or the whole show. Each label says
+  // what a click will do (Mark or Unmark) for the current selection.
   const actionRow = el("div", "btn-row");
   let epBtn = null, markSeasonBtn = null, markShowBtn = null;
   if (d._type === "tv") {
     epBtn = el("button", "btn btn-ghost", "Mark episode watched");
-    epBtn.addEventListener("click", () => markComplete(
-      d, Number(seasonSel.value), Number(episodeSel.value), false, epBtn));
     markSeasonBtn = el("button", "btn btn-ghost", "Mark season watched");
-    const cnt = d.seasons.find((s) => s.season_number === Number(seasonSel.value));
-    markSeasonBtn.addEventListener("click", () => markComplete(
-      d, Number(seasonSel.value), Number(episodeSel.value), true, markSeasonBtn,
-      cnt ? cnt.episode_count || 1 : 1));
     markShowBtn = el("button", "btn btn-ghost", "Mark show watched");
-    markShowBtn.addEventListener("click", async () => {
-      markShowBtn.disabled = true;
-      markShowBtn.textContent = "Saving...";
-      try {
-        for (const s of d.seasons) {
-          if (s.season_number === 0) continue;
-          await api("/watch/complete", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              title_id: d.id, type: d._type, season: s.season_number,
-              whole_season: true, episode_count: s.episode_count || 1,
-            }),
-          });
-        }
-        markShowBtn.textContent = "Marked \u2713";
-      } catch (e) {
-        markShowBtn.textContent = "Failed";
+    updateMarkLabels = () => {
+      if (!epBtn.disabled) {
+        epBtn.textContent = isEpWatched(wm, curSeason, selectedEp) ? "Unmark episode watched" : "Mark episode watched";
       }
-      setTimeout(() => { markShowBtn.textContent = "Mark show watched"; markShowBtn.disabled = false; }, 2000);
+      if (!markSeasonBtn.disabled) {
+        markSeasonBtn.textContent = seasonAllWatched(d, wm, curSeason) ? "Unmark season watched" : "Mark season watched";
+      }
+      if (!markShowBtn.disabled) {
+        markShowBtn.textContent = showAllWatched(d, wm) ? "Unmark show watched" : "Mark show watched";
+      }
+    };
+    const repaint = () => { paintAllEpisodes(); updateMarkLabels(); };
+    const clearShownProgress = () => {
+      for (const e of Object.keys(seasonProgress)) {
+        seasonProgress[e] = { ...seasonProgress[e], position_ms: 0, completed: false };
+      }
+    };
+    epBtn.addEventListener("click", () => {
+      const s = curSeason, n = selectedEp, w = !isEpWatched(wm, s, n);
+      runMarkButton(epBtn, async () => {
+        await setEpisodesWatched(d, wm, s, [n], w);
+        if (!w && seasonProgress[n]) seasonProgress[n] = { ...seasonProgress[n], position_ms: 0 };
+      }, repaint);
+    });
+    markSeasonBtn.addEventListener("click", () => {
+      const s = curSeason, w = !seasonAllWatched(d, wm, s);
+      runMarkButton(markSeasonBtn, async () => {
+        await setSeasonWatched(d, wm, s, w);
+        if (!w) clearShownProgress();
+      }, repaint);
+    });
+    markShowBtn.addEventListener("click", () => {
+      const w = !showAllWatched(d, wm);
+      runMarkButton(markShowBtn, async () => {
+        await setShowWatched(d, wm, w);
+        if (!w) clearShownProgress();
+      }, repaint);
     });
     actionRow.appendChild(epBtn);
     actionRow.appendChild(markSeasonBtn);
     actionRow.appendChild(markShowBtn);
   } else {
     const mBtn = el("button", "btn btn-ghost", "Mark as watched");
-    mBtn.addEventListener("click", () => markComplete(d, null, null, false, mBtn));
+    let movieDone = false;
+    const relabel = () => { mBtn.textContent = movieDone ? "Unmark watched" : "Mark as watched"; };
+    movieWatched(d.id).then((w) => { movieDone = w; if (!mBtn.disabled) relabel(); });
+    mBtn.addEventListener("click", () => runMarkButton(mBtn, async () => {
+      await setMovieWatched(d.id, !movieDone);
+      movieDone = !movieDone;
+    }, relabel));
     actionRow.appendChild(mBtn);
   }
 
@@ -1386,28 +1485,410 @@ function renderDetail(d, currentEp) {
   heroEl.classList.add("full");
   document.body.classList.add("full-hero");
   showBackdrop(d);
+  if (autoplay) btn.click();
 }
 
-// POST /watch/complete for the current selection. wholeSeason marks every
-// episode in the season (1..episodeCount).
-async function markComplete(d, season, episode, wholeSeason, btn, episodeCount) {
-  const body = { title_id: d.id, type: d._type };
-  if (season != null) body.season = season;
-  if (episode != null) body.episode = episode;
-  if (wholeSeason) { body.whole_season = true; body.episode_count = episodeCount; }
-  const prev = btn.textContent;
+// ---- watched state + marking ----
+// Shared by the detail page's buttons and the context menus. A show's
+// watched state is a map {season: Set(episode)} of completed episodes.
+
+// How many episodes of `season` have aired, from TMDB tv details: all of a
+// season before last_episode_to_air's season, up to that episode in its
+// season, none after. episode_count alone includes announced episodes.
+function airedCount(d, season) {
+  const s = (d.seasons || []).find((x) => x.season_number === season);
+  const count = (s && s.episode_count) || 0;
+  const last = d.last_episode_to_air;
+  if (!last || last.season_number == null || last.episode_number == null) return count;
+  if (season < last.season_number) return count;
+  if (season === last.season_number) return count ? Math.min(count, last.episode_number) : last.episode_number;
+  return 0;
+}
+
+function airedSeasons(d) {
+  return (d.seasons || [])
+    .map((s) => s.season_number)
+    .filter((n) => n > 0 && airedCount(d, n) > 0);
+}
+
+async function fetchWatchedMap(id) {
+  const raw = await api(`/watch/progress/${id}/watched`).catch(() => ({}));
+  const wm = {};
+  for (const [s, eps] of Object.entries(raw || {})) wm[Number(s)] = new Set(eps);
+  return wm;
+}
+
+function isEpWatched(wm, season, ep) { return !!(wm[season] && wm[season].has(ep)); }
+
+function seasonAllWatched(d, wm, season) {
+  const n = airedCount(d, season);
+  if (!n) return false;
+  for (let e = 1; e <= n; e++) if (!isEpWatched(wm, season, e)) return false;
+  return true;
+}
+
+function showAllWatched(d, wm) {
+  const seasons = airedSeasons(d);
+  return seasons.length > 0 && seasons.every((s) => seasonAllWatched(d, wm, s));
+}
+
+function postWatch(path, body) {
+  return api(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+// Something's watched state changed: the stashed Home page's Continue
+// Watching row is now stale (refreshed when Home is shown again).
+let continueStale = false;
+
+async function setEpisodesWatched(d, wm, season, episodes, watched) {
+  if (!episodes.length) return;
+  await postWatch(watched ? "/watch/complete" : "/watch/uncomplete",
+    { title_id: d.id, type: "tv", season, episodes });
+  const set = wm[season] || (wm[season] = new Set());
+  for (const e of episodes) { if (watched) set.add(e); else set.delete(e); }
+  continueStale = true;
+}
+
+// Marking a season marks only its aired episodes not already marked (so
+// earlier watch dates are kept); unmarking clears every episode it has.
+async function setSeasonWatched(d, wm, season, watched) {
+  if (watched) {
+    const eps = [];
+    for (let e = 1; e <= airedCount(d, season); e++) if (!isEpWatched(wm, season, e)) eps.push(e);
+    await setEpisodesWatched(d, wm, season, eps, true);
+  } else {
+    await postWatch("/watch/uncomplete", { title_id: d.id, type: "tv", season, whole_season: true });
+    delete wm[season];
+    continueStale = true;
+  }
+}
+
+async function setShowWatched(d, wm, watched) {
+  if (watched) {
+    for (const s of airedSeasons(d)) await setSeasonWatched(d, wm, s, true);
+  } else {
+    await postWatch("/watch/uncomplete", { title_id: d.id, type: "tv", whole_show: true });
+    for (const k of Object.keys(wm)) delete wm[k];
+    continueStale = true;
+  }
+}
+
+async function movieWatched(id) {
+  const p = await api(`/watch/progress/${id}?type=movie`).catch(() => null);
+  return !!(p && p.completed);
+}
+
+async function setMovieWatched(id, watched) {
+  await postWatch(watched ? "/watch/complete" : "/watch/uncomplete", { title_id: id, type: "movie" });
+  continueStale = true;
+}
+
+// TV/movie details for a card, through the same cache openDetail uses.
+async function titleDetails(id, type) {
+  const key = detailKey(id, type);
+  let d = cacheGet(key);
+  if (!d) {
+    d = await api(`/tmdb/title/${id}?type=${type}`);
+    cacheSet(key, d);
+  }
+  return d;
+}
+
+// Run a mark/unmark from a button: "Saving..." while it runs, then the
+// caller's relabel. Errors are shown, not swallowed.
+async function runMarkButton(btn, fn, relabel) {
   btn.disabled = true;
-  btn.textContent = "Saving...";
+  btn.textContent = "Saving…";
   try {
-    await api("/watch/complete", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    btn.textContent = "Marked \u2713";
+    await fn();
   } catch (e) {
-    btn.textContent = prev;
-    alert("Could not mark as watched: " + e.message);
+    alert("Couldn't save: " + e.message);
+  }
+  btn.disabled = false;
+  relabel();
+}
+
+// ---- context menu ----
+// One menu at a time, on <body>. Items: {label, action, disabled} or
+// {separator: true}. `items` is an array, or a function returning one (or a
+// promise of one: "Loading..." shows until it resolves). `at` is {x, y} for
+// the mouse, or an element for the keyboard (the menu opens over it).
+// Opened by right-click, the Menu key / Shift+F10, or holding Enter for
+// HOLD_MS on a card (Kodi-style); a short Enter press still activates.
+const HOLD_MS = 1400;
+// The hold bar's fill time (styles.css) reads this, so the two can't drift.
+document.documentElement.style.setProperty("--hold-ms", HOLD_MS + "ms");
+let ctxMenuEl = null;
+let ctxReturnFocus = null;
+
+function closeContextMenu(restoreFocus = true) {
+  if (!ctxMenuEl) return;
+  ctxMenuEl.remove();
+  ctxMenuEl = null;
+  window.removeEventListener("resize", onCtxDismiss);
+  window.removeEventListener("blur", onCtxDismiss);
+  document.removeEventListener("scroll", onCtxDismiss, true);
+  document.removeEventListener("mousedown", onCtxOutside, true);
+  const r = ctxReturnFocus;
+  ctxReturnFocus = null;
+  if (restoreFocus && r && r.isConnected && typeof r.focus === "function") r.focus({ preventScroll: true });
+}
+
+function onCtxDismiss() { closeContextMenu(); }
+function onCtxOutside(e) { if (ctxMenuEl && !ctxMenuEl.contains(e.target)) closeContextMenu(false); }
+
+async function openContextMenu(items, at) {
+  closeContextMenu(false);
+  const active = document.activeElement;
+  ctxReturnFocus = active && active !== document.body ? active : null;
+  const menu = el("div", "ctx-menu");
+  menu.setAttribute("role", "menu");
+  menu.tabIndex = -1;
+  ctxMenuEl = menu;
+  document.body.appendChild(menu);
+
+  const place = () => {
+    const pad = 8;
+    const fromEl = at && at.nodeType === 1;
+    let x, y;
+    if (fromEl) {
+      const r = at.getBoundingClientRect();
+      x = r.left + Math.min(24, r.width / 4);
+      y = r.top + Math.min(24, r.height / 4);
+    } else {
+      x = at ? at.x : pad;
+      y = at ? at.y : pad;
+    }
+    const w = menu.offsetWidth, h = menu.offsetHeight;
+    // Flip left/up at the window edge for the mouse; clamp for an element.
+    if (x + w > innerWidth - pad) x = fromEl ? innerWidth - pad - w : x - w;
+    if (y + h > innerHeight - pad) y = fromEl ? innerHeight - pad - h : y - h;
+    menu.style.left = Math.max(pad, x) + "px";
+    menu.style.top = Math.max(pad, y) + "px";
+  };
+
+  const render = (list) => {
+    menu.innerHTML = "";
+    const clean = (list || []).filter(Boolean)
+      .filter((it, i, a) => !(it.separator && (i === 0 || i === a.length - 1 || a[i - 1].separator)));
+    for (const it of clean) {
+      if (it.separator) { menu.appendChild(el("div", "ctx-sep")); continue; }
+      const b = el("div", "ctx-item" + (it.disabled ? " disabled" : ""), it.label);
+      b.setAttribute("role", "menuitem");
+      b.tabIndex = -1;
+      if (it.disabled) b.setAttribute("aria-disabled", "true");
+      else b._action = it.action;
+      b.addEventListener("mouseenter", () => { if (!it.disabled) b.focus({ preventScroll: true }); });
+      b.addEventListener("click", (e) => { e.stopPropagation(); if (!it.disabled) runCtxItem(b); });
+      menu.appendChild(b);
+    }
+    place();
+    const first = menu.querySelector(".ctx-item:not(.disabled)");
+    (first || menu).focus({ preventScroll: true });
+  };
+
+  menu.addEventListener("keydown", onCtxKey);
+  menu.addEventListener("contextmenu", (e) => e.preventDefault());
+  window.addEventListener("resize", onCtxDismiss);
+  window.addEventListener("blur", onCtxDismiss);
+  document.addEventListener("scroll", onCtxDismiss, true);
+  document.addEventListener("mousedown", onCtxOutside, true);
+
+  let list = items;
+  if (typeof list === "function" || (list && typeof list.then === "function")) {
+    render([{ label: "Loading…", disabled: true }]);
+    try {
+      if (typeof list === "function") list = list();
+      list = await list;
+    } catch (e) {
+      list = [{ label: "Couldn't load options", disabled: true }];
+    }
+    if (ctxMenuEl !== menu) return; // closed (or replaced) while loading
+  }
+  render(list && list.length ? list : [{ label: "No options", disabled: true }]);
+}
+
+function onCtxKey(e) {
+  // The menu owns the keyboard while open: nothing reaches the page.
+  e.stopPropagation();
+  if (!ctxMenuEl) return;
+  const items = [...ctxMenuEl.querySelectorAll(".ctx-item:not(.disabled)")];
+  const i = items.indexOf(document.activeElement);
+  const go = (n) => { if (items.length) items[(n + items.length) % items.length].focus({ preventScroll: true }); };
+  switch (e.key) {
+    case "ArrowDown": e.preventDefault(); go(i + 1); break;
+    case "ArrowUp": e.preventDefault(); go(i === -1 ? -1 : i - 1); break;
+    case "Home": e.preventDefault(); go(0); break;
+    case "End": e.preventDefault(); go(-1); break;
+    case "Enter": case " ": case "Spacebar":
+      e.preventDefault();
+      // Repeats are the Enter still held from opening the menu by holding it.
+      if (!e.repeat && i !== -1) runCtxItem(items[i]);
+      break;
+    case "Escape": case "Backspace": case "ContextMenu":
+      e.preventDefault(); closeContextMenu(); break;
+    case "F10":
+      if (e.shiftKey) { e.preventDefault(); closeContextMenu(); }
+      break;
+    case "Tab": case "ArrowLeft": case "ArrowRight":
+      e.preventDefault(); break;
+  }
+}
+
+async function runCtxItem(b) {
+  const action = b._action;
+  closeContextMenu();
+  if (!action) return;
+  try {
+    await action();
+  } catch (err) {
+    alert("Couldn't do that: " + err.message);
+  }
+}
+
+// The card a keyboard menu/Enter-hold applies to: a card with real focus
+// (episode cards), else the focus-map card (Home rows and grids), unless the
+// keyboard is in a control that handles Enter itself.
+function ctxKeyTarget() {
+  if (document.querySelector(".overlay")) return null;
+  const a = document.activeElement;
+  // Episode cards move real focus (the grid's own arrow handling).
+  const ep = a && a.closest && a.closest(".ep-card");
+  if (ep) return ep._ctxMenu ? ep : null;
+  if (a && a !== document.body && a.matches &&
+      a.matches("input, textarea, select, [contenteditable], .ep-picker *, .np-controls *, .season-list, .season-list *")) {
+    return null;
+  }
+  // Poster cards: the keyboard highlight (focus map) is what Enter acts on,
+  // even when a click left real focus on another card.
+  const f = currentFocus();
+  return f && f._ctxMenu ? f : null;
+}
+
+let enterHold = null;
+
+function cancelEnterHold() {
+  if (!enterHold) return;
+  clearTimeout(enterHold.timer);
+  enterHold.card.classList.remove("holding");
+  enterHold = null;
+}
+
+// Capture phase, so a card's Enter never reaches the page's own handlers:
+// a tap activates on release; holding opens the menu.
+document.addEventListener("keydown", (e) => {
+  if (ctxMenuEl) return; // the menu handles its own keys
+  if (enterHold && e.key !== "Enter") cancelEnterHold();
+  const menuKey = e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey);
+  if (!menuKey && e.key !== "Enter") return;
+  const card = ctxKeyTarget();
+  if (!card) return;
+  e.preventDefault();
+  e.stopPropagation();
+  if (menuKey) { cancelEnterHold(); card._ctxMenu(card, null); return; }
+  if (e.repeat || enterHold) return;
+  const hold = { card, fired: false };
+  card.classList.add("holding");
+  hold.timer = setTimeout(() => {
+    hold.fired = true;
+    card.classList.remove("holding");
+    card._ctxMenu(card, null);
+  }, HOLD_MS);
+  enterHold = hold;
+}, true);
+
+document.addEventListener("keyup", (e) => {
+  if (e.key !== "Enter" || !enterHold) return;
+  const h = enterHold;
+  enterHold = null;
+  clearTimeout(h.timer);
+  h.card.classList.remove("holding");
+  e.preventDefault();
+  e.stopPropagation();
+  if (!h.fired && h.card.isConnected) h.card.click();
+}, true);
+
+window.addEventListener("blur", cancelEnterHold);
+
+document.addEventListener("contextmenu", (e) => {
+  const card = e.target.closest && e.target.closest(".card, .ep-card");
+  if (!card || !card._ctxMenu) return;
+  e.preventDefault();
+  cancelEnterHold();
+  card._ctxMenu(card, { x: e.clientX, y: e.clientY });
+});
+
+// Menu for a poster card (Home rows, search): whole-title options. A show
+// card acts on the whole show; episode options live on the show's page.
+async function posterMenuItems(item, inContinue) {
+  const type = item.type === "tv" ? "tv" : "movie";
+  const open = (autoplay) => navPush("detail", {
+    id: item.id, type, season: item.season, episode: item.episode, autoplay,
+  });
+  const items = [];
+  if (type === "movie") {
+    const watched = await movieWatched(item.id);
+    items.push(
+      { label: "Play", action: () => open(true) },
+      { label: "Open details", action: () => open(false) },
+      { separator: true },
+      {
+        label: watched ? "Unmark watched" : "Mark watched",
+        action: async () => { await setMovieWatched(item.id, !watched); await refreshContinueWatching(); },
+      },
+    );
+  } else {
+    const [d, wm] = await Promise.all([titleDetails(item.id, "tv"), fetchWatchedMap(item.id)]);
+    if (inContinue && item.season != null && item.episode != null) {
+      items.push({ label: `Play S${item.season} E${item.episode}`, action: () => open(true) });
+    }
+    const done = showAllWatched(d, wm);
+    items.push(
+      { label: "Open details", action: () => open(false) },
+      { separator: true },
+      {
+        label: done ? "Unmark show watched" : "Mark show watched",
+        disabled: !airedSeasons(d).length,
+        action: async () => { await setShowWatched(d, wm, !done); await refreshContinueWatching(); },
+      },
+    );
+  }
+  if (inContinue) {
+    items.push({
+      label: "Remove from Continue Watching",
+      action: async () => {
+        await postWatch("/watch/hide", { title_id: item.id, type });
+        await refreshContinueWatching();
+      },
+    });
+  }
+  return items;
+}
+
+// Re-fetch the Continue Watching row in place (Home only), keeping focus on
+// the same card or its neighbour.
+async function refreshContinueWatching() {
+  const row = [...app.querySelectorAll(".row")]
+    .find((r) => (r.querySelector("h2") || {}).textContent === "Continue Watching");
+  if (!row) return;
+  let watch;
+  try { watch = await api("/watch"); } catch (e) { return; }
+  continueStale = false;
+  const cat = (history.state && history.state.params && history.state.params.category) || "all";
+  const cards = [...row.querySelectorAll(".card")];
+  const idx = cards.indexOf(currentFocus());
+  const fresh = makeRow("Continue Watching", filterByCat(continueItems(watch), cat), { withProgress: true });
+  if (fresh) row.replaceWith(fresh); else row.remove();
+  if (idx !== -1 && fresh) {
+    setTimeout(() => {
+      const now = [...fresh.querySelectorAll(".card")];
+      const c = now[Math.min(idx, now.length - 1)];
+      if (c) focusFromHover(c);
+    }, 0);
   }
 }
 
