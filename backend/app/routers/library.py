@@ -19,15 +19,57 @@ from app.title_identity import TYPES, resolve_type_db
 router = APIRouter(prefix="/watch", tags=["library"])
 
 
+def next_aired_episode(details: dict, season: int, episode: int):
+    """The episode after (season, episode) that has already aired, or None.
+
+    Uses a TMDB tv details payload: `seasons` (episode_count per season;
+    specials, season 0, skipped) and `last_episode_to_air`. episode_count
+    includes announced episodes, so the aired check is what stops a card for
+    an episode that isn't out yet. Without last_episode_to_air nothing counts
+    as aired.
+    """
+    last = details.get("last_episode_to_air") or {}
+    last_s, last_e = last.get("season_number"), last.get("episode_number")
+    if not isinstance(last_s, int) or not isinstance(last_e, int):
+        return None
+    seasons = sorted(
+        (s for s in (details.get("seasons") or [])
+         if isinstance(s, dict) and isinstance(s.get("season_number"), int)
+         and s["season_number"] > 0 and (s.get("episode_count") or 0) > 0),
+        key=lambda s: s["season_number"],
+    )
+    candidate = None
+    for s in seasons:
+        n = s["season_number"]
+        if n < season:
+            continue
+        if n == season:
+            if episode < s["episode_count"]:
+                candidate = (n, episode + 1)
+                break
+            continue
+        candidate = (n, 1)
+        break
+    if candidate is None or candidate > (last_s, last_e):
+        return None
+    return candidate
+
+
 @router.get("")
 async def watch_list(request: Request):
     """Continue Watching: one card per show/movie, most-recently-touched first.
 
-    A TV show with several episodes in progress yields a single card whose
-    resume target is the first (lowest season, then episode) not-yet-completed
-    episode that has a progress row. A show whose started episodes are all
-    complete drops out of the row entirely. A movie is a single card while it
-    is incomplete. Titles that cannot be resolved (offline, unknown id) are
+    A TV show stays while there is something left to watch, as one card:
+    - the furthest completed episode (highest season, then episode; specials
+      ignored) is where the user is up to;
+    - resume target is the first not-yet-completed episode with a progress
+      row after that point, else the next episode that has aired (from the
+      show's TMDB seasons and last_episode_to_air), shown with no progress;
+    - with no completed episodes, the first not-yet-completed started one.
+    A show drops out when the user is caught up on aired episodes. Partly
+    watched episodes before the furthest completed one (an old abandoned
+    play, a rewatch) don't hold it in the row. A movie is a single card while
+    it is incomplete. Titles that cannot be resolved (offline, unknown id) are
     skipped so the row still renders the rest.
     """
     conn = sqlite3.connect(request.app.state.db_path)
@@ -61,13 +103,21 @@ async def watch_list(request: Request):
             None,
         )
 
+        next_up = None  # (season, episode) to resume at with no progress yet
         if ep_rows:
-            # Resume target: the first not-yet-completed episode (lowest S/E).
-            # If every started episode is complete, the show is done -> skip.
-            incomplete = [r for r in ep_rows if not r["completed"]]
-            if not incomplete:
+            done = [(r["season"], r["episode"]) for r in ep_rows
+                    if r["completed"] and r["season"] > 0]
+            upto = max(done) if done else None
+            incomplete = [r for r in ep_rows if not r["completed"]
+                          and (upto is None or (r["season"], r["episode"]) > upto)]
+            if incomplete:
+                resume = min(incomplete, key=lambda r: (r["season"], r["episode"]))
+            elif upto is not None:
+                next_up = upto  # resolved against TMDB below
+                resume = next(r for r in ep_rows
+                              if (r["season"], r["episode"]) == upto)
+            else:
                 continue
-            resume = min(incomplete, key=lambda r: (r["season"], r["episode"]))
         elif movie_row is not None:
             if movie_row["completed"]:
                 continue
@@ -82,6 +132,23 @@ async def watch_list(request: Request):
             # The Rookie's card into a 1957 movie.
             details = await client.title_typed(title_id, media_type)
         except Exception:
+            continue
+        if next_up is not None:
+            next_up = next_aired_episode(details, *next_up)
+            if next_up is None:
+                continue  # caught up on everything that has aired
+            items.append({
+                "title_id": title_id,
+                "title": details.get("title") or details.get("name"),
+                "type": media_type,
+                "poster": f"/tmdb/poster/{title_id}?size=w342&type={media_type}",
+                "season": next_up[0],
+                "episode": next_up[1],
+                "position_ms": 0,
+                "duration_ms": None,
+                "completed": False,
+                "updated_at": resume["updated_at"],
+            })
             continue
         items.append({
             "title_id": title_id,

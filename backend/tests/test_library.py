@@ -313,3 +313,132 @@ def test_watch_list_groups_by_show(tmp_path):
     assert by_id[3]["season"] == 1 and by_id[3]["episode"] == 2
     # Movie 4 -> its saved position is carried through.
     assert by_id[4]["position_ms"] == 12000
+
+
+# ---------------------------------------------------------------------------
+# Continue Watching: next episode after the furthest completed one
+# ---------------------------------------------------------------------------
+
+from app.routers.library import next_aired_episode  # noqa: E402
+
+
+def _show(seasons, last):
+    """A TMDB tv details payload: seasons = {number: episode_count}."""
+    return {
+        "name": "Show",
+        "seasons": [{"season_number": n, "episode_count": c} for n, c in seasons.items()],
+        "last_episode_to_air": (
+            {"season_number": last[0], "episode_number": last[1]} if last else None
+        ),
+    }
+
+
+def test_next_aired_same_season():
+    assert next_aired_episode(_show({1: 10, 8: 18}, (8, 18)), 8, 9) == (8, 10)
+
+
+def test_next_aired_rolls_into_next_season_skipping_specials():
+    d = _show({0: 3, 1: 10, 2: 0, 3: 8}, (3, 8))
+    assert next_aired_episode(d, 1, 10) == (3, 1)
+
+
+def test_next_aired_none_when_series_finished():
+    assert next_aired_episode(_show({1: 10, 7: 13}, (7, 13)), 7, 13) is None
+
+
+def test_next_aired_none_when_next_not_out_yet():
+    # Season 9 is announced with 20 episodes but only 3 have aired.
+    d = _show({8: 18, 9: 20}, (9, 3))
+    assert next_aired_episode(d, 9, 3) is None
+    assert next_aired_episode(d, 9, 2) == (9, 3)
+    assert next_aired_episode(d, 8, 18) == (9, 1)
+
+
+def test_next_aired_none_without_last_aired_or_seasons():
+    assert next_aired_episode(_show({1: 10}, None), 1, 1) is None
+    assert next_aired_episode({"last_episode_to_air": {"season_number": 1,
+                                                       "episode_number": 5}}, 1, 1) is None
+
+
+def _watch_items(tmp_path, rows, details):
+    db_path = tmp_path / "nu.db"
+    init_db(db_path)
+    conn = sqlite3.connect(db_path)
+    for i, (tid, typ, s, e, pos, dur, comp) in enumerate(rows):
+        conn.execute(
+            "INSERT INTO watch_progress (title_id, type, season, episode, position_ms, "
+            "duration_ms, completed, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (tid, typ, s, e, pos, dur, comp, f"2026-12-0{1 + i % 9} 12:00:00"),
+        )
+    conn.commit()
+    conn.close()
+
+    class MockTMDB:
+        async def title_typed(self, tmdb_id, media_type):
+            if tmdb_id not in details:
+                raise RuntimeError("offline")
+            return dict(details[tmdb_id], _type=media_type)
+
+    with TestClient(app) as client:
+        app.state.db_path = str(db_path)
+        app.state.tmdb_client = MockTMDB()
+        items = client.get("/watch").json()["items"]
+    return {it["title_id"]: it for it in items}
+
+
+def test_watch_list_next_up_after_completed_episode(tmp_path):
+    rookie = _show({1: 20, 8: 18}, (8, 18))
+    by_id = _watch_items(tmp_path, [(79744, "tv", 8, 9, 2460, 2488, 1)], {79744: rookie})
+    card = by_id[79744]
+    assert (card["season"], card["episode"]) == (8, 10)
+    assert card["position_ms"] == 0 and card["completed"] is False
+    assert card["title"] == "Show"
+
+
+def test_watch_list_finished_and_caught_up_shows_drop_out(tmp_path):
+    rows = [
+        (5920, "tv", 7, 12, 1, 1, 1), (5920, "tv", 7, 13, 1, 1, 1),   # series over
+        (1, "tv", 9, 3, 1, 1, 1),                                     # caught up, airing
+    ]
+    details = {5920: _show({7: 13}, (7, 13)), 1: _show({8: 18, 9: 20}, (9, 3))}
+    assert _watch_items(tmp_path, rows, details) == {}
+
+
+def test_watch_list_in_progress_after_furthest_completed_wins(tmp_path):
+    rows = [
+        (2, "tv", 8, 9, 1, 1, 1),
+        (2, "tv", 8, 10, 7560, 2490304, 0),
+        (2, "tv", 8, 11, 1400, 2452128, 0),
+    ]
+    card = _watch_items(tmp_path, rows, {2: _show({8: 18}, (8, 18))})[2]
+    assert (card["season"], card["episode"]) == (8, 10)
+    assert card["position_ms"] == 7560
+
+
+def test_watch_list_ignores_abandoned_partial_before_furthest_completed(tmp_path):
+    rows = [
+        (3, "tv", 2, 3, 5000, 60000, 0),   # old, half-watched
+        (3, "tv", 5, 4, 1, 1, 1),
+    ]
+    card = _watch_items(tmp_path, rows, {3: _show({2: 10, 5: 10}, (5, 10))})[3]
+    assert (card["season"], card["episode"]) == (5, 5)
+
+
+def test_watch_list_next_up_rolls_to_next_season(tmp_path):
+    rows = [(4, "tv", 1, 10, 1, 1, 1)]
+    card = _watch_items(tmp_path, rows, {4: _show({0: 2, 1: 10, 2: 8}, (2, 8))})[4]
+    assert (card["season"], card["episode"]) == (2, 1)
+
+
+def test_watch_list_specials_dont_set_the_furthest_point(tmp_path):
+    # Only a special watched, plus a started S1E1: resume S1E1.
+    rows = [(6, "tv", 0, 1, 1, 1, 1), (6, "tv", 1, 1, 3000, 60000, 0)]
+    card = _watch_items(tmp_path, rows, {6: _show({1: 10}, (1, 10))})[6]
+    assert (card["season"], card["episode"]) == (1, 1)
+    # Only a special watched: nothing to resume.
+    assert _watch_items(tmp_path / "b", [(7, "tv", 0, 1, 1, 1, 1)],
+                        {7: _show({1: 10}, (1, 10))}) == {}
+
+
+def test_watch_list_next_up_skipped_when_details_unavailable(tmp_path):
+    assert _watch_items(tmp_path, [(8, "tv", 1, 1, 1, 1, 1)], {}) == {}
