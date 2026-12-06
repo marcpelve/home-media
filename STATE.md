@@ -212,6 +212,9 @@ Full design: PLAN.md. This file tracks multi-session progress.
   UnboundLocalError, killing the whole provider (0 results). Removed the local
   import (commit 88b0242); piratebay now returns 80 sources for Interstellar.
   Bumped to 0.1.7.
+- (2026-12-06) v0.2.5: the context menu + unmark watched (below). First
+  release whose *installed* app has the updater fix (v0.2.4), so updates
+  made from it should install without the running backend in the way.
 - (2026-12-06) Context menu + unmark watched. A reusable menu (main.js
   `openContextMenu`, styles `.ctx-menu`) opens on right-click, the Menu key
   / Shift+F10, or holding Enter for 1.4 s on a card (Kodi-style; HOLD_MS, 2 s felt too long). A
