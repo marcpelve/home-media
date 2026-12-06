@@ -212,6 +212,21 @@ Full design: PLAN.md. This file tracks multi-session progress.
   UnboundLocalError, killing the whole provider (0 results). Removed the local
   import (commit 88b0242); piratebay now returns 80 sources for Interstellar.
   Bumped to 0.1.7.
+- (2026-12-06) v0.2.4. Fixes from testing v0.2.3 on a fresh HTPC install:
+  Trakt reminder can be dismissed; Drive sync creates titles that have watch
+  progress (fresh-install Continue Watching); Torbox sources not yet in the
+  account resolve (bypass_cache polling by torrent id, readable reasons,
+  episode picked from season packs, network errors no longer a bare 500);
+  Continue Watching keeps a show until you're caught up and is ordered by
+  when you watched; the Trakt import reads Trakt's real history shape.
+  Updater: install_update now downloads, stops the backend, then installs.
+  On Windows the plugin calls std::process::exit(0) right after starting
+  the installer, so the window-close handler that kills the backend never
+  ran; the backend kept resources\home-media locked and stayed on :8790,
+  where the next launch reused it. The fix is in the *updating* app, so it
+  first applies to updates made from v0.2.4: a v0.2.3 -> v0.2.4 update can
+  still hit the locked backend (end home-media.exe in Task Manager and
+  retry the installer if it reports a file it can't write).
 - (2026-12-06) Continue Watching keeps a show until you're caught up. The
   old rule dropped a show once every *started* episode was complete, so
   finishing The Rookie S8E9 removed it with E10-18 still to watch. Now
