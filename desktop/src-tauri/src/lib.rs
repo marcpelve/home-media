@@ -38,14 +38,32 @@ async fn install_update(app: tauri::AppHandle) -> Result<(), String> {
         .await
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "No update available".to_string())?;
-    update
-        .download_and_install(
-            |_received: usize, _total: Option<u64>| {},
-            || {},
-        )
+    shell_log(&format!("downloading update {}", update.version));
+    let bytes = update
+        .download(|_received: usize, _total: Option<u64>| {}, || {})
         .await
         .map_err(|e| e.to_string())?;
+    // On Windows, install() starts the installer and exits this process
+    // straight away, so the window-close handler never runs. Stop the
+    // backend first: left running, it holds resources\home-media open, the
+    // installer can't replace it, and the next launch reuses the old backend
+    // still bound to :8790.
+    stop_backend(&app);
+    shell_log(&format!("installing update {}", update.version));
+    update.install(bytes).map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// Kill the backend this app started (no-op for a reused one), and wait for
+/// it to exit so its files are released.
+fn stop_backend(app: &tauri::AppHandle) {
+    if let Some(state) = app.try_state::<Mutex<Option<Child>>>() {
+        if let Some(mut child) = state.lock().unwrap().take() {
+            let _ = child.kill();
+            let _ = child.wait();
+            shell_log("stopped backend");
+        }
+    }
 }
 
 /// Return the app version string.
@@ -219,11 +237,7 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { .. } = event {
-                if let Some(state) = window.app_handle().try_state::<Mutex<Option<Child>>>() {
-                    if let Some(mut child) = state.lock().unwrap().take() {
-                        let _ = child.kill();
-                    }
-                }
+                stop_backend(window.app_handle());
             }
         })
         .run(tauri::generate_context!())
