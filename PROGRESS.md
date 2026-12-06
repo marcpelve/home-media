@@ -3,7 +3,7 @@
 Lightweight native Windows media app to replace Kodi.
 Design: PLAN.md  ·  Detailed log: STATE.md  ·  Latest handoff: HANDOFF.md  ·  This file: phase checklist.
 
-**All build phases done. Current release: v0.2.3 (2026-12-05, built by CI). Next: update the second PC to v0.2.3 (in-app updater from v0.2.2, or the installer), which also confirms the updater end to end.**
+**All build phases done. Current release: v0.2.5 (2026-12-05, built by CI). Next: update the second PC to v0.2.5 through the in-app updater (the first update made from a version with the updater fix), then work through docs/review-2026-12-05-v0.2.5.md.**
 
 ## Phases
 
@@ -34,6 +34,15 @@ Design: PLAN.md  ·  Detailed log: STATE.md  ·  Latest handoff: HANDOFF.md  · 
       and a show sharing an id no longer overwrite each other (DB migration
       with backup); progress saves from Now Playing and when mpv is closed
       first (PRs #3-#5)
+- [x] v0.2.4 (2026-12-05) - fixes from a fresh install on the second PC:
+      Torbox sources not yet in the account resolve (and season packs play
+      the right episode); a fresh install gets Continue Watching from Drive;
+      Continue Watching keeps a show until you're caught up; the Trakt import
+      reads Trakt's real history format; the Trakt dot can be dismissed; the
+      updater stops the backend before installing (PR #8)
+- [x] v0.2.5 (2026-12-05) - context menu on cards (right-click, Menu key,
+      hold Enter 1.4 s); unmark watched; Mark watched up to here; Remove from
+      Continue Watching (PRs #9, #10)
 
 ## Cloud-storage sync (PLAN.md S16) - complete
 
@@ -89,19 +98,36 @@ Design: PLAN.md  ·  Detailed log: STATE.md  ·  Latest handoff: HANDOFF.md  · 
 - [x] Repo cleanup: phase worktrees and merged branches removed; GitHub has
       only main
 
+## Fresh-install fixes + context menu (v0.2.4, v0.2.5)
+
+- [x] Torbox resolve: poll the new torrent by id with bypass_cache, readable
+      error reasons, episode picked from season packs (PR #8)
+- [x] Drive sync creates titles that have watch progress (fresh install) (PR #8)
+- [x] Continue Watching = up next, ordered by when you watched (PR #8)
+- [x] Trakt import fixed (2000 items imported on the dev PC) (PR #8)
+- [x] Trakt dot dismissable; updater stops the backend before installing (PR #8)
+- [x] Context menu + unmark watched + up to here + remove from Continue
+      Watching; Mark/Unmark labels follow the selection (PR #9)
+- [x] Headless browser test for the context menu
+      (desktop/tests/smoke_context_menu.py)
+- [x] Dev-PC scripts in the repo: scripts/build-test.bat (test a branch),
+      scripts/sync-main.bat (parity + cleanup after a release)
+
 ## Open
 
 - [ ] Clean-machine installer run (needs the user - see STATE.md handoff)
 - [ ] Test v0.2.1 downloads end-to-end + failed-downloads UI (HANDOFF.md)
-- [ ] Update the second PC to v0.2.3 (in-app updater from v0.2.2); read its
-      logs afterwards and reconnect Drive if the amber dot shows
-- [ ] Confirm the in-app updater end-to-end (v0.2.2 -> v0.2.3, on the second PC)
+- [ ] Update the second PC to v0.2.5 with the in-app updater (from 0.2.4,
+      the first update with the updater fix); confirm it installs cleanly
+- [ ] On the second PC: dismiss the Trakt dot (persists after restart), and
+      check the first Drive sync fills Continue Watching (fresh install)
 - [ ] Publish the Google OAuth consent screen (Testing -> In production) to
       stop the 7-day sign-in expiry
 - [ ] Bump the pinned mpv build when shinchiro prunes it (CI fails loudly)
 - [ ] Known: intermittent ctypes access violation when seeking during playback
       (mpv.py; likely the missing mpv command lock, docs/review-2026-12-05.md §1.2)
-- [ ] Work through docs/review-2026-12-05.md (suggested order at the end)
+- [ ] Work through docs/review-2026-12-05-v0.2.5.md, then
+      docs/review-2026-12-05.md (suggested order at the end of each)
 
 ## Legend
 

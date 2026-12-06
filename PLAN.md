@@ -155,6 +155,25 @@ As built (v0.2.3, 2026-12-05):
   _migrate_type_identity backs the DB up to <db>.pre-type-identity.bak before
   its one-time rewrite.
 
+As built (v0.2.5, 2026-12-05):
+- Unmarking something watched keeps its watch_progress row with completed=0,
+  completed_at NULL, position_ms 0 and a fresh updated_at. Sync merges rows
+  last-write-wins and never deletes, so the newer "unwatched" row wins on
+  every machine (a deleted row would come back from another device's doc).
+  A row that is neither completed nor started counts as no progress.
+- Re-marking an already-watched item keeps its completed_at (the watch date
+  Continue Watching orders by).
+- continue_hidden(title_id, type, hidden_at): titles removed from Continue
+  Watching by hand. Local to the device, not synced. A title comes back once
+  it has watch activity newer than hidden_at.
+- Continue Watching (GET /watch) is "up next": per show, the furthest
+  completed episode (specials ignored) is where you're up to; the card
+  resumes an unfinished later episode, else the next aired one (TMDB seasons
+  + last_episode_to_air, so announced episodes don't count). A show drops out
+  once you're caught up. Cards are ordered by when you watched (completed_at,
+  else updated_at), because a Trakt import stamps updated_at with the import
+  time.
+
 Watch tracking model (the key requirement):
 - Every play/resume writes watch_progress to the local DB immediately. This
   is authoritative and works fully offline.
@@ -224,6 +243,12 @@ Watch tracking model (the key requirement):
   - GET  /users/{id}/progress             continue-watching (in-progress)
   - GET  /users/{id}/watchlist           watchlist
 - Caching: cache responses; images MUST be cached (policy requirement).
+- As built (S16 / v0.2.4): Trakt is a one-time import of
+  /users/{u}/history (paged, 100 per page). An episode item carries `show`
+  next to `episode`, not inside it, and dates the play in `watched_at`:
+  `{"watched_at", "type": "episode", "episode": {"season", "number"},
+  "show": {"ids": {"tmdb"}}}`. Test fixtures copy that shape (REAL_HISTORY in
+  test_trakt.py).
 - Policy: do NOT scrape/mirror Trakt's catalog; local storage of the user's
   own watch history/ratings/lists is allowed. Requests come from each device
   directly (no shared proxy backend).
@@ -243,6 +268,14 @@ Watch tracking model (the key requirement):
 - Download-to-disk: requestdl returns direct file URLs; the download manager
   fetches the .mkv to local disk with progress + resume (HTTP Range).
 - Caching: debrid_state (cached/added) in SQLite to avoid redundant calls.
+- As built (v0.2.4): resolve = checkcached -> find in account (mylist with
+  bypass_cache=true) -> createtorrent if absent -> poll the returned
+  torrent_id (`mylist?id=&bypass_cache=true`, ~15 s) until it lists files.
+  The plain mylist is served from a server-side cache, so a just-added
+  torrent never showed up in the old 6 s poll. Torbox's error codes become
+  readable reasons in the response's `error`; network failures give
+  "Couldn't reach Torbox". The file is picked by season/episode (SxxEyy or
+  8x09 in the file name, samples skipped), else the largest video.
 
 ### 8.4 Cocoscrapers (standalone) - the P1 spike
 Verified from source (v1.0.32): it is pure Python. The ONLY files that touch
@@ -319,7 +352,16 @@ As built: routes are grouped by router without an /api prefix - /tmdb,
 `type` (movie|tv), as a query parameter or a body field. It's optional for
 older clients; when it's missing, title_identity.resolve_type infers it.
 PUT /settings accepts `playback_mode`, validated against PLAYBACK_MODES in
-mpv.py. The original sketch:
+mpv.py, and `trakt_dot_dismissed` ("1" or ""). Added in v0.2.4-v0.2.5:
+- POST /sources/resolve takes optional `season`/`episode` (picks the file
+  from a pack) and returns `file_name` and a readable `error`.
+- POST /watch/complete takes `episodes` (a list, for one season) as well as
+  `episode` / `whole_season` + `episode_count`.
+- POST /watch/uncomplete: same body, plus `whole_show`; clears completed and
+  position for a movie, episodes, a season or a show.
+- GET /watch/progress/{id}/watched: a show's watched episodes by season.
+- POST /watch/hide {title_id, type}: remove from Continue Watching.
+The original sketch:
 
   GET  /api/titles/{type}/trending
   GET  /api/titles/continue-watching
@@ -354,6 +396,16 @@ mpv.py. The original sketch:
   Torbox, Cache, Updates panels.)
 - Now Playing: title, progress bar and Stop. mpv itself handles pause and
   seek. Closing mpv returns here, saves and goes back.
+- Context menu (v0.2.5): right-click, the Menu key / Shift+F10, or holding
+  Enter 1.4 s on a card (Kodi-style; a short press activates on release).
+  Poster cards act on the whole title (movie: Play, Open details, Mark/Unmark
+  watched; show: Open details, Mark/Unmark show watched; Continue Watching
+  adds Play S/E and Remove from Continue Watching). Episode cards: Play,
+  Mark/Unmark episode, Mark watched up to here, Mark/Unmark season. The
+  detail page's mark buttons and every menu item say Mark or Unmark for the
+  current selection.
+- The Trakt dot in the top bar can be dismissed ("Don't use Trakt");
+  Settings -> Trakt brings it back.
 
 Styling: dark Netflix-like theme, Tailwind, poster rows with hover scale,
 keyboard + mouse nav. (As built: hand-written CSS, no Tailwind; plus a
@@ -505,7 +557,7 @@ P-M3 Sync engine (rewrite backend/app/sync.py)
   - pull(): cloud -> merge into DB (LWW by updated_at).
   - push(title_key): DB state -> cloud file.
   - merge(): LWW per title/episode (later updated_at wins).
-    As built (2026-12-06): a doc for a title this machine doesn't have
+    As built (2026-12-05): a doc for a title this machine doesn't have
     creates the title only when the doc has watch progress valid for its
     type, copied verbatim so nothing is re-pushed. Browse-only docs are
     skipped. Until then, unknown titles were always skipped, so a fresh

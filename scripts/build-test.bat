@@ -1,0 +1,86 @@
+@echo off
+rem Test build of a pushed branch, for trying a change on the dev PC before
+rem opening a PR (see AGENTS.md, "Testing before a PR").
+rem
+rem   scripts\build-test.bat <branch>      e.g. scripts\build-test.bat fix/foo
+rem
+rem Builds in a separate worktree, C:\ai\repos\home-media-test, so the main
+rem checkout and its build are untouched. The worktree is kept and reused so
+rem Rust doesn't recompile everything each time; the first build there takes
+rem longer. Steps: fetch the branch, backend tests, PyInstaller, stage backend
+rem + mpv, frontend build, Tauri build. Output is shown and saved to
+rem %TEMP%\home-media-build-test.log.
+rem
+rem Result: C:\ai\repos\home-media-test\desktop\src-tauri\target\release\desktop.exe
+rem Close Home Media (and any dev backend on port 8790) first.
+setlocal
+set "REPO=C:\ai\repos\home-media"
+set "WT=C:\ai\repos\home-media-test"
+set "BRANCH=%~1"
+if "%BRANCH%"=="" (
+  echo Usage: build-test.bat ^<branch^>   e.g. build-test.bat fix/foo
+  pause
+  exit /b 1
+)
+set "PY=%REPO%\backend\.venv\Scripts\python.exe"
+set "LOG=%TEMP%\home-media-build-test.log"
+if "%MPV_SOURCE%"=="" set "MPV_SOURCE=C:\ai\mpv\mpv.exe"
+
+echo Build of %BRANCH% started %DATE% %TIME% > "%LOG%"
+call :main >> "%LOG%" 2>&1
+set "RC=%ERRORLEVEL%"
+type "%LOG%"
+echo.
+if "%RC%"=="0" (echo BUILD OK) else (echo BUILD FAILED - see %LOG%)
+pause
+exit /b %RC%
+
+:main
+rem desktop.exe reuses any backend already on port 8790, which would hide the
+rem new backend. Stop here if one is running.
+netstat -ano | findstr /r /c:"127.0.0.1:8790 .*LISTENING" > nul
+if not errorlevel 1 (
+  echo ERROR: something is listening on 127.0.0.1:8790. Close Home Media and any dev backend, then run this again.
+  exit /b 1
+)
+if not exist "%PY%" (echo ERROR: no venv python at %PY% & exit /b 1)
+"%PY%" -m PyInstaller --version > nul 2>&1 || (echo ERROR: PyInstaller is not installed in %REPO%\backend\.venv & exit /b 1)
+
+echo === [1/6] Fetching %BRANCH%
+cd /d "%REPO%" || exit /b 1
+git fetch origin %BRANCH% || exit /b 1
+if exist "%WT%\.git" (
+  cd /d "%WT%" || exit /b 1
+  git checkout --detach origin/%BRANCH% || exit /b 1
+) else (
+  git worktree add --detach "%WT%" origin/%BRANCH% || exit /b 1
+)
+cd /d "%WT%" || exit /b 1
+git log -1 --oneline
+
+echo === [2/6] Backend tests
+cd /d "%WT%\backend" || exit /b 1
+"%PY%" -m pytest tests -q -p no:cacheprovider || exit /b 1
+
+echo === [3/6] PyInstaller backend
+if exist dist\home-media rmdir /s /q dist\home-media
+"%PY%" -m PyInstaller backend.spec --noconfirm --distpath dist || exit /b 1
+
+echo === [4/6] Staging backend + mpv into resources\home-media
+set "RES=%WT%\desktop\src-tauri\resources\home-media"
+if exist "%RES%" rmdir /s /q "%RES%"
+xcopy /e /i /q /y "%WT%\backend\dist\home-media" "%RES%" > nul || exit /b 1
+if exist "%MPV_SOURCE%" (copy /y "%MPV_SOURCE%" "%RES%\mpv.exe" > nul) else (echo WARNING: %MPV_SOURCE% not found - no bundled mpv)
+
+echo === [5/6] Frontend (src -^> dist)
+cd /d "%WT%\desktop" || exit /b 1
+call npm run build || exit /b 1
+
+echo === [6/6] Tauri build (first build in a new worktree compiles all Rust crates)
+call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" > nul || exit /b 1
+cd /d "%WT%\desktop\src-tauri" || exit /b 1
+call npx --yes @tauri-apps/cli@2 build
+if not exist "%WT%\desktop\src-tauri\target\release\desktop.exe" exit /b 1
+echo.
+echo Built: %WT%\desktop\src-tauri\target\release\desktop.exe
+exit /b 0

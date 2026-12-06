@@ -1,179 +1,174 @@
 # Project Handoff: home-media
 
-**Date:** 2026-12-05
-**Branch:** `main` @ `0979810`, tagged and released as **v0.2.3**
-**Pick up here:** "Next steps" below. The improvement backlog is
-`docs/review-2026-12-05.md` (today's work plus what's still open from
-`docs/review-2026-11-28.md`).
+**Date:** 2026-12-05 (evening)
+**Branch:** `main` @ `5ce0867`, tagged and released as **v0.2.5** (plus the
+docs PR that adds this file)
+**Pick up here:** "Next steps" below. The improvement backlog starts at
+`docs/review-2026-12-05-v0.2.5.md`.
 
 ## Where things stand
-- **v0.2.3 is released** by CI (run 47576611419, every step green):
-  - The GitHub release "Home Media v0.2.3" is published and marked latest.
-  - Assets: `Home.Media_0.2.3_x64-setup.exe` + `.sig`, the
-    `.nsis.zip` updater package + `.sig`, and `latest.json`.
-  - `latest.json` has version 0.2.3, platform `windows-x86_64`, a signature,
-    and points at the setup `.exe`.
-- **The dev PC runs a local build of `main` @ `51da84d`.** That's the same code
-  as v0.2.3 apart from the version number. 272 backend tests passed on that PC.
-  Its DB was migrated to the new title identity; the backup is
-  `%LOCALAPPDATA%\HomeMedia\home_media.db.pre-type-identity.bak`.
-- **The second PC is still on v0.2.2.** Updating it through the in-app updater
-  is the first real end-to-end updater test.
-- **The repo is clean.** GitHub has only `main`. The old phase worktrees
-  (`home-media-mpv`, `-p0a`, `-p0b`, `-p1`, `-p2`) and the test worktree are
-  removed, nine merged local branches are deleted, and the empty
-  `home-media-torbox` folder is gone. `C:\ai\repos` holds `home-media` plus
-  unrelated repos.
+- **v0.2.5 is released** by CI (workflow green):
+  - The release is published, not a draft.
+  - `latest.json` says 0.2.5, has the signature and points at
+    `Home.Media_0.2.5_x64-setup.exe`. The link downloads.
+  - The `.nsis.zip` and both `.sig` files are present.
+- **v0.2.4 was released earlier the same evening,** the same way.
+- **Dev PC:** the user's in-app testing passed for every fix in v0.2.4 and
+  v0.2.5, using branch builds from `scripts\build-test.bat`. The main
+  checkout is brought to `origin/main` and rebuilt by `scripts\sync-main.bat`
+  (run it after this docs PR merges).
+- **Second PC (HTPC):** fresh-installed with v0.2.3. Its testing is what
+  found the v0.2.4 bugs. It hasn't been confirmed on 0.2.5. Two checks are
+  still open there: dismissing the Trakt dot, and Continue Watching filling
+  in after the first Drive sync. The user deferred both to the next update.
+- **GitHub** has only `main`. All fix, test, feat and release branches were
+  deleted after merging.
 
-## What changed today (PRs #3-#6)
+## What changed (PRs #8-#10)
 
-### Playback (mpv): #3, #5
-- **Before v0.2.3, mpv was launched with no options.** It ran on mpv's
-  defaults: no hardware decoding, audio-clock timing, a window on the primary
-  monitor. Every launch now gets `--hwdec=auto-safe --fs` plus the options of
-  the chosen playback mode (`BASE_ARGS` / `PLAYBACK_MODES` in
-  `backend/app/mpv.py`).
-- **mpv opens on the app's monitor.** `backend/app/display.py` finds the
-  Home Media window (owner process = the backend's parent `desktop.exe`, else
-  the window titled "Home Media" for dev runs) and returns its index in
-  `EnumDisplayMonitors` order, which is how mpv numbers `--screen` on Windows.
-  Only `--screen` is passed, never `--fs-screen`, so fullscreen follows the
-  window if you move it to another monitor and press `f`.
-- **Settings → Playback** (`playback_mode`, validated against `PLAYBACK_MODES`):
-  - `exclusive` (default): `--d3d11-exclusive-fs=yes`, display-resample,
-    interpolation (`tscale=oversample`). Smoothest.
-  - `windowed-resample` ("Fullscreen window"): `--d3d11-exclusive-fs=no`,
-    `--d3d11-flip=no` (copy presentation model), display-resample,
-    interpolation, `--swapchain-depth=1`. Roughly 95% of Kodi's smoothness,
-    with instant app switching.
-  - A third, Kodi-style mode (`video-sync=audio`) tested worst and was
-    removed. A saved `windowed-kodi` falls back to `exclusive`.
-  - `MpvClient.ensure_running(screen, mode)` restarts mpv when either one
-    changes, because mpv reads them only at startup.
-- **Why these options:** see `docs/playback-smoothness.md`. On a PC with mixed
-  refresh rates (160 Hz + 60 Hz here), Windows' compositor runs at 160 Hz. mpv
-  timed frames from DXGI's presentation feedback, which through the compositor
-  is wrong, so it "corrected" frames that weren't late. Kodi never reads that
-  feedback. Exclusive fullscreen gets the real vsync; the copy model has no
-  feedback at all.
+### Found by a fresh install on the second PC (v0.2.4, PR #8)
+- **Torbox: only sources already in the account played.** Every other
+  source failed with "could not get stream link". Torbox serves the plain
+  `mylist` from a server-side cache, so a torrent added moments earlier
+  never appeared in the old 3 × 2 s poll, and errors were swallowed.
+  - Resolve now polls the `torrent_id` that `createtorrent` returns, with
+    `bypass_cache=true`, for up to about 15 s. If there's no id, it searches
+    by hash.
+  - Torbox's error codes become readable reasons in the alert.
+  - Network failures say "Couldn't reach Torbox" (they used to be a bare 500,
+    shown as "Failed to fetch").
+  - `POST /sources/resolve` takes `season`/`episode` and picks that episode
+    from a season pack, skipping samples.
+  - Code: `backend/app/torbox.py`, `routers/torbox.py`.
+- **A fresh install got no Continue Watching from Drive.** `_merge_doc`
+  skipped any doc whose title wasn't in the local DB. A doc with valid watch
+  progress now creates its title, with the doc's timestamps, so nothing is
+  pushed back.
+- **Continue Watching dropped a show once every *started* episode was
+  done.** Finishing S8E9 removed The Rookie with E10-18 still to watch. It's
+  now "up next":
+  - after the furthest completed episode, it resumes an unfinished later
+    one, else the next *aired* one (`next_aired_episode`, using TMDB
+    `last_episode_to_air`);
+  - cards are ordered by when you watched (`completed_at`);
+  - `routers/library.py`.
+- **The Trakt import imported almost nothing.** Trakt history items put
+  `show` *next to* `episode` and date the play in `watched_at`; the parser
+  looked for `episode.show` and `played_at`. The tests used the same wrong
+  shape, so they passed. Now:
+  - the fixtures copy Trakt's real format (`REAL_HISTORY`);
+  - a re-import fills in watch dates the broken import left empty;
+  - the dev PC imported about 2,000 items.
+- **The Trakt dot can be dismissed:** "Don't use Trakt" in its tooltip.
+  Setting `trakt_dot_dismissed`; Settings → Trakt brings it back.
+- **The updater now stops the backend before installing.** On Windows the
+  updater plugin calls `std::process::exit(0)` right after starting the
+  installer, so the window-close handler that kills the backend never ran.
+  The backend held `resources\home-media` open and stayed on :8790, where
+  the next launch would reuse the old one. `install_update` (lib.rs) now
+  downloads, calls `stop_backend`, then installs. It only takes effect for
+  updates made *from* 0.2.4 or later.
 
-### Title identity: (TMDB id, type), #4
-- **The bug.** TMDB numbers movies and shows separately: tv 79744 is The
-  Rookie, movie 79744 is *Susanna tutta panna* (1957). The DB keyed titles by
-  `tmdb_id` alone, and Continue Watching resolved cards with the untyped,
-  movie-first TMDB lookup. The Rookie's card became the movie, focusing it
-  wrote the movie into `titles`, and Drive sync spread it as
-  `movies/79744.json`.
-- **The fix: `(tmdb_id, type)` is a title's identity everywhere.**
-  - `db._migrate_type_identity` (startup, idempotent):
-    - adds `type` to `watch_progress` and `downloads` and backfills it;
-    - creates a unique index on `titles(tmdb_id, type)` and an index on
-      `watch_progress(title_id, type)`;
-    - on the migrating start only, sets movie rows that have episode progress
-      back to tv;
-    - copies the DB to `<db>.pre-type-identity.bak` first.
-  - Every read and write of titles, progress and downloads matches the type.
-  - Sync docs are built and merged by the key's type. Episode rows inside a
-    movie doc (pushed by the old bug) are dropped.
-  - Continue Watching uses `title_typed`.
-  - APIs take an optional `type`; when it's missing,
-    `title_identity.resolve_type` infers it.
-  - The frontend sends the type on every call.
-- **`watch_progress.title_id` and `downloads.title_id` hold the TMDB id,**
-  not `titles.id` (the schema's `REFERENCES titles(id)` is misleading).
+### Context menu and unmark watched (v0.2.5, PRs #9, #10)
+- **One menu component** in `main.js` (`openContextMenu`, styles `.ctx-menu`).
+  It opens by right-click, the Menu key / Shift+F10, or holding Enter for
+  1.4 s (`HOLD_MS`; a bar fills across the card). A short Enter press now
+  activates on *release*. The keys are taken in a document capture
+  listener, so a card's Enter never reaches the older handlers.
+  - Target: a focused episode card, else the focus-map card (Home's keyboard
+    highlight), never a card that kept DOM focus from a click.
+  - New card types get a menu by setting `card._ctxMenu`.
+- **Menus:**
+  - Poster cards act on the whole title. Movie: Play, Open details,
+    Mark/Unmark watched. Show: Open details, Mark/Unmark show watched.
+    Continue Watching adds Play S/E for shows and Remove from Continue
+    Watching.
+  - Episode cards: Play, Mark/Unmark episode, Mark watched up to here,
+    Mark/Unmark season.
+  - The labels, and the detail page's buttons, say what a click does for the
+    current selection. Cards update straight away.
+- **Backend:**
+  - `POST /watch/uncomplete` keeps the row (completed 0, position 0, fresh
+    `updated_at`) so sync carries it.
+  - `/watch/complete` takes `episodes`.
+  - `GET /watch/progress/{id}/watched`.
+  - `POST /watch/hide` + table `continue_hidden` (local only).
+  - Season and show marking only mark aired episodes not already marked, and
+    keep existing watch dates.
+  - Continue Watching ignores rows that are neither watched nor started.
+- **Fixed:** "Mark season watched" used the episode count of the season shown
+  when the page opened.
 
-### Progress saving: #5
-- **The bug.** The type change keyed the frontend detail cache as
-  `detail:<id>:<type>`, but the Now Playing route still read `detail:<id>`. Now
-  Playing got `{}`, so every autosave and Stop save went out without a
-  `title_id`, got a 422, and the frontend swallowed the error. Nothing saved
-  until `1f6d44b`.
-- **The fix.**
-  - `detailKey(id, type)` (`main.js`) is the only way to build that key.
-  - Navigation to Now Playing carries the type.
-  - On a cache miss, Now Playing falls back to `{id, _type}` from the
-    navigation, so saving still works.
-- **Closing mpv first used to save 0.** In exclusive fullscreen the app's Stop
-  button is behind mpv, so mpv gets closed with `q` first. A save then got no
-  position and stored 0. Now:
-  - `MpvClient.last_position` keeps the last position read;
-  - `/play/progress` uses it, and never stores a missing position
-    (`{"saved": false}`);
-  - Now Playing notices mpv closed, saves and goes back.
+### Tooling (docs PR)
+- `scripts/build-test.bat <branch>`: test build of a pushed branch in the
+  reusable `C:\ai\repos\home-media-test` worktree (tests first).
+- `scripts/sync-main.bat [nobuild]`: after a release, the main checkout =
+  `origin/main`, merged-and-deleted local branches removed, worktrees pruned,
+  build logs cleared, main rebuilt. It runs from a copy in `%TEMP%`, because
+  `git pull` can rewrite it mid-run.
+- `desktop/tests/smoke_context_menu.py`: the first headless browser test, 38
+  checks. TMDB is faked; the writes go to a real backend, so run it only
+  against a throwaway dev backend (`--dev-backend`).
+- `.gitattributes`: `.bat` files are CRLF on checkout.
 
-### Release: #6
-- Version 0.2.2 → 0.2.3 in five files (`desktop/package.json`,
-  `package-lock.json` ×2, `tauri.conf.json`, `Cargo.toml`, `Cargo.lock`).
-- The tag `v0.2.3` was pushed from the dev PC with the user's credentials.
-
-## How work is done now (agreed 2026-12-05)
-1. **Try runtime experiments first,** for example mpv console commands (open
-   it with `` ` ``: `set d3d11-flip no` and so on).
-2. **Push code to a branch, with no PR yet.** Build it on the dev PC in a
-   separate test worktree, so the main checkout isn't touched. The build steps
-   are below; `build-tauri.bat` hardcodes the main checkout, so a worktree
-   build has to run the same steps itself.
-3. **The user tests the build on the dev PC.**
-4. **Open a PR only after the user confirms,** with the test results in the
-   description.
-
-Commits go under the user's name (Marc Pelve), with no AI co-author or
-session lines.
+## How work is done (agreed 2026-12-05)
+1. Runtime experiments first where possible.
+2. Push a branch, with no PR yet. The user builds it with
+   `scripts\build-test.bat <branch>` and tests it on the dev PC.
+3. Open a PR only after the user confirms. Fixes from one test round ship as
+   one PR (a release branch); separate fix PRs conflict in STATE.md.
+4. Commits are under Marc Pelve, with no AI lines. PRs opened through
+   Claude's GitHub access get a "Generated by Claude Code" footer, which the
+   user deletes.
+5. Release: bump five files (AGENTS.md, "Releasing and wrapping up"), open a
+   release PR, then the user merges and pushes the tag; Claude's access gets
+   a 403 on tag pushes. Then check the release, delete the merged branches,
+   run `sync-main.bat`, and update the docs, ending with a new
+   `docs/review-*.md`.
 
 ## Next steps
-1. **Update the second PC to v0.2.3** through its in-app updater. That confirms
-   the updater end to end, migrates its DB (with a backup), and stops it
-   pushing untyped rows. Check `logs\backend.log` afterwards.
-2. **Optional:** delete the stale `My Drive/HomeMedia/movies/79744.json`.
-   v0.2.3 ignores it.
-3. **Work through `docs/review-2026-12-05.md` in its suggested order.** First:
-   the mpv command lock (§1.2, likely also the seek crash), surfacing
-   failed progress saves (§1.1), a headless frontend test (§5.1).
-4. **Publish the Google OAuth consent screen** (Testing → In production) to
-   stop the ~7-day Drive sign-in expiry. Still open.
-5. **When CI's pinned mpv (`20261111`) is pruned upstream,** bump `MPV_URL` /
-   `MPV_SHA256` in `release.yml` (review §5.5).
+1. **Merge the docs PR, then run `scripts\sync-main.bat`** on the dev PC.
+   The first time, run it from a copy outside the repo or after a manual
+   `git pull`, because the main checkout doesn't have `scripts\` until the
+   pull. It ends with a local build of main.
+2. **Update the second PC to v0.2.5** with the in-app updater, then do the
+   two deferred checks (Trakt dot, first-sync Continue Watching). From 0.2.3
+   the updater has no fix yet, so if the installer can't write a file, end
+   `home-media.exe` in Task Manager and click Retry.
+3. **Work through `docs/review-2026-12-05-v0.2.5.md`.** First: parallel TMDB
+   lookups for Continue Watching (§1.1), the "not cached" expiry (§1.2), and
+   stopping mpv before an update (§1.5).
+4. Still open from before: publish the Google OAuth consent screen; bump
+   CI's pinned mpv when shinchiro prunes it; the mpv command lock
+   (`docs/review-2026-12-05.md` §1.2).
 
-## Gotchas learned today
-- **TMDB ids are per type.** Never look a title up, store it or cache it by id
-  alone. Use the typed endpoints (`/tmdb/title/{id}?type=`) and `detailKey`.
-- **Errors swallowed by `.catch(() => {})` hide real bugs.** The save bug was
-  only found by reading `updated_at` in the user's DB.
-- **The dev backend reads `DB_PATH` from `backend/.env`,** not from the
-  environment. A test harness that sets `DB_PATH` in the environment still
-  writes to `data/home_media.db`.
-- **Mixed refresh rates change everything for video timing.** Kodi and mpv
-  present identically through the compositor (PresentMon: "Composed: Flip",
-  160/s). What differs is whether the player trusts presentation feedback.
-- **mpv's stats (`i`):** "estimated" refresh ≠ "specified" means the timing
-  feedback doesn't match the monitor. Climbing Mistimed/Delayed counters mean
-  mpv is fighting it. A few dozen right after start is normal.
-- **A personal `%APPDATA%\mpv\mpv.conf` exists on the dev PC** and loads
-  underneath the app's options (review §3.3).
-- **PowerShell function names are case-insensitive.** A helper named `Git`
-  that calls `git` calls itself. Name helpers `Invoke-Git` and call `git.exe`.
-- **Windows checkouts differ from the repo only by line endings** (CRLF). A
-  worktree can show as "dirty" with identical content. Compare
-  CR-stripped content before treating it as changed work.
+## Gotchas learned
+- **Torbox's `mylist` is cached on their side.** Use `bypass_cache=true`, and
+  poll a just-added torrent by its id.
+- **Build API fixtures from the API, not from the code under test.**
+- **Sync never deletes.** Undo by writing a newer row.
+- **A Trakt import stamps `updated_at` with the import time.** Order by
+  `completed_at` when "when was it watched" matters.
+- **TMDB details are cached for 7 days.** Anything that depends on airing
+  data (up-next) lags by up to a week (review §1.1, §1.4).
+- **Holding Enter vs a tap:** a tap fires on keyup. Don't add Enter handlers
+  that act on keydown for cards; set `card._ctxMenu` and a click handler.
+- **The sandbox can't push tags, delete GitHub branches or run Windows
+  scripts.** The user runs `.bat` files and pushes tags; files reach the PC
+  through connected folders.
 - Still true:
-  - `desktop.exe` reuses anything on 127.0.0.1:8790, so close Home Media and
-    any dev uvicorn before testing a build.
-  - The dev uvicorn uses `data/`; the packaged app uses
-    `%LOCALAPPDATA%\HomeMedia`.
+  - `desktop.exe` reuses anything on 127.0.0.1:8790;
+  - the dev uvicorn uses `data/`, the packaged app `%LOCALAPPDATA%\HomeMedia`;
+  - the dev backend reads `DB_PATH` only from `backend/.env`.
 
 ## References
 - **Data + DB (installed app):** `%LOCALAPPDATA%\HomeMedia\`. The settings
-  table holds Torbox/TMDB/Drive credentials; never commit or print them.
-- **Logs:** `%LOCALAPPDATA%\HomeMedia\logs\{shell,backend}.log`. Each mpv
-  start logs its monitor index and mode.
-- **mpv:** local builds bundle `C:\ai\mpv\mpv.exe`; CI bundles shinchiro
-  `20261111` (review §5.3).
-- **Release:** bump the version in the five files, merge, then push a `v*.*.*`
-  tag on `main`. `.github/workflows/release.yml` builds, bundles mpv, signs and
-  publishes.
-- **Local build:**
-  1. `cd backend && .venv/Scripts/python -m PyInstaller backend.spec --noconfirm --distpath dist`
-  2. Copy `backend/dist/home-media` to `desktop/src-tauri/resources/home-media`.
-  3. `cd desktop/src-tauri && cmd.exe /c build-tauri.bat`
-- **Playback background:** `docs/playback-smoothness.md`. **Backlog:**
+  table holds the Torbox, TMDB, Trakt and Drive credentials; never print or
+  commit them.
+- **Logs:** `%LOCALAPPDATA%\HomeMedia\logs\{shell,backend}.log`. Torbox
+  resolve failures log a "resolve <hash>:" warning naming the step.
+- **Scripts:** `scripts\build-test.bat`, `scripts\sync-main.bat`, and
+  `desktop\src-tauri\build-tauri.bat` (main checkout only).
+- **Backlog:** `docs/review-2026-12-05-v0.2.5.md`, then
   `docs/review-2026-12-05.md`, then `docs/review-2026-11-28.md`.
+- **Playback background:** `docs/playback-smoothness.md`.

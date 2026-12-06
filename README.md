@@ -30,6 +30,34 @@ Settings -> Trakt can also sign in from inside the app); the `client_id`
 comes from `backend/.env` (`TRAKT_CLIENT_ID`). Re-run the command any time you
 need to sign in again.
 
+Not using Trakt? Hover the yellow Trakt dot in the top bar and choose
+**Don't use Trakt** to hide it. Settings -> Trakt brings it back.
+
+## Continue Watching and marking watched
+
+Continue Watching shows what to watch next. A show stays in the row until
+you've watched every episode that has aired: after the last episode you
+finished, it offers the next one (or the one you're part-way through). Cards
+are ordered by when you last watched.
+
+Every card has a menu. Open it by **right-clicking**, pressing the **Menu
+key** (or Shift+F10), or **holding Enter for about 1.4 seconds**; a red bar
+fills across the card while you hold. A short Enter press still plays or
+opens the card, when you let go of the key.
+
+- **A movie:** Play, Open details, Mark watched / Unmark watched.
+- **A show:** Open details, Mark show watched / Unmark show watched. On
+  Continue Watching it also has Play (the next episode).
+- **Continue Watching** cards also have **Remove from Continue Watching**.
+  This is per PC; the title comes back when you watch something in it again.
+- **An episode** (on a show's page): Play, Mark / Unmark episode watched,
+  Mark watched up to here, Mark / Unmark season watched.
+
+The buttons on a show's page work the same way and always say what they'll
+do for the selected episode. Marking a season or show only marks episodes
+that have aired. Unmarking also resets the saved position. Changes sync to
+your other PCs through Drive.
+
 ## Google Drive sync
 
 Settings -> Sync -> **Connect Drive** (enter the Google Cloud OAuth client ID
@@ -91,7 +119,15 @@ If the window opens but nothing loads ("Backend didn't start"), read
   `.github/workflows/release.yml` builds the backend (PyInstaller), bundles a
   pinned mpv build, builds and signs the installer, and publishes it with the
   updater manifest. Don't upload locally built installers to a release.
-- **Local test build** (dev PC):
+- **Test a branch** (dev PC): `scripts\build-test.bat <branch>` builds a
+  pushed branch in a separate, reusable worktree (`C:\ai\repos\home-media-test`)
+  and runs the tests first. Run
+  `C:\ai\repos\home-media-test\desktop\src-tauri\target\release\desktop.exe`.
+- **After a release** (dev PC): `scripts\sync-main.bat` brings the main
+  checkout to `origin/main`, removes local branches that were merged and
+  deleted on GitHub, prunes worktrees, and rebuilds main
+  (`sync-main.bat nobuild` skips the build).
+- **Local build by hand:**
   1. `cd backend && .venv/Scripts/python -m PyInstaller backend.spec --noconfirm --distpath dist`
   2. Copy `backend/dist/home-media` to `desktop/src-tauri/resources/home-media`.
   3. Run `desktop/src-tauri/build-tauri.bat`. It refreshes `desktop/dist`
@@ -104,7 +140,8 @@ If the window opens but nothing loads ("Backend didn't start"), read
 
 See `PLAN.md` for the full design and phased build plan.
 See `STATE.md` for the detailed log, `PROGRESS.md` for the phase checklist,
-`HANDOFF.md` for the latest session handoff, `docs/review-2026-12-05.md`
-(then `docs/review-2026-11-28.md`) for the improvement backlog,
+`HANDOFF.md` for the latest session handoff, `docs/review-2026-12-05-v0.2.5.md`
+(then `docs/review-2026-12-05.md` and `docs/review-2026-11-28.md`) for the
+improvement backlog,
 `docs/playback-smoothness.md` for the playback design, and `AGENTS.md` for
 working conventions.

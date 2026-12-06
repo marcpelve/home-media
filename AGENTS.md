@@ -10,9 +10,10 @@ mpv playback, watch tracking with a local SQLite source of truth synced
 across machines via Google Drive (Trakt is a one-time history import).
 
 Full design: PLAN.md. Detailed log: STATE.md. Latest handoff: HANDOFF.md.
-Improvement backlog: docs/review-2026-12-05.md first (review of the v0.2.3
-work, with a suggested order), then docs/review-2026-11-28.md (its progress
-note says what's done; refs are to commit 6e27745, so re-check them).
+Improvement backlog: docs/review-2026-12-05-v0.2.5.md first (review of the
+v0.2.4-v0.2.5 work), then docs/review-2026-12-05.md (v0.2.3), then
+docs/review-2026-11-28.md (its progress note says what's done; refs are to
+commit 6e27745, so re-check them). Each has a suggested order at the end.
 Playback design and the Kodi comparison: docs/playback-smoothness.md.
 
 ## Layout
@@ -23,6 +24,12 @@ Playback design and the Kodi comparison: docs/playback-smoothness.md.
               dist/ and stamps content hashes on main.js/styles.css in
               index.html. Rust shell (sidecar spawn/kill, shell.log,
               updater) in desktop/src-tauri/src/lib.rs.
+- scripts/    dev-PC .bat helpers: build-test.bat (build a pushed branch in
+              the reusable C:\ai\repos\home-media-test worktree),
+              sync-main.bat (after a release: main = origin/main, prune
+              merged branches + worktrees, rebuild main).
+- desktop/tests/  headless browser tests (Playwright), run by hand against a
+              throwaway dev backend - see each file's header.
 - data/       runtime (dev): SQLite DB, caches, downloads (gitignored).
               The installed app uses %LOCALAPPDATA%\HomeMedia instead.
 - backend/.env  secrets - gitignored. NEVER commit, NEVER print, NEVER sync.
@@ -61,19 +68,41 @@ Playback design and the Kodi comparison: docs/playback-smoothness.md.
 ## Testing before a PR (agreed 2026-12-05)
 1. Try runtime experiments first where possible (mpv's console: open it with
    the backtick key, then e.g. `set d3d11-flip no`).
-2. Push code to a branch, with no PR yet. Build it on the dev PC in a separate
-   test worktree. Note: build-tauri.bat `cd`s into the main checkout
-   (C:\ai\repos\home-media), so a worktree build must run its own steps
-   (PyInstaller -> copy to resources\home-media -> mpv -> `npm run build` ->
-   `npx tauri build`).
+2. Push code to a branch, with no PR yet. The user builds it on the dev PC
+   with `scripts\build-test.bat <branch>` (separate, reusable worktree; runs
+   the backend tests first). build-tauri.bat only builds the main checkout.
 3. The user tests the build on the dev PC. Close Home Media and any dev
    uvicorn first.
 4. Open the PR only after the user confirms, with the results in it.
 5. Backend tests alone aren't enough for frontend changes: 272 passing tests
    missed a Now Playing bug that stopped all progress saving (see
-   docs/review-2026-12-05.md §5.1).
+   docs/review-2026-12-05.md §5.1). Add or extend a headless browser test
+   (desktop/tests/) for UI changes and run it before handing over a build.
 6. Commits are under the user's name (Marc Pelve), with no AI co-author or
-   session lines.
+   session lines. PRs opened through Claude's GitHub access get a "Generated
+   by Claude Code" footer appended; the user deletes it in the browser.
+7. Fixes from one test round ship together as one PR (a release branch):
+   separate fix branches all add STATE.md entries and conflict on merge.
+
+## Releasing and wrapping up
+1. Bump the version in five files: desktop/package.json,
+   desktop/package-lock.json (two places), desktop/src-tauri/tauri.conf.json,
+   desktop/src-tauri/Cargo.toml, and the `desktop` package in Cargo.lock.
+   Open a release PR (release/vX.Y.Z).
+2. After the user merges, the user pushes the tag (Claude's GitHub access
+   can't push tags): `git tag -a vX.Y.Z -m "Home Media vX.Y.Z"` on main, then
+   `git push origin vX.Y.Z`.
+3. Check the release: published (not draft), workflow green, assets = setup
+   .exe + .sig, .nsis.zip + .sig, latest.json; latest.json's version matches
+   and its url downloads.
+4. Delete the merged branches on GitHub (the user, or the branch's PR page).
+5. The user runs `scripts\sync-main.bat` on the dev PC (parity + cleanup +
+   rebuild of main).
+6. Update the docs: HANDOFF.md (rewrite), STATE.md (dated entries at the end
+   of "Done", plus Decisions and "Already tried"), PLAN.md (as-built notes),
+   PROGRESS.md (releases, done, open), README.md (user-facing changes), this
+   file (new rules), and a new docs/review-<date>[-<version>].md for local
+   agents. Dates are the user's local date.
 
 ## Domain rules that bit us
 - A title is (tmdb_id, type). TMDB reuses numbers across movies and shows
@@ -93,6 +122,19 @@ Playback design and the Kodi comparison: docs/playback-smoothness.md.
   log them.
 - A migration that rewrites rows must back up the DB first (see
   db._backup_before_type_migration).
+- Sync never deletes rows. To undo something (unmark watched), write a newer
+  row that says so (completed 0, position 0, fresh updated_at); a deleted row
+  comes back from another PC's doc.
+- Build API test fixtures from the API's docs or a captured response, never
+  from the code under test: the Trakt import's fixtures copied the parser's
+  wrong assumptions, so tests passed while it imported nothing.
+- Torbox's plain `mylist` is server-cached. After createtorrent, poll the
+  returned torrent_id with bypass_cache=true.
+- Continue Watching orders by when something was watched (completed_at), not
+  updated_at: a Trakt import stamps updated_at with the import time.
+- A card's Enter is handled in a document capture listener (main.js, context
+  menu section): a tap activates on key release, a 1.4 s hold opens the menu.
+  New card types get a menu by setting `card._ctxMenu`.
 
 ## Edit-scope rules
 - One task = one git worktree. Never edit in the primary checkout
