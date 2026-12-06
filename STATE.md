@@ -270,7 +270,8 @@ Full design: PLAN.md. This file tracks multi-session progress.
   `push_title` (title row + all watch rows -> doc -> backend), `pull`
   (per-title LWW merge; strictly-newer `updated_at` wins, winner's
   updated_at stored VERBATIM to preserve provenance; local catalog
-  authoritative for title existence; per-title error isolation),
+  authoritative for title existence -- changed 2026-12-06: a doc with watch
+  progress now creates its title; per-title error isolation),
   `sync_all_cloud` (pull + full push, never raises), `record_sync_status` /
   `pending_push_count` (new `sync_status` table in db.py), `push_key_for`,
   and `ProgressPusher` (debounced per-title push; loop captured at init +
@@ -608,6 +609,12 @@ Full design: PLAN.md. This file tracks multi-session progress.
 - (2026-12-05) Docs: HANDOFF, STATE, PLAN, PROGRESS, README and AGENTS
   updated. New docs/playback-smoothness.md (the investigation) and
   docs/review-2026-12-05.md (review of the v0.2.3 work + open backlog).
+- (2026-12-06) Fresh install (second PC, v0.2.3): synced progress never
+  reached Continue Watching. _merge_doc skipped every doc whose title wasn't
+  already in the local DB, so a new machine only got progress for titles it
+  had opened. Now a doc with watch progress valid for its type creates its
+  title (copied with the doc's timestamps, so nothing is re-pushed);
+  browse-only docs are still skipped (branch fix/sync-creates-watched-titles).
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 

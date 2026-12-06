@@ -505,6 +505,11 @@ P-M3 Sync engine (rewrite backend/app/sync.py)
   - pull(): cloud -> merge into DB (LWW by updated_at).
   - push(title_key): DB state -> cloud file.
   - merge(): LWW per title/episode (later updated_at wins).
+    As built (2026-12-06): a doc for a title this machine doesn't have
+    creates the title only when the doc has watch progress valid for its
+    type, copied verbatim so nothing is re-pushed. Browse-only docs are
+    skipped. Until then, unknown titles were always skipped, so a fresh
+    install's Continue Watching stayed empty.
   - Sync button = pull() + push pending. Debounce progress pushes.
   - Deprecate (not delete) the Trakt /scrobble/stop push path.
   - Tests: LWW cases, pull->DB, push->cloud (mock).
