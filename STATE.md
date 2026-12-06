@@ -657,13 +657,13 @@ Full design: PLAN.md. This file tracks multi-session progress.
   plus the updater fix), tag v0.2.4 pushed by the user (this session's
   GitHub access can't push tags: 403). CI green; latest.json -> 0.2.4.
 - (2026-12-05) Context menu + unmark watched. A reusable menu (main.js
-  `openContextMenu`, styles `.ctx-menu`) opens on right-click, the Menu key
-  / Shift+F10, or holding Enter for 1.4 s on a card (Kodi-style; HOLD_MS;
-  2 s felt too long). A short Enter press now activates on *release*, since
-  a tap can't be told from the start of a hold until the key comes up; a bar
-  fills across the card while held. Keys are taken in a document capture listener so a card's
-  Enter never reaches the older handlers. Target: a focused episode card,
-  else the focus-map card (Home's keyboard highlight), never a card that
+  `openContextMenu`, styles `.ctx-menu`) opens on right-click, the Menu key /
+  Shift+F10, or holding Enter for 1.4 s on a card (Kodi-style; HOLD_MS; 2 s
+  felt too long). A short Enter press now activates on *release*, since a tap
+  can't be told from the start of a hold until the key comes up; a bar fills
+  across the card while held. Keys are taken in a document capture listener so
+  a card's Enter never reaches the older handlers. Target: a focused episode
+  card, else the focus-map card (Home's keyboard highlight), never a card that
   merely kept DOM focus from a click. Menus: poster cards act on the whole
   title (movie: Play, Open details, Mark/Unmark watched; show: Open details,
   Mark/Unmark show watched; Continue Watching adds Play S/E for shows and
@@ -675,11 +675,11 @@ Full design: PLAN.md. This file tracks multi-session progress.
   original completed_at. Backend: POST /watch/uncomplete (row kept with
   completed=0, position 0, fresh updated_at, so sync carries it; deleting
   would be undone by another device's doc), /watch/complete takes an
-  `episodes` list, GET /watch/progress/{id}/watched, POST /watch/hide
-  (table continue_hidden, local to the device; a title returns once watched
-  again). Continue Watching ignores rows that are neither watched nor
-  started. Fixed: "Mark season watched" used the first-shown season's
-  episode count; marking didn't update the cards until reload.
+  `episodes` list, GET /watch/progress/{id}/watched, POST /watch/hide (table
+  continue_hidden, local to the device; a title returns once watched again).
+  Continue Watching ignores rows that are neither watched nor started. Fixed:
+  "Mark season watched" used the first-shown season's episode count; marking
+  didn't update the cards until reload.
 - (2026-12-05) v0.2.5 released: the context menu + unmark watched (above).
   PR #9 (feat/episode-context-menu) and PR #10 (release/v0.2.5); tag v0.2.5
   on 5ce0867 pushed by the user. CI green; latest.json -> 0.2.5, installer
