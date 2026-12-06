@@ -6,7 +6,8 @@ download, mpv playback, Trakt tracking with a local source-of-truth fallback.
 Targets: 2 Windows machines.
 
 Status: BUILT. P0-P7 done and the S16 cloud-sync migration is complete;
-released through v0.2.1 (2026-11-15). Live progress: STATE.md / HANDOFF.md.
+released through v0.2.5 (2026-12-05). Live progress: STATE.md / HANDOFF.md /
+PROGRESS.md.
 Sections below are the original design; "As built" notes mark where the
 implementation differs.
 
