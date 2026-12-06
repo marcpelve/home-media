@@ -455,11 +455,11 @@ def test_get_all_history_paginates(tmp_path: Path):
 
 def test_import_movie_creates_title_and_row(tmp_path: Path):
     """A movie history item with no local title creates a minimal titles row +
-    a completed watch_progress row (completed_at = played_at verbatim)."""
+    a completed watch_progress row (completed_at = watched_at verbatim)."""
     history = [
         {
             "type": "movie",
-            "played_at": "2025-06-01T12:00:00Z",
+            "watched_at": "2025-06-01T12:00:00Z",
             "movie": {"ids": {"tmdb": 155}, "title": "Star Wars", "year": 1999},
         }
     ]
@@ -499,13 +499,13 @@ def test_import_episode(tmp_path: Path):
     history = [
         {
             "type": "episode",
-            "played_at": "2025-07-02T09:30:00Z",
+            "watched_at": "2025-07-02T09:30:00Z",
             "episode": {
                 "ids": {"tmdb": 99999},
-                "show": {"ids": {"tmdb": 66732}, "title": "Show", "year": 2020},
                 "season": 2,
                 "number": 5,
             },
+            "show": {"ids": {"tmdb": 66732}, "title": "Show", "year": 2020},
         }
     ]
     client, db, http_client = _client_with_history(tmp_path, history)
@@ -536,27 +536,27 @@ def test_import_episode(tmp_path: Path):
 
 def test_import_dedupes_replays(tmp_path: Path):
     """The same episode watched twice yields exactly one row, with the LATER
-    played_at as completed_at."""
+    watched_at as completed_at."""
     history = [
         {
             "type": "episode",
-            "played_at": "2025-07-02T09:30:00Z",
+            "watched_at": "2025-07-02T09:30:00Z",
             "episode": {
                 "ids": {"tmdb": 99999},
-                "show": {"ids": {"tmdb": 66732}, "title": "Sh", "year": 2011},
                 "season": 1,
                 "number": 2,
             },
+            "show": {"ids": {"tmdb": 66732}, "title": "Sh", "year": 2011},
         },
         {
             "type": "episode",
-            "played_at": "2025-08-01T10:00:00Z",  # later replay
+            "watched_at": "2025-08-01T10:00:00Z",  # later replay
             "episode": {
                 "ids": {"tmdb": 99999},
-                "show": {"ids": {"tmdb": 66732}, "title": "Sh", "year": 2011},
                 "season": 1,
                 "number": 2,
             },
+            "show": {"ids": {"tmdb": 66732}, "title": "Sh", "year": 2011},
         },
     ]
     client, db, http_client = _client_with_history(tmp_path, history)
@@ -579,7 +579,7 @@ def test_import_dedupes_replays(tmp_path: Path):
 
 
 def test_import_lww_local_newer_wins(tmp_path: Path):
-    """A local in-progress row newer than played_at is left untouched."""
+    """A local in-progress row newer than watched_at is left untouched."""
     db_path = _db(tmp_path)
     conn = sqlite3.connect(db_path)
     conn.execute(
@@ -588,14 +588,14 @@ def test_import_lww_local_newer_wins(tmp_path: Path):
     conn.execute(
         "INSERT INTO watch_progress (title_id, position_ms, duration_ms, "
         "completed, updated_at) VALUES (?, 5000, 60000, 0, ?)",
-        (155, "2026-01-01 00:00:00"),  # newer than played_at
+        (155, "2026-01-01 00:00:00"),  # newer than watched_at
     )
     conn.commit()
     conn.close()
     history = [
         {
             "type": "movie",
-            "played_at": "2025-06-01T12:00:00Z",
+            "watched_at": "2025-06-01T12:00:00Z",
             "movie": {"ids": {"tmdb": 155}, "title": "Star Wars", "year": 1999},
         }
     ]
@@ -620,7 +620,7 @@ def test_import_lww_local_newer_wins(tmp_path: Path):
 
 
 def test_import_lww_trakt_newer_wins(tmp_path: Path):
-    """A local row older than played_at is marked completed with played_at."""
+    """A local row older than watched_at is marked completed with watched_at."""
     db_path = _db(tmp_path)
     conn = sqlite3.connect(db_path)
     conn.execute(
@@ -629,14 +629,14 @@ def test_import_lww_trakt_newer_wins(tmp_path: Path):
     conn.execute(
         "INSERT INTO watch_progress (title_id, position_ms, duration_ms, "
         "completed, updated_at) VALUES (?, 5000, 60000, 0, ?)",
-        (155, "2024-01-01 00:00:00"),  # older than played_at
+        (155, "2024-01-01 00:00:00"),  # older than watched_at
     )
     conn.commit()
     conn.close()
     history = [
         {
             "type": "movie",
-            "played_at": "2025-06-01T12:00:00Z",
+            "watched_at": "2025-06-01T12:00:00Z",
             "movie": {"ids": {"tmdb": 155}, "title": "Star Wars", "year": 1999},
         }
     ]
@@ -672,7 +672,7 @@ def test_import_existing_title_not_recreated(tmp_path: Path):
     history = [
         {
             "type": "movie",
-            "played_at": "2025-06-01T12:00:00Z",
+            "watched_at": "2025-06-01T12:00:00Z",
             "movie": {"ids": {"tmdb": 155}, "title": "Star Wars", "year": 1999},
         }
     ]
@@ -723,12 +723,12 @@ def test_import_unauthenticated(tmp_path: Path):
 
 def test_import_idempotent(tmp_path: Path):
     """Running the import twice with the same history imports 0 the second
-    time (the first run stamped updated_at=now > played_at)."""
+    time (the first run stamped updated_at=now > watched_at)."""
     db_path = _db(tmp_path)
     history = [
         {
             "type": "movie",
-            "played_at": "2025-06-01T12:00:00Z",
+            "watched_at": "2025-06-01T12:00:00Z",
             "movie": {"ids": {"tmdb": 155}, "title": "Star Wars", "year": 1999},
         }
     ]
@@ -769,7 +769,7 @@ def test_import_route(tmp_path: Path):
     history = [
         {
             "type": "movie",
-            "played_at": "2025-06-01T12:00:00Z",
+            "watched_at": "2025-06-01T12:00:00Z",
             "movie": {"ids": {"tmdb": 155}, "title": "Star Wars", "year": 1999},
         }
     ]
@@ -801,7 +801,7 @@ def test_import_records_status(tmp_path: Path):
     history = [
         {
             "type": "movie",
-            "played_at": "2025-06-01T12:00:00Z",
+            "watched_at": "2025-06-01T12:00:00Z",
             "movie": {"ids": {"tmdb": 155}, "title": "Star Wars", "year": 1999},
         }
     ]
@@ -919,3 +919,115 @@ def test_recommendations_unauthenticated_empty(tmp_path: Path):
         assert r.status_code == 200
         assert r.json() == {"movie": [], "show": []}
     asyncio.run(http_client.aclose())
+
+
+# A /users/{u}/history page as Trakt returns it (extended=full trimmed):
+# `show` is a sibling of `episode`, and the date is `watched_at`.
+REAL_HISTORY = [
+    {
+        "id": 9876543210,
+        "watched_at": "2026-03-14T02:10:00.000Z",
+        "action": "watch",
+        "type": "episode",
+        "episode": {
+            "season": 8, "number": 9, "title": "Episode Nine",
+            "ids": {"trakt": 1, "tvdb": 2, "imdb": "tt1", "tmdb": 5555555},
+        },
+        "show": {
+            "title": "The Rookie", "year": 2018,
+            "ids": {"trakt": 3, "slug": "the-rookie", "tvdb": 4, "imdb": "tt7587890",
+                    "tmdb": 79744},
+        },
+    },
+    {
+        "id": 9876543209,
+        "watched_at": "2026-03-13T02:10:00.000Z",
+        "action": "scrobble",
+        "type": "episode",
+        "episode": {"season": 8, "number": 8, "ids": {"tmdb": 5555554}},
+        "show": {"title": "The Rookie", "year": 2018, "ids": {"tmdb": 79744}},
+    },
+    {
+        "id": 9876543208,
+        "watched_at": "2026-02-01T20:00:00.000Z",
+        "action": "checkin",
+        "type": "movie",
+        "movie": {"title": "Oppenheimer", "year": 2023,
+                  "ids": {"trakt": 5, "imdb": "tt15398776", "tmdb": 872585}},
+    },
+]
+
+
+def test_import_real_trakt_history_shape(tmp_path: Path):
+    client, db, http_client = _client_with_history(tmp_path, REAL_HISTORY)
+
+    async def run():
+        async with client:
+            return await import_from_trakt(client, db)
+
+    result = asyncio.run(run())
+    asyncio.run(http_client.aclose())
+    assert result == {"imported": 3, "titles_created": 2, "skipped": 0, "error": None}
+    conn = sqlite3.connect(db)
+    rows = conn.execute(
+        "SELECT title_id, type, season, episode, completed, completed_at "
+        "FROM watch_progress ORDER BY title_id, season, episode"
+    ).fetchall()
+    titles = conn.execute("SELECT tmdb_id, type, title, year FROM titles "
+                          "ORDER BY tmdb_id").fetchall()
+    conn.close()
+    assert rows == [
+        (79744, "tv", 8, 8, 1, "2026-03-13T02:10:00.000Z"),
+        (79744, "tv", 8, 9, 1, "2026-03-14T02:10:00.000Z"),
+        (872585, "movie", None, None, 1, "2026-02-01T20:00:00.000Z"),
+    ]
+    assert titles == [(79744, "tv", "The Rookie", 2018),
+                      (872585, "movie", "Oppenheimer", 2023)]
+
+
+def test_import_skips_episode_without_season_or_number(tmp_path: Path):
+    history = [{
+        "watched_at": "2026-03-14T02:10:00.000Z", "type": "episode",
+        "episode": {"season": 8, "ids": {"tmdb": 1}},
+        "show": {"title": "S", "ids": {"tmdb": 79744}},
+    }]
+    client, db, http_client = _client_with_history(tmp_path, history)
+
+    async def run():
+        async with client:
+            return await import_from_trakt(client, db)
+
+    result = asyncio.run(run())
+    asyncio.run(http_client.aclose())
+    assert result["imported"] == 0 and result["skipped"] == 1
+    conn = sqlite3.connect(db)
+    assert conn.execute("SELECT COUNT(*) FROM watch_progress").fetchone()[0] == 0
+    conn.close()
+
+
+def test_import_fills_missing_watch_date_without_bumping_updated_at(tmp_path: Path):
+    """Rows from the earlier, broken import are completed with completed_at
+    "" and a newer updated_at; a re-import fills in the date only."""
+    db_path = _db(tmp_path)
+    conn = sqlite3.connect(db_path)
+    conn.execute("INSERT INTO titles (tmdb_id, type, title) VALUES (872585, 'movie', 'O')")
+    conn.execute(
+        "INSERT INTO watch_progress (title_id, type, completed, completed_at, updated_at) "
+        "VALUES (872585, 'movie', 1, '', '2026-11-14 05:14:22')"
+    )
+    conn.commit()
+    conn.close()
+    client, db, http_client = _client_with_history(tmp_path, [REAL_HISTORY[2]])
+
+    async def run():
+        async with client:
+            return await import_from_trakt(client, db)
+
+    result = asyncio.run(run())
+    asyncio.run(http_client.aclose())
+    assert result["imported"] == 0 and result["skipped"] == 1
+    conn = sqlite3.connect(db)
+    row = conn.execute("SELECT completed, completed_at, updated_at FROM watch_progress "
+                       "WHERE title_id = 872585").fetchone()
+    conn.close()
+    assert row == (1, "2026-02-01T20:00:00.000Z", "2026-11-14 05:14:22")

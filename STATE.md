@@ -224,6 +224,17 @@ Full design: PLAN.md. This file tracks multi-session progress.
   watched episodes before the furthest completed one no longer hold a show in
   the row. TMDB details are cached 7 days, so a newly aired episode of a
   caught-up show can take up to a week to bring it back.
+- (2026-12-06) Trakt import fixed: it imported almost nothing. Trakt's
+  /users/{u}/history items carry `show` next to `episode` (not inside it) and
+  date the play in `watched_at`; `_parse_history_item` read
+  `episode.show.ids.tmdb` and `played_at`, so every episode was skipped as
+  "no TMDB id" and movies were imported with completed_at "". The tests used
+  the same wrong shape, so they passed. Fixtures now use the real shape
+  (REAL_HISTORY in test_trakt.py). Episodes without season/number are
+  skipped. A re-import fills a missing completed_at without bumping
+  updated_at. Imported rows keep updated_at = import time on purpose: cloud
+  sync pushes a title only when its data timestamp is newer than the remote
+  doc's.
 - (2026-11-12) Continue Watching: one card per show, resume at the first
   unwatched episode. `GET /watch` (routers/library.py `watch_list`) now groups
   watch_progress rows by title: a TV show with several episodes in progress

@@ -156,11 +156,11 @@ def test_import_feeds_cloud(tmp_path: Path):
     db = tmp_path / "d.db"
     init_db(db)
 
-    # One movie history item: tmdb 603, played_at "2025-06-01T12:00:00Z".
+    # One movie history item: tmdb 603, watched_at "2025-06-01T12:00:00Z".
     history = [
         {
             "type": "movie",
-            "played_at": "2025-06-01T12:00:00Z",
+            "watched_at": "2025-06-01T12:00:00Z",
             "movie": {"ids": {"tmdb": 603}, "title": "The Matrix", "year": 1999},
         }
     ]
@@ -188,7 +188,7 @@ def test_import_feeds_cloud(tmp_path: Path):
     assert sync_result["error"] is None
 
     # Read the doc back: the title doc exists, watch state shows completed,
-    # and completed_at is the played_at string VERBATIM (provenance survives).
+    # and completed_at is the watched_at string VERBATIM (provenance survives).
     key = make_key("movie", 603)
     doc = be.read_title(key)
     assert doc is not None
