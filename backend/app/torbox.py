@@ -46,6 +46,8 @@ _ADD_POLL_DELAYS = (0.5, 1.0, 1.0, 1.5, 2.0, 2.0, 2.0, 2.5, 2.5)
 VIDEO_EXTENSIONS = (".mkv", ".mp4", ".avi", ".m4v", ".ts", ".m2ts", ".mov",
                     ".wmv", ".webm", ".mpg", ".mpeg")
 
+_NETWORK_ERROR = "Couldn't reach Torbox. Check your connection."
+
 
 class TorboxError(Exception):
     """A Torbox API failure, with its error code and detail when given."""
@@ -398,6 +400,9 @@ class TorboxClient:
                     last = await self.find_in_account(hash, bypass_cache=True) or last
             except TorboxError as e:
                 log.warning("resolve %s: polling the new torrent failed: %s", hash[:12], e)
+            except httpx.HTTPError as e:
+                log.warning("resolve %s: polling the new torrent failed: %s", hash[:12],
+                            type(e).__name__)
             if last and last.get("files"):
                 return last
             if time.monotonic() >= deadline:
@@ -419,6 +424,10 @@ class TorboxClient:
             log.warning("resolve %s: checkcached failed: %s", hash[:12], e)
             result["error"] = e.reason
             return result
+        except httpx.HTTPError as e:
+            log.warning("resolve %s: checkcached failed: %s", hash[:12], type(e).__name__)
+            result["error"] = _NETWORK_ERROR
+            return result
         result["cached"] = cached
         if not cached:
             result["error"] = "This source isn't cached on Torbox. Try a cached source."
@@ -429,6 +438,10 @@ class TorboxClient:
         except TorboxError as e:
             log.warning("resolve %s: mylist failed: %s", hash[:12], e)
             result["error"] = e.reason
+            return result
+        except httpx.HTTPError as e:
+            log.warning("resolve %s: mylist failed: %s", hash[:12], type(e).__name__)
+            result["error"] = _NETWORK_ERROR
             return result
 
         if not torrent or not torrent.get("files"):
@@ -444,7 +457,7 @@ class TorboxClient:
                 except httpx.HTTPError as e:
                     log.warning("resolve %s: createtorrent failed: %s", hash[:12],
                                 type(e).__name__)
-                    result["error"] = "Couldn't reach Torbox. Check your connection."
+                    result["error"] = _NETWORK_ERROR
                     return result
                 torrent_id = created.get("torrent_id", created.get("id"))
                 log.info("resolve %s: added to Torbox (torrent_id %s)", hash[:12], torrent_id)
