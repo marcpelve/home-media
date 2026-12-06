@@ -206,6 +206,50 @@ def test_validation_error_shape(tmp_path):
     assert "422" in result["error"] and "field required" in result["error"]
 
 
+
+class Unreachable(FakeTorbox):
+    """FakeTorbox whose calls to one endpoint fail at the network level."""
+
+    def __init__(self, failing: str, exc=httpx.ConnectError, **kw):
+        super().__init__(**kw)
+        self.failing = failing
+        self.exc = exc
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith(self.failing):
+            self.calls.append(request)
+            raise self.exc("boom", request=request)
+        return super().__call__(request)
+
+
+@pytest.mark.parametrize("failing,exc", [
+    ("/checkcached", httpx.ConnectError),
+    ("/checkcached", httpx.ReadTimeout),
+    ("/mylist", httpx.ConnectError),
+    ("/createtorrent", httpx.ConnectError),
+])
+def test_network_failures_become_reasons(tmp_path, caplog, failing, exc):
+    fake = Unreachable(failing, exc)
+    with caplog.at_level(logging.WARNING, logger="app.torbox"):
+        result, _ = run_resolve(tmp_path, fake)
+    assert result["files"] == []
+    assert "Couldn't reach Torbox" in result["error"]
+    assert exc.__name__ in caplog.text
+    assert KEY not in caplog.text
+
+
+def test_network_failure_while_polling_new_torrent(tmp_path):
+    class PollFails(FakeTorbox):
+        def __call__(self, request):
+            if request.url.path.endswith("/mylist") and self.added:
+                raise httpx.ConnectError("boom", request=request)
+            return super().__call__(request)
+
+    result, _ = run_resolve(tmp_path, PollFails())
+    assert result["files"] == []
+    assert "still preparing" in result["error"]
+
+
 # ---------------------------------------------------------------------------
 # /sources/resolve
 # ---------------------------------------------------------------------------
@@ -263,6 +307,18 @@ def test_endpoint_failure_has_error_and_no_url(tmp_path):
     asyncio.run(http.aclose())
     assert body["download_url"] is None
     assert "active downloads" in body["error"]
+
+
+
+def test_endpoint_network_failure_is_a_reason_not_a_500(tmp_path):
+    app, http = make_app(tmp_path, Unreachable("/checkcached"))
+    with TestClient(app) as tc:
+        resp = tc.post("/sources/resolve", json={"hash": HASH, "season": 8, "episode": 9})
+    asyncio.run(http.aclose())
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["download_url"] is None
+    assert "Couldn't reach Torbox" in body["error"]
 
 
 # ---------------------------------------------------------------------------
