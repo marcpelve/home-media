@@ -212,6 +212,30 @@ Full design: PLAN.md. This file tracks multi-session progress.
   UnboundLocalError, killing the whole provider (0 results). Removed the local
   import (commit 88b0242); piratebay now returns 80 sources for Interstellar.
   Bumped to 0.1.7.
+- (2026-12-06) Context menu + unmark watched. A reusable menu (main.js
+  `openContextMenu`, styles `.ctx-menu`) opens on right-click, the Menu key
+  / Shift+F10, or holding Enter for 2 s on a card (Kodi-style; HOLD_MS). A
+  short Enter press now activates on *release*, since a tap can't be told
+  from the start of a hold until the key comes up; a bar fills across the
+  card while held. Keys are taken in a document capture listener so a card's
+  Enter never reaches the older handlers. Target: a focused episode card,
+  else the focus-map card (Home's keyboard highlight), never a card that
+  merely kept DOM focus from a click. Menus: poster cards act on the whole
+  title (movie: Play, Open details, Mark/Unmark watched; show: Open details,
+  Mark/Unmark show watched; Continue Watching adds Play S/E for shows and
+  Remove from Continue Watching); episode cards: Play, Mark/Unmark episode,
+  Mark watched up to here, Mark/Unmark season. Labels everywhere say what a
+  click does for the current selection (hovering a watched episode shows
+  "Unmark episode watched"). Season/show marking only marks aired episodes
+  (TMDB last_episode_to_air) not already marked, and re-marking keeps the
+  original completed_at. Backend: POST /watch/uncomplete (row kept with
+  completed=0, position 0, fresh updated_at, so sync carries it; deleting
+  would be undone by another device's doc), /watch/complete takes an
+  `episodes` list, GET /watch/progress/{id}/watched, POST /watch/hide
+  (table continue_hidden, local to the device; a title returns once watched
+  again). Continue Watching ignores rows that are neither watched nor
+  started. Fixed: "Mark season watched" used the first-shown season's
+  episode count; marking didn't update the cards until reload.
 - (2026-12-06) v0.2.4. Fixes from testing v0.2.3 on a fresh HTPC install:
   Trakt reminder can be dismissed; Drive sync creates titles that have watch
   progress (fresh-install Continue Watching); Torbox sources not yet in the

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import sqlite3
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from app import watch
@@ -85,6 +85,12 @@ async def watch_list(request: Request):
             "completed, completed_at, updated_at FROM watch_progress "
             "ORDER BY updated_at DESC"
         ).fetchall()
+        hidden = {
+            (r[0], r[1]): normalize_ts(r[2])
+            for r in conn.execute(
+                "SELECT title_id, type, hidden_at FROM continue_hidden"
+            ).fetchall()
+        }
     finally:
         conn.close()
 
@@ -99,6 +105,13 @@ async def watch_list(request: Request):
     items = []
     last_watched = {}
     for (title_id, media_type), trows in by_title.items():
+        # A row that is neither watched nor started (position 0) is not
+        # progress: it is what "Unmark watched" leaves behind (the row is kept
+        # so sync carries the change), and it must not pull a show back into
+        # the row.
+        trows = [r for r in trows if r["completed"] or (r["position_ms"] or 0) > 0]
+        if not trows:
+            continue
         ep_rows = [
             r for r in trows
             if r["season"] is not None and r["episode"] is not None
@@ -133,6 +146,9 @@ async def watch_list(request: Request):
         if media_type not in TYPES:
             media_type = "tv" if ep_rows else "movie"
         last_watched[(title_id, media_type)] = max(_watched_at(r) for r in trows)
+        hidden_at = hidden.get((title_id, media_type))
+        if hidden_at is not None and last_watched[(title_id, media_type)] < hidden_at:
+            continue  # removed by hand, nothing watched since
         try:
             # Typed lookup: the untyped one tries movie first and turned
             # The Rookie's card into a 1957 movie.
@@ -255,26 +271,49 @@ async def watch_season_progress(request: Request, tmdb_id: int, season: int):
     return result
 
 
-class CompleteRequest(BaseModel):
+class MarkRequest(BaseModel):
+    """What to mark (or unmark) watched.
+
+    A movie: title_id (+ type). One episode: season + episode. Several
+    episodes of a season ("up to here", a season's aired episodes): season +
+    episodes. whole_season: season + episode_count marks 1..episode_count;
+    unmarking a whole season or show clears every row it has.
+    """
     title_id: int
     type: str | None = None
     season: int | None = None
     episode: int | None = None
+    episodes: list[int] | None = None
     whole_season: bool = False
+    whole_show: bool = False
     episode_count: int | None = None
 
 
-@router.post("/complete")
-def complete(req: CompleteRequest, request: Request):
-    """Mark a movie, one episode, or a whole season as watched.
+def _schedule_push(request: Request, db: str, title_id: int, media_type: str) -> None:
+    # Debounced cloud push: one title doc per mark, however many episodes.
+    pusher = getattr(request.app.state, "pusher", None)
+    if pusher is not None:
+        key = push_key_for(db, title_id, media_type)
+        if key:
+            pusher.schedule(key)
 
-    whole_season with season + episode_count marks episodes 1..episode_count.
+
+@router.post("/complete")
+def complete(req: MarkRequest, request: Request):
+    """Mark a movie, one episode, a list of a season's episodes, or a whole
+    season as watched.
+
     Position is preserved (a half-watched item stays half-watched, just
     flagged complete) so the row still feeds the Trakt push on next sync.
     """
     db = request.app.state.db_path
     media_type = resolve_type_db(db, req.title_id, req.type, req.season, req.episode)
-    if req.whole_season and req.season is not None:
+    if req.season is not None and req.episodes:
+        eps = sorted({e for e in req.episodes if e >= 1})
+        for ep in eps:
+            watch.upsert_complete(db, req.title_id, req.season, ep, media_type)
+        count = len(eps)
+    elif req.whole_season and req.season is not None:
         count = req.episode_count or 0
         for ep in range(1, count + 1):
             watch.upsert_complete(db, req.title_id, req.season, ep, media_type)
@@ -284,10 +323,91 @@ def complete(req: CompleteRequest, request: Request):
     else:
         watch.upsert_complete(db, req.title_id, None, None, media_type)
         count = 1
-    # Debounced cloud push: a whole-season mark is one title doc.
-    pusher = getattr(request.app.state, "pusher", None)
-    if pusher is not None:
-        key = push_key_for(db, req.title_id, media_type)
-        if key:
-            pusher.schedule(key)
+    _schedule_push(request, db, req.title_id, media_type)
     return {"completed": count}
+
+
+@router.post("/uncomplete")
+def uncomplete(req: MarkRequest, request: Request):
+    """Mark a movie, one episode, a list of episodes, a whole season or a
+    whole show as NOT watched (completed and position cleared).
+
+    Only existing rows change: an episode with no row is already unwatched.
+    """
+    db = request.app.state.db_path
+    media_type = resolve_type_db(db, req.title_id, req.type, req.season, req.episode)
+    targets: list[tuple[int | None, int | None]]
+    if req.whole_show or (req.whole_season and req.season is not None):
+        conn = sqlite3.connect(db)
+        try:
+            sql = ("SELECT season, episode FROM watch_progress WHERE title_id = ? "
+                   "AND type = ? AND episode IS NOT NULL")
+            args: list = [req.title_id, media_type]
+            if not req.whole_show:
+                sql += " AND season = ?"
+                args.append(req.season)
+            targets = [(r[0], r[1]) for r in conn.execute(sql, args).fetchall()]
+        finally:
+            conn.close()
+    elif req.season is not None and req.episodes:
+        targets = [(req.season, e) for e in sorted(set(req.episodes))]
+    elif req.season is not None and req.episode is not None:
+        targets = [(req.season, req.episode)]
+    else:
+        targets = [(None, None)]
+    count = sum(
+        1 for s, e in targets
+        if watch.upsert_uncomplete(db, req.title_id, s, e, media_type)
+    )
+    if count:
+        _schedule_push(request, db, req.title_id, media_type)
+    return {"uncompleted": count}
+
+
+class HideRequest(BaseModel):
+    title_id: int
+    type: str
+
+
+@router.post("/hide")
+def hide(req: HideRequest, request: Request):
+    """Remove a title from Continue Watching until it is watched again.
+
+    Local to this device (not synced): it only hides the card, it changes
+    no watch progress."""
+    if req.type not in TYPES:
+        raise HTTPException(status_code=400, detail="type must be movie or tv")
+    conn = sqlite3.connect(request.app.state.db_path)
+    try:
+        conn.execute(
+            "INSERT INTO continue_hidden (title_id, type, hidden_at) "
+            "VALUES (?, ?, datetime('now')) ON CONFLICT(title_id, type) "
+            "DO UPDATE SET hidden_at = excluded.hidden_at",
+            (req.title_id, req.type),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return {"hidden": True}
+
+
+@router.get("/progress/{tmdb_id}/watched")
+def watched_episodes(request: Request, tmdb_id: int):
+    """A show's completed episodes by season: {season: [episode, ...]}.
+
+    Lets the detail page label the season/show buttons (Mark vs Unmark)
+    without loading every season's progress."""
+    conn = sqlite3.connect(request.app.state.db_path)
+    try:
+        rows = conn.execute(
+            "SELECT season, episode FROM watch_progress WHERE title_id = ? "
+            "AND type = 'tv' AND completed = 1 AND season IS NOT NULL "
+            "AND episode IS NOT NULL ORDER BY season, episode",
+            (tmdb_id,),
+        ).fetchall()
+    finally:
+        conn.close()
+    out: dict[int, list[int]] = {}
+    for season, episode in rows:
+        out.setdefault(season, []).append(episode)
+    return out

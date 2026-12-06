@@ -107,6 +107,15 @@ CREATE TABLE IF NOT EXISTS settings (
     value TEXT
 );
 
+-- Titles removed from Continue Watching by hand. A title comes back once
+-- it has watch activity newer than hidden_at. Local to this device.
+CREATE TABLE IF NOT EXISTS continue_hidden (
+    title_id   INTEGER NOT NULL,
+    type       TEXT    NOT NULL,
+    hidden_at  TEXT    NOT NULL,
+    PRIMARY KEY (title_id, type)
+);
+
 CREATE TABLE IF NOT EXISTS tmdb_cache (
     path         TEXT PRIMARY KEY,
     payload      TEXT NOT NULL,

@@ -878,3 +878,56 @@ select.focused { outline: 2px solid #fff; outline-offset: 2px; }
   z-index: 10;
   white-space: normal;
 }
+
+/* ---- context menu (right-click / Menu key / hold Enter on a card) ---- */
+.ctx-menu {
+  position: fixed;
+  z-index: 1000;
+  min-width: 200px;
+  max-width: 320px;
+  background: linear-gradient(180deg, #1c1c26, #15151d);
+  border: 1px solid #2a2a35;
+  border-radius: 12px;
+  padding: 6px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  animation: season-in 0.12s ease;
+  user-select: none;
+}
+.ctx-menu:focus { outline: none; }
+.ctx-item {
+  padding: 9px 14px;
+  border-radius: 8px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text);
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.ctx-item:focus {
+  outline: none;
+  background: rgba(229, 9, 20, 0.16);
+  color: #fff;
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.ctx-item.disabled { color: var(--muted); cursor: default; opacity: 0.6; }
+.ctx-sep { height: 1px; margin: 5px 8px; background: #2a2a35; }
+
+/* Holding Enter on a card: a bar fills across the top of the image; the
+   menu opens when it's full (HOLD_MS in main.js). */
+.card.holding .poster-wrap::after,
+.ep-card.holding .poster-wrap::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 3px;
+  background: var(--accent);
+  transform-origin: left center;
+  animation: hold-fill 2s linear forwards;
+  z-index: 2;
+}
+@keyframes hold-fill { from { transform: scaleX(0); } to { transform: scaleX(1); } }

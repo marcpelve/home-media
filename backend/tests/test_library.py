@@ -477,3 +477,166 @@ def test_watch_list_orders_by_when_watched_not_when_imported(tmp_path):
         app.state.tmdb_client = MockTMDB()
         items = client.get("/watch").json()["items"]
     assert [it["title_id"] for it in items] == [12, 11, 10]
+
+
+# ---------------------------------------------------------------------------
+# Mark / unmark watched
+# ---------------------------------------------------------------------------
+
+def _mark_db(tmp_path):
+    db_path = tmp_path / "mark.db"
+    init_db(db_path)
+    conn = sqlite3.connect(db_path)
+    conn.execute("INSERT INTO titles (tmdb_id, type, title) VALUES (79744, 'tv', 'The Rookie')")
+    conn.execute("INSERT INTO titles (tmdb_id, type, title) VALUES (872585, 'movie', 'Oppenheimer')")
+    conn.commit()
+    conn.close()
+    return db_path
+
+
+def _rows(db_path, tid):
+    conn = sqlite3.connect(db_path)
+    try:
+        return conn.execute(
+            "SELECT season, episode, completed, position_ms, completed_at IS NOT NULL "
+            "FROM watch_progress WHERE title_id = ? ORDER BY season, episode", (tid,)
+        ).fetchall()
+    finally:
+        conn.close()
+
+
+def _client(db_path):
+    tc = TestClient(app)
+    tc.__enter__()
+    app.state.db_path = str(db_path)
+    return tc
+
+
+def test_complete_episode_list_up_to_here(tmp_path):
+    db = _mark_db(tmp_path)
+    tc = _client(db)
+    try:
+        r = tc.post("/watch/complete", json={"title_id": 79744, "type": "tv",
+                                             "season": 8, "episodes": [3, 1, 2, 2, 0]})
+        assert r.json() == {"completed": 3}
+        assert tc.get("/watch/progress/79744/watched").json() == {"8": [1, 2, 3]}
+    finally:
+        tc.__exit__(None, None, None)
+    assert [(s, e, c) for s, e, c, _, _ in _rows(db, 79744)] == [
+        (8, 1, 1), (8, 2, 1), (8, 3, 1)]
+
+
+def test_uncomplete_episode_clears_watched_and_position(tmp_path):
+    db = _mark_db(tmp_path)
+    watch.upsert_progress(db, 79744, 600000, 2400000, season=8, episode=9, media_type="tv")
+    watch.upsert_complete(db, 79744, 8, 9, "tv")
+    conn = sqlite3.connect(db)
+    conn.execute("UPDATE watch_progress SET updated_at = '2020-01-01 00:00:00'")
+    conn.commit()
+    conn.close()
+    tc = _client(db)
+    try:
+        r = tc.post("/watch/uncomplete", json={"title_id": 79744, "type": "tv",
+                                               "season": 8, "episode": 9})
+        assert r.json() == {"uncompleted": 1}
+        # Nothing to unmark: no row for E10.
+        r = tc.post("/watch/uncomplete", json={"title_id": 79744, "type": "tv",
+                                               "season": 8, "episode": 10})
+        assert r.json() == {"uncompleted": 0}
+        assert tc.get("/watch/progress/79744/watched").json() == {}
+    finally:
+        tc.__exit__(None, None, None)
+    assert _rows(db, 79744) == [(8, 9, 0, 0, 0)]
+    conn = sqlite3.connect(db)
+    upd = conn.execute("SELECT updated_at FROM watch_progress").fetchone()[0]
+    conn.close()
+    assert upd > "2020-01-01 00:00:00"  # newer, so it wins in cloud sync
+
+
+def test_uncomplete_whole_season_and_show(tmp_path):
+    db = _mark_db(tmp_path)
+    for s, e in [(1, 1), (1, 2), (2, 1), (2, 2)]:
+        watch.upsert_complete(db, 79744, s, e, "tv")
+    tc = _client(db)
+    try:
+        r = tc.post("/watch/uncomplete", json={"title_id": 79744, "type": "tv",
+                                               "season": 1, "whole_season": True})
+        assert r.json() == {"uncompleted": 2}
+        assert tc.get("/watch/progress/79744/watched").json() == {"2": [1, 2]}
+        r = tc.post("/watch/uncomplete", json={"title_id": 79744, "type": "tv",
+                                               "whole_show": True})
+        assert r.json() == {"uncompleted": 4}
+        assert tc.get("/watch/progress/79744/watched").json() == {}
+    finally:
+        tc.__exit__(None, None, None)
+
+
+def test_uncomplete_movie(tmp_path):
+    db = _mark_db(tmp_path)
+    watch.upsert_complete(db, 872585, None, None, "movie")
+    tc = _client(db)
+    try:
+        r = tc.post("/watch/uncomplete", json={"title_id": 872585, "type": "movie"})
+        assert r.json() == {"uncompleted": 1}
+    finally:
+        tc.__exit__(None, None, None)
+    assert _rows(db, 872585) == [(None, None, 0, 0, 0)]
+
+
+def test_unmarked_rows_dont_hold_a_show_in_continue_watching(tmp_path):
+    """Unmarking everything leaves rows (for sync) that are neither watched
+    nor started; Continue Watching must ignore them."""
+    by_id = _watch_items(tmp_path, [
+        (20, "tv", 1, 1, 0, 0, 0),
+        (20, "tv", 1, 2, 0, 0, 0),
+        (21, "movie", None, None, 0, 0, 0),
+    ], {20: _show({1: 10}, (1, 10)), 21: {"title": "M"}})
+    assert by_id == {}
+
+
+def test_remark_keeps_original_watch_date(tmp_path):
+    db = _mark_db(tmp_path)
+    watch.upsert_complete(db, 79744, 8, 9, "tv")
+    conn = sqlite3.connect(db)
+    conn.execute("UPDATE watch_progress SET completed_at = '2026-03-14T02:10:00.000Z'")
+    conn.commit()
+    conn.close()
+    watch.upsert_complete(db, 79744, 8, 9, "tv")
+    conn = sqlite3.connect(db)
+    assert conn.execute("SELECT completed_at FROM watch_progress").fetchone()[0] \
+        == "2026-03-14T02:10:00.000Z"
+    conn.close()
+
+
+def test_hide_removes_from_continue_watching_until_watched_again(tmp_path):
+    db_path = tmp_path / "hide.db"
+    init_db(db_path)
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        "INSERT INTO watch_progress (title_id, type, season, episode, position_ms, "
+        "duration_ms, completed, updated_at) VALUES (30, 'tv', 1, 2, 5000, 60000, 0, "
+        "'2026-12-01 10:00:00')"
+    )
+    conn.execute(
+        "INSERT INTO watch_progress (title_id, type, position_ms, duration_ms, completed, "
+        "updated_at) VALUES (31, 'movie', 5000, 60000, 0, '2026-12-01 10:00:00')"
+    )
+    conn.commit()
+    conn.close()
+
+    class MockTMDB:
+        async def title_typed(self, tmdb_id, media_type):
+            return dict(_show({1: 10}, (1, 10)), _type=media_type)
+
+    with TestClient(app) as client:
+        app.state.db_path = str(db_path)
+        app.state.tmdb_client = MockTMDB()
+        assert {it["title_id"] for it in client.get("/watch").json()["items"]} == {30, 31}
+        assert client.post("/watch/hide", json={"title_id": 30, "type": "tv"}).json() \
+            == {"hidden": True}
+        assert client.post("/watch/hide", json={"title_id": 30, "type": "x"}).status_code == 400
+        assert {it["title_id"] for it in client.get("/watch").json()["items"]} == {31}
+        # Watching it again brings it back.
+        watch.upsert_progress(str(db_path), 30, 9000, 60000, season=1, episode=2,
+                              media_type="tv")
+        assert {it["title_id"] for it in client.get("/watch").json()["items"]} == {30, 31}
