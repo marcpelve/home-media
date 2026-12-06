@@ -653,14 +653,17 @@ Full design: PLAN.md. This file tracks multi-session progress.
   first applies to updates made from v0.2.4: a v0.2.3 -> v0.2.4 update can
   still hit the locked backend (end home-media.exe in Task Manager and
   retry the installer if it reports a file it can't write).
+- (2026-12-05) v0.2.4 released: PR #8 (release/v0.2.4, all the fixes above
+  plus the updater fix), tag v0.2.4 pushed by the user (this session's
+  GitHub access can't push tags: 403). CI green; latest.json -> 0.2.4.
 - (2026-12-05) Context menu + unmark watched. A reusable menu (main.js
-  `openContextMenu`, styles `.ctx-menu`) opens on right-click, the Menu key
-  / Shift+F10, or holding Enter for 1.4 s on a card (Kodi-style; HOLD_MS, 2 s felt too long). A
-  short Enter press now activates on *release*, since a tap can't be told
-  from the start of a hold until the key comes up; a bar fills across the
-  card while held. Keys are taken in a document capture listener so a card's
-  Enter never reaches the older handlers. Target: a focused episode card,
-  else the focus-map card (Home's keyboard highlight), never a card that
+  `openContextMenu`, styles `.ctx-menu`) opens on right-click, the Menu key /
+  Shift+F10, or holding Enter for 1.4 s on a card (Kodi-style; HOLD_MS; 2 s
+  felt too long). A short Enter press now activates on *release*, since a tap
+  can't be told from the start of a hold until the key comes up; a bar fills
+  across the card while held. Keys are taken in a document capture listener so
+  a card's Enter never reaches the older handlers. Target: a focused episode
+  card, else the focus-map card (Home's keyboard highlight), never a card that
   merely kept DOM focus from a click. Menus: poster cards act on the whole
   title (movie: Play, Open details, Mark/Unmark watched; show: Open details,
   Mark/Unmark show watched; Continue Watching adds Play S/E for shows and
@@ -672,28 +675,25 @@ Full design: PLAN.md. This file tracks multi-session progress.
   original completed_at. Backend: POST /watch/uncomplete (row kept with
   completed=0, position 0, fresh updated_at, so sync carries it; deleting
   would be undone by another device's doc), /watch/complete takes an
-  `episodes` list, GET /watch/progress/{id}/watched, POST /watch/hide
-  (table continue_hidden, local to the device; a title returns once watched
-  again). Continue Watching ignores rows that are neither watched nor
-  started. Fixed: "Mark season watched" used the first-shown season's
-  episode count; marking didn't update the cards until reload.
-- (2026-12-05) v0.2.5: the context menu + unmark watched (above). First
-  release whose *installed* app has the updater fix (v0.2.4), so updates
-  made from it should install without the running backend in the way.
-- (2026-12-05) v0.2.4 released: PR #8 (release/v0.2.4, all the fixes above
-  plus the updater fix), tag v0.2.4 pushed by the user (this session's
-  GitHub access can't push tags: 403). CI green; latest.json -> 0.2.4.
-- (2026-12-05) v0.2.5 released: PR #9 (feat/episode-context-menu) and PR #10
-  (release/v0.2.5), tag v0.2.5 on 5ce0867 pushed by the user. CI green;
-  latest.json -> 0.2.5, installer and .sig present.
+  `episodes` list, GET /watch/progress/{id}/watched, POST /watch/hide (table
+  continue_hidden, local to the device; a title returns once watched again).
+  Continue Watching ignores rows that are neither watched nor started. Fixed:
+  "Mark season watched" used the first-shown season's episode count; marking
+  didn't update the cards until reload.
+- (2026-12-05) v0.2.5 released: the context menu + unmark watched (above).
+  PR #9 (feat/episode-context-menu) and PR #10 (release/v0.2.5); tag v0.2.5
+  on 5ce0867 pushed by the user. CI green; latest.json -> 0.2.5, installer
+  and .sig present. Updates made from v0.2.4 or later install with the
+  backend stopped first (the updater fix).
 - (2026-12-05) Wrap-up: GitHub has only main again (fix/*, test/2026-12-06,
   release/*, feat/* deleted after merging). The dev-PC scripts moved into
   the repo: scripts/build-test.bat (build any pushed branch in the reusable
   C:\ai\repos\home-media-test worktree) and scripts/sync-main.bat (main
   checkout = origin/main, prune gone branches + worktrees, clear the build
   log, rebuild main). The context-menu browser test is
-  desktop/tests/smoke_context_menu.py. Docs updated; new
-  docs/review-2026-12-05-v0.2.5.md.
+  desktop/tests/smoke_context_menu.py. Docs updated (PR #11); new
+  docs/review-2026-12-05-v0.2.5.md. The user ran scripts\sync-main.bat on
+  the dev PC: SYNC OK, main checkout = origin/main (42eb903) and rebuilt.
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 
@@ -913,7 +913,9 @@ Resolved since the prior handoff:
   is needed (the broken pip one was uninstalled).
 - (2026-12-05) All phase worktrees (p0a, p0b, p1, p2, mpv) and their branches
   are removed, as is the leftover home-media-torbox folder (no longer a
-  worktree) and the torbox branch. Only the main checkout
-  C:/ai/repos/home-media remains.
+  worktree) and the torbox branch. On the dev PC: the main checkout
+  C:/ai/repos/home-media, plus C:/ai/repos/home-media-test, the test
+  worktree scripts\build-test.bat creates and reuses (keep it: it saves a
+  full Rust rebuild per test build).
 - mpv binary lives at C:/ai/mpv/mpv.exe (v0.42.0, portable with DLLs in
   C:/ai/mpv/mpv/). config.py `mpv_path` defaults to it.
