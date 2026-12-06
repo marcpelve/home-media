@@ -442,3 +442,38 @@ def test_watch_list_specials_dont_set_the_furthest_point(tmp_path):
 
 def test_watch_list_next_up_skipped_when_details_unavailable(tmp_path):
     assert _watch_items(tmp_path, [(8, "tv", 1, 1, 1, 1, 1)], {}) == {}
+
+
+def test_watch_list_orders_by_when_watched_not_when_imported(tmp_path):
+    """A Trakt import writes old plays with updated_at = import time; they
+    must not jump ahead of what you watched this week."""
+    db_path = tmp_path / "order.db"
+    init_db(db_path)
+    conn = sqlite3.connect(db_path)
+    rows = [
+        # Imported today, watched in 2024.
+        (10, 1, 3, 1, "2024-05-01T20:00:00.000Z", "2026-12-06 01:00:00"),
+        # Finished locally on Dec 4.
+        (11, 2, 4, 1, "2026-12-04 21:00:00", "2026-12-04 21:00:00"),
+        # In progress, touched Dec 5.
+        (12, 1, 1, 0, None, "2026-12-05 20:00:00"),
+    ]
+    for tid, s, e, comp, cat, upd in rows:
+        conn.execute(
+            "INSERT INTO watch_progress (title_id, type, season, episode, position_ms, "
+            "duration_ms, completed, completed_at, updated_at) "
+            "VALUES (?, 'tv', ?, ?, 1000, 60000, ?, ?, ?)",
+            (tid, s, e, comp, cat, upd),
+        )
+    conn.commit()
+    conn.close()
+
+    class MockTMDB:
+        async def title_typed(self, tmdb_id, media_type):
+            return dict(_show({1: 10, 2: 10}, (2, 10)), _type=media_type)
+
+    with TestClient(app) as client:
+        app.state.db_path = str(db_path)
+        app.state.tmdb_client = MockTMDB()
+        items = client.get("/watch").json()["items"]
+    assert [it["title_id"] for it in items] == [12, 11, 10]
