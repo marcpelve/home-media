@@ -28,6 +28,9 @@ _WHITELIST = {
     "drive_client_secret",
     "drive_root_folder_id",
     "playback_mode",
+    # "1" hides the top-bar Trakt reminder (Trakt is an optional one-time
+    # history import); "" shows it again.
+    "trakt_dot_dismissed",
 }
 
 
@@ -104,6 +107,7 @@ def view(db_path: str) -> dict:
         "playback_mode": (settings.get("playback_mode")
                           if settings.get("playback_mode") in PLAYBACK_MODES
                           else DEFAULT_MODE),
+        "trakt_dot_dismissed": settings.get("trakt_dot_dismissed") == "1",
         "sync": {
             "last_sync": last_sync,
             "pending_count": pending_push_count(db_path),
@@ -121,6 +125,8 @@ def update(db_path: str, updates: dict) -> dict:
         val = updates["storage_backend"]
         if val not in ("local", "drive"):
             raise ValueError(f"storage_backend must be 'local' or 'drive'")
+    if "trakt_dot_dismissed" in updates and updates["trakt_dot_dismissed"] not in ("1", ""):
+        raise ValueError("trakt_dot_dismissed must be '1' or ''")
     if "playback_mode" in updates and updates["playback_mode"] not in PLAYBACK_MODES:
         raise ValueError(
             "playback_mode must be one of: " + ", ".join(PLAYBACK_MODES))
