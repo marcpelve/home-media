@@ -47,6 +47,28 @@ and secret once under "Drive credentials"). After that:
   OAuth consent screen -> Publish app); verification isn't needed for
   personal use.
 
+## Playback
+
+mpv plays fullscreen on the monitor the Home Media window is on, with hardware
+decoding. Settings -> Playback picks how it shows video:
+
+- **Exclusive fullscreen** (default): mpv takes over the monitor and times
+  frames to its real refresh rate, with frame blending. It's the smoothest
+  option. Switching away with Alt-Tab is slower, and the screen may blank
+  briefly when entering or leaving fullscreen.
+- **Fullscreen window**: a borderless window, so switching apps is instant.
+  It's close to exclusive, but a little less smooth when your monitors run at
+  different refresh rates.
+
+Press `f` in mpv to leave or enter fullscreen. If you move mpv's window to
+another monitor first, fullscreen follows it. Closing mpv (`q`) saves your
+position, like Stop. mpv's stats overlay (`i`) shows the refresh rate and
+dropped or mistimed frames. Why the modes look the way they do (and how Kodi
+compares) is in `docs/playback-smoothness.md`.
+
+mpv also loads your own `%APPDATA%\mpv\mpv.conf`, if you have one, underneath
+the app's options.
+
 ## Logs and troubleshooting
 
 The installed app writes two logs to `%LOCALAPPDATA%\HomeMedia\logs\`:
@@ -56,8 +78,9 @@ The installed app writes two logs to `%LOCALAPPDATA%\HomeMedia\logs\`:
   backend executable was missing (antivirus quarantine), and if the backend
   exited in its first 30 seconds.
 - `backend.log`: the backend (rotating, 2 MB x 4). It records the data paths,
-  the mpv path and whether it was found, the Drive sign-in state, startup
-  errors with full tracebacks, and refused browser requests.
+  the mpv path and whether it was found, each mpv start (its monitor and
+  playback mode), the Drive sign-in state, startup errors with full
+  tracebacks, and refused browser requests.
 
 If the window opens but nothing loads ("Backend didn't start"), read
 `shell.log` first, then `backend.log`.
@@ -81,5 +104,7 @@ If the window opens but nothing loads ("Backend didn't start"), read
 
 See `PLAN.md` for the full design and phased build plan.
 See `STATE.md` for the detailed log, `PROGRESS.md` for the phase checklist,
-`HANDOFF.md` for the latest session handoff, `docs/review-2026-11-28.md` for
-the improvement backlog, and `AGENTS.md` for working conventions.
+`HANDOFF.md` for the latest session handoff, `docs/review-2026-12-05.md`
+(then `docs/review-2026-11-28.md`) for the improvement backlog,
+`docs/playback-smoothness.md` for the playback design, and `AGENTS.md` for
+working conventions.

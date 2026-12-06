@@ -75,17 +75,33 @@ Design: PLAN.md  ·  Detailed log: STATE.md  ·  Latest handoff: HANDOFF.md  · 
 - [x] mpv bundled in the installer (pinned shinchiro build, sha256-checked) (PR #2)
 - [x] Frontend assets content-hashed so the webview can't serve stale JS/CSS (PR #2)
 
+## Playback + title identity (v0.2.3)
+
+- [x] mpv: hardware decoding, opens on the app's monitor, fullscreen follows
+      the window (PR #3, #5)
+- [x] Settings -> Playback: Exclusive fullscreen (default) / Fullscreen
+      window (copy presentation model); Kodi comparison measured with
+      PresentMon (docs/playback-smoothness.md)
+- [x] Titles keyed by (TMDB id, type) with a DB migration + backup; Continue
+      Watching uses typed lookups (PR #4)
+- [x] Progress saves from Now Playing (detail cache key fix) and when mpv is
+      closed first (PR #5)
+- [x] Repo cleanup: phase worktrees and merged branches removed; GitHub has
+      only main
+
 ## Open
 
 - [ ] Clean-machine installer run (needs the user - see STATE.md handoff)
 - [ ] Test v0.2.1 downloads end-to-end + failed-downloads UI (HANDOFF.md)
-- [ ] Install v0.2.2 by hand on both PCs (v0.2.1's updater can't find it);
-      on the second PC read its logs and reconnect Drive
+- [ ] Update the second PC to v0.2.3 (in-app updater from v0.2.2); read its
+      logs afterwards and reconnect Drive if the amber dot shows
 - [ ] Confirm the in-app updater end-to-end (v0.2.2 -> v0.2.3, on the second PC)
 - [ ] Publish the Google OAuth consent screen (Testing -> In production) to
       stop the 7-day sign-in expiry
 - [ ] Bump the pinned mpv build when shinchiro prunes it (CI fails loudly)
-- [ ] Known: intermittent ctypes access violation when seeking during playback (mpv.py)
+- [ ] Known: intermittent ctypes access violation when seeking during playback
+      (mpv.py; likely the missing mpv command lock, docs/review-2026-12-05.md §1.2)
+- [ ] Work through docs/review-2026-12-05.md (suggested order at the end)
 
 ## Legend
 

@@ -10,8 +10,10 @@ mpv playback, watch tracking with a local SQLite source of truth synced
 across machines via Google Drive (Trakt is a one-time history import).
 
 Full design: PLAN.md. Detailed log: STATE.md. Latest handoff: HANDOFF.md.
-Improvement backlog: docs/review-2026-11-28.md (its progress note says
-what's done; file and line refs are to commit 6e27745, so re-check them).
+Improvement backlog: docs/review-2026-12-05.md first (review of the v0.2.3
+work, with a suggested order), then docs/review-2026-11-28.md (its progress
+note says what's done; refs are to commit 6e27745, so re-check them).
+Playback design and the Kodi comparison: docs/playback-smoothness.md.
 
 ## Layout
 - backend/    Python FastAPI app (the brain). Entry: backend/app/main.py
@@ -55,6 +57,42 @@ what's done; file and line refs are to commit 6e27745, so re-check them).
 ## Backend API (local, loopback only)
 - Health:  GET http://127.0.0.1:8790/health
 - Full surface: PLAN.md S9.
+
+## Testing before a PR (agreed 2026-12-05)
+1. Try runtime experiments first where possible (mpv's console: open it with
+   the backtick key, then e.g. `set d3d11-flip no`).
+2. Push code to a branch, with no PR yet. Build it on the dev PC in a separate
+   test worktree. Note: build-tauri.bat `cd`s into the main checkout
+   (C:\ai\repos\home-media), so a worktree build must run its own steps
+   (PyInstaller -> copy to resources\home-media -> mpv -> `npm run build` ->
+   `npx tauri build`).
+3. The user tests the build on the dev PC. Close Home Media and any dev
+   uvicorn first.
+4. Open the PR only after the user confirms, with the results in it.
+5. Backend tests alone aren't enough for frontend changes: 272 passing tests
+   missed a Now Playing bug that stopped all progress saving (see
+   docs/review-2026-12-05.md §5.1).
+6. Commits are under the user's name (Marc Pelve), with no AI co-author or
+   session lines.
+
+## Domain rules that bit us
+- A title is (tmdb_id, type). TMDB reuses numbers across movies and shows
+  (tv 79744 The Rookie / movie 79744 Susanna tutta panna). Never store, look
+  up, sync or cache a title by id alone:
+  - backend: pass `type` to watch/library/downloads/sync helpers and use
+    `client.title_typed`;
+  - frontend: send `type` on every call, and build detail-cache keys only with
+    `detailKey(id, type)`.
+- `watch_progress.title_id` and `downloads.title_id` hold the TMDB id, not
+  titles.id.
+- mpv launch options live in BASE_ARGS / PLAYBACK_MODES (backend/app/mpv.py).
+  Read docs/playback-smoothness.md before changing them. Measure with mpv's
+  stats (`i`: estimated vs specified refresh, Mistimed/Delayed) and PresentMon,
+  not by eye alone.
+- Don't swallow errors on calls that save data (`.catch(() => {})`). At least
+  log them.
+- A migration that rewrites rows must back up the DB first (see
+  db._backup_before_type_migration).
 
 ## Edit-scope rules
 - One task = one git worktree. Never edit in the primary checkout
