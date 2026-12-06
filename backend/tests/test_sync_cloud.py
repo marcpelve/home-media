@@ -280,12 +280,13 @@ def test_pull_lww_watch_row_both_directions(tmp_path):
     assert row["updated_at"] == "2026-01-03 10:00:00"
 
 
-def test_pull_skips_unknown_title(tmp_path):
+def test_pull_skips_unknown_movie_doc_with_only_episode_rows(tmp_path):
     db = tmp_path / "d.db"
     init_db(db)
     be = LocalFolderBackend(tmp_path / "store")
     doc = _doc(999, "Ghost", "2026-01-02T10:00:00Z")
-    doc["watch"] = [_watch_entry(1, 2, 0, "2026-01-02T10:00:00Z", device="dev-b")]
+    doc["watch"] = [_watch_entry(1, 2, 0, "2026-01-02T10:00:00Z", season=1,
+                                 episode=2, device="dev-b")]
     be.write_title("movie:999", doc)
 
     changed, errors, _remote = pull(be, db)
@@ -296,7 +297,8 @@ def test_pull_skips_unknown_title(tmp_path):
     titles = conn.execute("SELECT * FROM titles").fetchall()
     watches = conn.execute("SELECT * FROM watch_progress").fetchall()
     conn.close()
-    # Local catalog is authoritative: no title row -> nothing created.
+    # A movie doc whose only watch rows are episodes (the old tmdb_id-only
+    # bug's movies/<id> docs) has no valid progress: nothing is created.
     assert titles == []
     assert watches == []
 
@@ -313,8 +315,8 @@ def test_sync_all_cloud_converges_two_devices(tmp_path):
     init_db(dbB)
     be = LocalFolderBackend(tmp_path / "store")
 
-    # Device A: a title + a watch row. Device B has the same local title
-    # (the catalog is authoritative per device) but no watch row yet.
+    # Device A: a title + a watch row. Device B already has the same local
+    # title but no watch row yet.
     _add_title(dbA, 603, "movie", "The Matrix", "2026-01-01 10:00:00")
     _add_watch(dbA, 603, "2026-01-01 11:00:00", position_ms=1000,
                duration_ms=100000, device="dev-a")
@@ -516,3 +518,156 @@ def test_record_and_pending(tmp_path):
     _add_watch(db, 603, "2026-01-03 00:00:00", season=1, episode=2,
                position_ms=2000)
     assert pending_push_count(db) == 1
+
+
+# ---------------------------------------------------------------------------
+# Fresh install: synced progress creates its title (Continue Watching)
+# ---------------------------------------------------------------------------
+
+
+def _rookie_doc():
+    return _doc(
+        79744, "The Rookie", "2026-12-05T20:00:00Z", type_="tv",
+        watch=[
+            _watch_entry(650000, 2488000, 0, "2026-12-05T21:50:00Z",
+                         season=8, episode=9, device="marcp"),
+            _watch_entry(0, 0, 1, "2026-11-30T20:00:00Z", season=8,
+                         episode=8, completed_at="2026-11-30T20:00:00Z",
+                         device="marcp"),
+        ],
+        year=2018, poster_path="/rookie.jpg", overview="Cop show.",
+        genres=["Crime", "Drama"], device="marcp",
+    )
+
+
+def test_pull_creates_watched_title_on_fresh_db(tmp_path):
+    db = tmp_path / "fresh.db"
+    init_db(db)
+    be = LocalFolderBackend(tmp_path / "store")
+    be.write_title("tv:79744", _rookie_doc())
+
+    changed, errors, _remote = pull(be, db)
+    assert errors == []
+    assert changed == 3  # title + two episode rows
+
+    conn = _conn(db)
+    t = conn.execute("SELECT * FROM titles").fetchall()
+    w = conn.execute(
+        "SELECT type, season, episode, position_ms, completed, device, updated_at "
+        "FROM watch_progress ORDER BY episode"
+    ).fetchall()
+    conn.close()
+    assert [(r["tmdb_id"], r["type"], r["title"], r["year"], r["poster_path"],
+             r["device"], r["updated_at"]) for r in t] == [
+        (79744, "tv", "The Rookie", 2018, "/rookie.jpg", "marcp",
+         "2026-12-05T20:00:00Z")]
+    assert json.loads(t[0]["genres"]) == ["Crime", "Drama"]
+    assert [tuple(r) for r in w] == [
+        ("tv", 8, 8, 0, 1, "marcp", "2026-11-30T20:00:00Z"),
+        ("tv", 8, 9, 650000, 0, "marcp", "2026-12-05T21:50:00Z"),
+    ]
+
+
+def test_created_title_is_not_pushed_back(tmp_path):
+    # The copied rows keep the doc's timestamps, so the push comparison finds
+    # nothing newer: a fresh machine's first sync doesn't re-upload everything.
+    db = tmp_path / "fresh.db"
+    init_db(db)
+    be = LocalFolderBackend(tmp_path / "store")
+    be.write_title("tv:79744", _rookie_doc())
+
+    result = sync_all_cloud(be, db)
+    assert result["error"] is None
+    assert result["pulled"] == 3
+    assert result["pushed"] == 0
+    # A second sync is a no-op too.
+    again = sync_all_cloud(be, db)
+    assert (again["pulled"], again["pushed"]) == (0, 0)
+
+
+def test_pull_skips_browse_only_doc(tmp_path):
+    # A title that was only browsed on the other PC (no watch rows) stays out.
+    db = tmp_path / "fresh.db"
+    init_db(db)
+    be = LocalFolderBackend(tmp_path / "store")
+    be.write_title("movie:603", _doc(603, "The Matrix", "2026-12-01T10:00:00Z"))
+
+    changed, errors, _remote = pull(be, db)
+    assert (changed, errors) == (0, [])
+    conn = _conn(db)
+    assert conn.execute("SELECT COUNT(*) FROM titles").fetchone()[0] == 0
+    conn.close()
+
+
+def test_pull_creates_movie_title_with_movie_progress(tmp_path):
+    db = tmp_path / "fresh.db"
+    init_db(db)
+    be = LocalFolderBackend(tmp_path / "store")
+    be.write_title("movie:603", _doc(
+        603, "The Matrix", "2026-12-01T10:00:00Z",
+        watch=[_watch_entry(1000, 8000000, 0, "2026-12-01T11:00:00Z")]))
+
+    changed, errors, _remote = pull(be, db)
+    assert (changed, errors) == (2, [])
+    conn = _conn(db)
+    row = conn.execute("SELECT type, title FROM titles").fetchone()
+    wp = conn.execute("SELECT type, season, episode FROM watch_progress").fetchone()
+    conn.close()
+    assert tuple(row) == ("movie", "The Matrix")
+    assert tuple(wp) == ("movie", None, None)
+
+
+def test_pull_created_title_without_name_gets_placeholder(tmp_path):
+    db = tmp_path / "fresh.db"
+    init_db(db)
+    be = LocalFolderBackend(tmp_path / "store")
+    doc = _rookie_doc()
+    doc["title"]["title"] = None
+    be.write_title("tv:79744", doc)
+
+    _changed, errors, _remote = pull(be, db)
+    assert errors == []
+    conn = _conn(db)
+    assert conn.execute("SELECT title FROM titles").fetchone()[0] == "#79744"
+    conn.close()
+
+
+def test_existing_title_still_lww_merges(tmp_path):
+    db = tmp_path / "d.db"
+    init_db(db)
+    _add_title(db, 79744, "tv", "The Rookie (local)", "2026-12-06 10:00:00")
+    be = LocalFolderBackend(tmp_path / "store")
+    be.write_title("tv:79744", _rookie_doc())  # older title, new episodes
+
+    changed, errors, _remote = pull(be, db)
+    assert errors == []
+    assert changed == 2  # both episode rows; the local title is newer
+    conn = _conn(db)
+    titles = conn.execute("SELECT title FROM titles").fetchall()
+    conn.close()
+    assert [r["title"] for r in titles] == ["The Rookie (local)"]
+
+
+def test_continue_watching_lists_synced_progress_on_fresh_db(tmp_path):
+    from fastapi.testclient import TestClient
+    from app.main import app
+
+    db = tmp_path / "fresh.db"
+    init_db(db)
+    be = LocalFolderBackend(tmp_path / "store")
+    be.write_title("tv:79744", _rookie_doc())
+    pull(be, db)
+
+    class MockTMDB:
+        async def title(self, tmdb_id):  # untyped, movie-first: must not be used
+            return {"title": "Susanna tutta panna", "_type": "movie"}
+
+        async def title_typed(self, tmdb_id, media_type):
+            return {"name": "The Rookie", "_type": media_type}
+
+    with TestClient(app) as client:
+        app.state.db_path = str(db)
+        app.state.tmdb_client = MockTMDB()
+        items = client.get("/watch").json()["items"]
+    assert [(i["title_id"], i["title"], i["type"]) for i in items] == [
+        (79744, "The Rookie", "tv")]
