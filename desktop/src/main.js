@@ -1536,10 +1536,10 @@ async function pickSource(d, source, seasonSel, episodeSel, mode) {
     const resolved = await api("/sources/resolve", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ hash: source.hash }),
+      body: JSON.stringify({ hash: source.hash, season, episode }),
     });
     if (!resolved.download_url) {
-      alert("Could not get a stream link for this source. Try a cached source.");
+      alert(resolved.error || "Could not get a stream link for this source. Try a cached source.");
       return false;
     }
     const label = (source.title || d.title || d.name) + (episode ? ` S${season}E${episode}` : "");
@@ -1572,13 +1572,15 @@ async function pickSourceDownload(d, source, season, episode) {
     const resolved = await api("/sources/resolve", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ hash: source.hash }),
+      body: JSON.stringify({ hash: source.hash, season, episode }),
     });
     if (!resolved.download_url) {
-      alert("Could not get a download link for this source. Try a cached source.");
+      alert(resolved.error || "Could not get a download link for this source. Try a cached source.");
       return false;
     }
-    const target = (resolved.files && resolved.files[0]) || {};
+    // The file the backend picked (the episode's video in a season pack).
+    const files = resolved.files || [];
+    const target = files.find((f) => f.file_id === resolved.file_id) || files[0] || {};
     await api("/downloads", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
