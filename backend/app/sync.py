@@ -78,12 +78,18 @@ def _find_progress(
 
 def _parse_history_item(item: dict) -> dict | None:
     """Extract (tmdb_id, type, title, year, season, episode, played_at) from a
-    Trakt history item. Returns None when the item carries no TMDB id.
+    Trakt /users/{u}/history item. Returns None when the item carries no TMDB
+    id (or, for an episode, no season/number).
 
+    The item's date is `watched_at`. An episode item carries `show` NEXT TO
+    `episode`, not inside it:
+        {"watched_at": "...Z", "type": "episode",
+         "episode": {"season": 8, "number": 9, "ids": {...}},
+         "show": {"title": "The Rookie", "year": 2018, "ids": {"tmdb": 79744}}}
     Movies key on (tmdb_id, None, None); episodes key on the SHOW's tmdb_id +
     the episode's season/number (watch_progress is keyed by tmdb_id app-wide).
     """
-    played_at = item.get("played_at") or ""
+    played_at = item.get("watched_at") or ""
     typ = item.get("type")
     if typ == "movie":
         node = item.get("movie") or {}
@@ -101,17 +107,18 @@ def _parse_history_item(item: dict) -> dict | None:
         }
     if typ == "episode":
         node = item.get("episode") or {}
-        show = node.get("show") or {}
+        show = item.get("show") or {}
         tmdb_id = (show.get("ids") or {}).get("tmdb")
-        if not tmdb_id:
+        season, number = node.get("season"), node.get("number")
+        if not tmdb_id or not isinstance(season, int) or not isinstance(number, int):
             return None
         return {
             "tmdb_id": int(tmdb_id),
             "type": "tv",
             "title": show.get("title"),
             "year": show.get("year"),
-            "season": node.get("season"),
-            "episode": node.get("number"),
+            "season": season,
+            "episode": number,
             "played_at": played_at,
         }
     return None
@@ -120,7 +127,7 @@ def _parse_history_item(item: dict) -> dict | None:
 async def import_from_trakt(client: TraktClient, db_path) -> dict:
     """One-time Trakt import (P-M5): the user's full watch history -> local DB.
 
-    Pulls the full history, dedupes replays (max played_at per
+    Pulls the full history, dedupes replays (max watched_at per
     (tmdb_id, season, episode)), creates minimal titles rows for unknown
     titles, and LWW-merges watch_progress (a strictly-newer local row wins).
     The cloud sync then propagates the created rows. Returns
@@ -198,6 +205,13 @@ async def import_from_trakt(client: TraktClient, db_path) -> dict:
                     imported += 1
                 else:
                     skipped += 1  # local state wins
+                    if row["completed"] and not row["completed_at"] and p["played_at"]:
+                        # Fill a missing watch date (rows from the earlier,
+                        # broken import have ""), without touching updated_at.
+                        conn.execute(
+                            "UPDATE watch_progress SET completed_at = ? WHERE id = ?",
+                            (p["played_at"], row["id"]),
+                        )
             except Exception as e:
                 errors.append(f"{p['tmdb_id']}: {type(e).__name__}")
         conn.commit()
@@ -379,12 +393,39 @@ def pull(backend, db_path) -> tuple[int, list[str], dict[str, dict]]:
     return rows_changed, errors, remote_docs
 
 
+def _valid_watch_entries(watch, media_type: str) -> list[dict]:
+    """The doc's watch entries that belong to a title of this media type.
+
+    Episode rows in a movie doc came from the old tmdb_id-only bug (a show's
+    progress pushed under movies/<id>); they are not this title's.
+    """
+    out = []
+    for w in watch or []:
+        if not isinstance(w, dict):
+            continue
+        if media_type == "movie" and (
+            w.get("season") is not None or w.get("episode") is not None
+        ):
+            continue
+        out.append(w)
+    return out
+
+
 def _merge_doc(conn: sqlite3.Connection, doc: dict) -> int:
     """LWW-merge one per-title doc into the local DB. Returns rows changed.
 
-    The local catalog is authoritative for title existence: a doc whose
-    tmdb_id has no local title row is skipped (no row created). For the title
-    and each watch entry the strictly-newer updated_at wins, and the winner's
+    A doc whose (tmdb_id, type) has no local title row creates one only if
+    the doc carries watch progress valid for its type, so a fresh machine
+    gets the other machine's progress (and Continue Watching) on its first
+    sync (PLAN S16: "a fresh machine pulling the folder gets library + watch
+    state"). The row is copied from the doc with its updated_at and device
+    verbatim, so the next push comparison finds nothing newer and nothing is
+    re-pushed. Docs without such progress (titles that were only browsed, or
+    a movie doc holding only episode rows from the old tmdb_id-only bug) are
+    still skipped, so browsing on one PC doesn't fill the other's DB.
+
+    For the title and each watch entry the strictly-newer updated_at wins, and
+    the winner's
     updated_at is stored verbatim (provenance) -- never re-stamped with
     datetime('now'), which would corrupt LWW ordering on the next merge. Local
     watch rows absent from the doc are kept (they get pushed later).
@@ -400,11 +441,36 @@ def _merge_doc(conn: sqlite3.Connection, doc: dict) -> int:
         "SELECT * FROM titles WHERE tmdb_id = ? AND type = ?",
         (tmdb_id, media_type),
     ).fetchone()
-    if row is None:
-        # Local catalog is authoritative for what exists.
-        return 0
-
     changed = 0
+    if row is None:
+        if not _valid_watch_entries(doc.get("watch"), media_type):
+            return 0
+        conn.execute(
+            "INSERT INTO titles (tmdb_id, type, title, year, imdb_id, overview, "
+            "genres, poster_path, backdrop_path, device, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                tmdb_id,
+                media_type,
+                # titles.title is NOT NULL; the next typed TMDB lookup
+                # (Continue Watching resolves every card) rewrites it.
+                t.get("title") or f"#{tmdb_id}",
+                t.get("year"),
+                t.get("imdb_id"),
+                t.get("overview"),
+                json.dumps(t.get("genres") or []),
+                t.get("poster_path"),
+                t.get("backdrop_path"),
+                t.get("device"),
+                t.get("updated_at"),
+            ),
+        )
+        changed += 1
+        row = conn.execute(
+            "SELECT * FROM titles WHERE tmdb_id = ? AND type = ?",
+            (tmdb_id, media_type),
+        ).fetchone()
+
     if normalize_ts(t.get("updated_at")) > normalize_ts(row["updated_at"]):
         conn.execute(
             "UPDATE titles SET title = ?, year = ?, imdb_id = ?, "
@@ -425,13 +491,9 @@ def _merge_doc(conn: sqlite3.Connection, doc: dict) -> int:
         )
         changed += 1
 
-    for w in doc.get("watch") or []:
+    for w in _valid_watch_entries(doc.get("watch"), media_type):
         season = w.get("season")
         episode = w.get("episode")
-        if media_type == "movie" and (season is not None or episode is not None):
-            # Episode rows in a movie doc came from the old tmdb_id-only
-            # bug (a show's progress pushed under movies/<id>): not this title's.
-            continue
         local = _find_progress(conn, tmdb_id, season, episode, media_type)
         if local is None:
             conn.execute(

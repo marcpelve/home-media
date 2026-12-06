@@ -212,6 +212,44 @@ Full design: PLAN.md. This file tracks multi-session progress.
   UnboundLocalError, killing the whole provider (0 results). Removed the local
   import (commit 88b0242); piratebay now returns 80 sources for Interstellar.
   Bumped to 0.1.7.
+- (2026-12-06) v0.2.4. Fixes from testing v0.2.3 on a fresh HTPC install:
+  Trakt reminder can be dismissed; Drive sync creates titles that have watch
+  progress (fresh-install Continue Watching); Torbox sources not yet in the
+  account resolve (bypass_cache polling by torrent id, readable reasons,
+  episode picked from season packs, network errors no longer a bare 500);
+  Continue Watching keeps a show until you're caught up and is ordered by
+  when you watched; the Trakt import reads Trakt's real history shape.
+  Updater: install_update now downloads, stops the backend, then installs.
+  On Windows the plugin calls std::process::exit(0) right after starting
+  the installer, so the window-close handler that kills the backend never
+  ran; the backend kept resources\home-media locked and stayed on :8790,
+  where the next launch reused it. The fix is in the *updating* app, so it
+  first applies to updates made from v0.2.4: a v0.2.3 -> v0.2.4 update can
+  still hit the locked backend (end home-media.exe in Task Manager and
+  retry the installer if it reports a file it can't write).
+- (2026-12-06) Continue Watching keeps a show until you're caught up. The
+  old rule dropped a show once every *started* episode was complete, so
+  finishing The Rookie S8E9 removed it with E10-18 still to watch. Now
+  `watch_list` takes the furthest completed episode (specials ignored) as
+  where you're up to: an unfinished started episode after it is the resume
+  target; otherwise `next_aired_episode()` picks the next episode from the
+  show's TMDB `seasons` and `last_episode_to_air` (episode_count includes
+  announced episodes, so the aired check matters) and the card opens there
+  with no progress. Shows drop out when caught up on aired episodes; partly
+  watched episodes before the furthest completed one no longer hold a show in
+  the row. TMDB details are cached 7 days, so a newly aired episode of a
+  caught-up show can take up to a week to bring it back.
+- (2026-12-06) Trakt import fixed: it imported almost nothing. Trakt's
+  /users/{u}/history items carry `show` next to `episode` (not inside it) and
+  date the play in `watched_at`; `_parse_history_item` read
+  `episode.show.ids.tmdb` and `played_at`, so every episode was skipped as
+  "no TMDB id" and movies were imported with completed_at "". The tests used
+  the same wrong shape, so they passed. Fixtures now use the real shape
+  (REAL_HISTORY in test_trakt.py). Episodes without season/number are
+  skipped. A re-import fills a missing completed_at without bumping
+  updated_at. Imported rows keep updated_at = import time on purpose: cloud
+  sync pushes a title only when its data timestamp is newer than the remote
+  doc's.
 - (2026-11-12) Continue Watching: one card per show, resume at the first
   unwatched episode. `GET /watch` (routers/library.py `watch_list`) now groups
   watch_progress rows by title: a TV show with several episodes in progress
@@ -270,7 +308,8 @@ Full design: PLAN.md. This file tracks multi-session progress.
   `push_title` (title row + all watch rows -> doc -> backend), `pull`
   (per-title LWW merge; strictly-newer `updated_at` wins, winner's
   updated_at stored VERBATIM to preserve provenance; local catalog
-  authoritative for title existence; per-title error isolation),
+  authoritative for title existence -- changed 2026-12-06: a doc with watch
+  progress now creates its title; per-title error isolation),
   `sync_all_cloud` (pull + full push, never raises), `record_sync_status` /
   `pending_push_count` (new `sync_status` table in db.py), `push_key_for`,
   and `ProgressPusher` (debounced per-title push; loop captured at init +
@@ -608,6 +647,12 @@ Full design: PLAN.md. This file tracks multi-session progress.
 - (2026-12-05) Docs: HANDOFF, STATE, PLAN, PROGRESS, README and AGENTS
   updated. New docs/playback-smoothness.md (the investigation) and
   docs/review-2026-12-05.md (review of the v0.2.3 work + open backlog).
+- (2026-12-06) Fresh install (second PC, v0.2.3): synced progress never
+  reached Continue Watching. _merge_doc skipped every doc whose title wasn't
+  already in the local DB, so a new machine only got progress for titles it
+  had opened. Now a doc with watch progress valid for its type creates its
+  title (copied with the doc's timestamps, so nothing is re-pushed);
+  browse-only docs are still skipped (branch fix/sync-creates-watched-titles).
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 

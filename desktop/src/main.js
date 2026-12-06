@@ -358,26 +358,32 @@ document.getElementById("power").addEventListener("click", exitAndSync);
 // renders when every service is healthy. Driven by the three /status endpoints
 // (they read the in-app settings table, so no external calls — stays light).
 let svcStatus = null; // { tmdb: bool, torbox: bool, trakt: bool, drive: bool }
+// Trakt is optional (a one-time history import), so its reminder can be
+// dismissed; the choice is stored in the backend settings table.
+let traktDotDismissed = false;
 let updateAvailable = false;
 
 const SVC_MESSAGES = {
   tmdb: { name: "TMDB", msg: "Not configured. Add your token to enable metadata (trending, posters, titles)." },
   torbox: { name: "Torbox", msg: "Not connected. Add your key to enable debrid downloads." },
-  trakt: { name: "Trakt", msg: "Not signed in. Sign in to sync watch history and continue-watching." },
+  trakt: { name: "Trakt", msg: "Not signed in. Optional: sign in to import your past watch history.", dismissable: true },
   drive: { name: "Google Drive", msg: "Sign-in expired. Reconnect Drive to resume syncing watch progress between PCs.", panel: "sync-panel" },
 };
 
 async function getServiceStatus() {
-  const [tmdb, torbox, trakt, drive] = await Promise.allSettled([
+  const [tmdb, torbox, trakt, drive, settings] = await Promise.allSettled([
     api("/tmdb/status"),
     api("/sources/status"),
     api("/trakt/status"),
     api("/drive/status"),
+    api("/settings"),
   ]);
+  traktDotDismissed = settings.status === "fulfilled" && !!settings.value.trakt_dot_dismissed;
   svcStatus = {
     tmdb: tmdb.status === "fulfilled" && tmdb.value.configured,
     torbox: torbox.status === "fulfilled" && torbox.value.configured,
-    trakt: trakt.status === "fulfilled" && trakt.value.authenticated,
+    // A dismissed reminder counts as healthy (no dot).
+    trakt: (trakt.status === "fulfilled" && trakt.value.authenticated) || traktDotDismissed,
     // Drive is optional: no dot when it was never connected, only when a
     // connected sign-in has died (otherwise sync just quietly stops).
     drive: !(drive.status === "fulfilled" && drive.value.needs_reconnect),
@@ -403,7 +409,8 @@ function renderServiceStatus() {
     tip.innerHTML =
       "<strong>" + m.name + "</strong>" +
       '<span class="svc-msg">' + m.msg + "</span>" +
-      '<button class="svc-fix" data-panel="' + (m.panel || key + "-panel") + '">Open Settings</button>';
+      '<button class="svc-fix" data-panel="' + (m.panel || key + "-panel") + '">Open Settings</button>' +
+      (m.dismissable ? '<button class="svc-dismiss" data-svc="' + key + '">Don\'t use ' + m.name + '</button>' : "");
     dot.appendChild(tip);
     wrap.appendChild(dot);
   }
@@ -428,11 +435,27 @@ async function checkForUpdateOnStartup() {
   } catch (e) { /* network error — stay hidden */ }
 }
 
-// One-time delegated handler: "Open Settings" from any status dot.
+// One-time delegated handler: "Open Settings" / "Don't use ..." from any status dot.
 document.getElementById("svc-status").addEventListener("click", (e) => {
   const b = e.target.closest(".svc-fix");
-  if (b) openSettingsFor(b.dataset.panel);
+  if (b) { openSettingsFor(b.dataset.panel); return; }
+  const d = e.target.closest(".svc-dismiss");
+  if (d && d.dataset.svc === "trakt") setTraktDotDismissed(true);
 });
+
+// Persist the Trakt reminder choice, then redraw the dots (and the Trakt
+// panel, if Settings is open).
+async function setTraktDotDismissed(dismissed) {
+  try {
+    await api("/settings", { method: "PUT", headers: { "Content-Type": "application/json" },
+                             body: JSON.stringify({ trakt_dot_dismissed: dismissed ? "1" : "" }) });
+  } catch (e) {
+    console.warn("could not save the Trakt reminder setting", e);
+    return;
+  }
+  await refreshSvcStatus();
+  if (document.getElementById("trakt-panel")) loadTraktStatus();
+}
 
 function openSettingsFor(panelId) {
   navPush("settings", {});
@@ -1513,10 +1536,10 @@ async function pickSource(d, source, seasonSel, episodeSel, mode) {
     const resolved = await api("/sources/resolve", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ hash: source.hash }),
+      body: JSON.stringify({ hash: source.hash, season, episode }),
     });
     if (!resolved.download_url) {
-      alert("Could not get a stream link for this source. Try a cached source.");
+      alert(resolved.error || "Could not get a stream link for this source. Try a cached source.");
       return false;
     }
     const label = (source.title || d.title || d.name) + (episode ? ` S${season}E${episode}` : "");
@@ -1549,13 +1572,15 @@ async function pickSourceDownload(d, source, season, episode) {
     const resolved = await api("/sources/resolve", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ hash: source.hash }),
+      body: JSON.stringify({ hash: source.hash, season, episode }),
     });
     if (!resolved.download_url) {
-      alert("Could not get a download link for this source. Try a cached source.");
+      alert(resolved.error || "Could not get a download link for this source. Try a cached source.");
       return false;
     }
-    const target = (resolved.files && resolved.files[0]) || {};
+    // The file the backend picked (the episode's video in a season pack).
+    const files = resolved.files || [];
+    const target = files.find((f) => f.file_id === resolved.file_id) || files[0] || {};
     await api("/downloads", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -2128,12 +2153,22 @@ async function loadTraktStatus() {
     const b = document.getElementById("trakt-sync");
     if (b) b.addEventListener("click", doTraktSync);
   } else {
+    let dismissed = false;
+    try { dismissed = !!(await api("/settings")).trakt_dot_dismissed; } catch (e) { /* keep default */ }
     panel.innerHTML = '<h2>Trakt</h2>' +
       '<p class="muted">Not connected. Sign in to import your Trakt watch history one time.</p>' +
       '<button class="btn" id="trakt-signin">Sign in with Trakt</button>' +
+      (dismissed
+        ? '<p class="muted">The top-bar reminder is hidden.</p>' +
+          '<button class="btn btn-ghost" id="trakt-remind">Show the Trakt reminder again</button>'
+        : '<button class="btn btn-ghost" id="trakt-dismiss">Don\'t use Trakt (hide the reminder)</button>') +
       '<div class="trakt-auth-flow" id="trakt-auth-flow"></div>';
     const b = document.getElementById("trakt-signin");
     if (b) b.addEventListener("click", startTraktAuth);
+    const r = document.getElementById("trakt-remind");
+    if (r) r.addEventListener("click", () => setTraktDotDismissed(false));
+    const x = document.getElementById("trakt-dismiss");
+    if (x) x.addEventListener("click", () => setTraktDotDismissed(true));
   }
 }
 
