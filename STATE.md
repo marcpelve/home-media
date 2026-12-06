@@ -660,9 +660,8 @@ Full design: PLAN.md. This file tracks multi-session progress.
   `openContextMenu`, styles `.ctx-menu`) opens on right-click, the Menu key
   / Shift+F10, or holding Enter for 1.4 s on a card (Kodi-style; HOLD_MS;
   2 s felt too long). A short Enter press now activates on *release*, since
-  a tap can't be told
-  from the start of a hold until the key comes up; a bar fills across the
-  card while held. Keys are taken in a document capture listener so a card's
+  a tap can't be told from the start of a hold until the key comes up; a bar
+  fills across the card while held. Keys are taken in a document capture listener so a card's
   Enter never reaches the older handlers. Target: a focused episode card,
   else the focus-map card (Home's keyboard highlight), never a card that
   merely kept DOM focus from a click. Menus: poster cards act on the whole
