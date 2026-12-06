@@ -1,0 +1,273 @@
+"""Headless browser test of the card context menu, Enter-hold and mark/unmark.
+
+What it checks (38 checks): poster-card and episode-card menus, opening by
+right-click / Menu key / holding Enter (and that a short Enter still
+activates, on release), keyboard navigation in the menu, Mark/Unmark labels
+following the selection, ticks updating straight away, "Mark watched up to
+here", season marking, and Play from a Continue Watching card.
+
+TMDB and the Continue Watching list are faked in the browser (no API keys
+needed); every /watch write goes to a REAL backend, and the script resets
+The Rookie (tv 79744) and Oppenheimer (movie 872585) in it first. So run it
+only against a throwaway dev backend, never the installed app's database:
+
+  # terminal 1 - dev backend on the dev DB (data/home_media.db)
+  cd backend && .venv/Scripts/python -m uvicorn app.main:app --host 127.0.0.1 --port 8790
+  # terminal 2 - the frontend source
+  cd desktop/src && python -m http.server 5173 --bind 127.0.0.1
+  # terminal 3 (pip install playwright && python -m playwright install chromium)
+  python desktop/tests/smoke_context_menu.py --dev-backend
+
+Exit code 0 when every check passes.
+"""
+import json
+import sys
+import urllib.request
+
+from playwright.sync_api import sync_playwright
+
+API = "http://127.0.0.1:8790"
+results = []
+
+
+def check(name, ok, detail=""):
+    results.append((name, bool(ok), detail))
+    print(("PASS " if ok else "FAIL ") + name + (f"  [{detail}]" if detail else ""))
+
+
+def backend(path):
+    with urllib.request.urlopen(API + path) as r:
+        return json.loads(r.read())
+
+
+ROOKIE = {
+    "id": 79744, "name": "The Rookie", "_type": "tv", "overview": "", "genres": [],
+    "vote_average": 8, "first_air_date": "2018-10-16", "poster_path": None,
+    "seasons": [{"season_number": 0, "episode_count": 2},
+                {"season_number": 7, "episode_count": 18},
+                {"season_number": 8, "episode_count": 18}],
+    "last_episode_to_air": {"season_number": 8, "episode_number": 18},
+}
+SEASON8 = {"episodes": [{"episode_number": n, "name": f"Episode {n}", "overview": "",
+                         "still_path": None} for n in range(1, 19)]}
+OPPEN = {"id": 872585, "title": "Oppenheimer", "_type": "movie", "overview": "",
+         "genres": [], "vote_average": 8, "release_date": "2023-07-19", "poster_path": None}
+WATCH = {"items": [
+    {"title_id": 79744, "type": "tv", "title": "The Rookie", "poster": "/x.jpg",
+     "season": 8, "episode": 10, "position_ms": 0, "duration_ms": None, "completed": False},
+    {"title_id": 872585, "type": "movie", "title": "Oppenheimer", "poster": "/y.jpg",
+     "season": None, "episode": None, "position_ms": 600000, "duration_ms": 10800000,
+     "completed": False},
+]}
+
+
+def route(r):
+    url = r.request.url
+    path = url.split("8790", 1)[1].split("?")[0]
+    if path.startswith("/tmdb/title/79744"):
+        return r.fulfill(json=ROOKIE)
+    if path.startswith("/tmdb/title/872585"):
+        return r.fulfill(json=OPPEN)
+    if path == "/tmdb/season/79744/8":
+        return r.fulfill(json=SEASON8)
+    if path.startswith("/tmdb/season/"):
+        return r.fulfill(json={"episodes": []})
+    if path in ("/tmdb/popular", "/tmdb/latest"):
+        return r.fulfill(json={"movie": [], "tv": []})
+    if path == "/tmdb/home":
+        return r.fulfill(json={"results": []})
+    if path.startswith("/tmdb/") or path.startswith("/trakt/"):
+        return r.fulfill(status=404, body="")
+    if path == "/watch" and r.request.method == "GET":
+        return r.fulfill(json=WATCH)
+    if path.startswith("/sources"):
+        return r.fulfill(json={"sources": []})
+    return r.continue_()
+
+
+def menu_labels(pg):
+    pg.wait_for_function("() => { const m = document.querySelector('.ctx-menu'); "
+                         "return m && !m.textContent.includes('Loading'); }", timeout=5000)
+    return pg.eval_on_selector_all(".ctx-menu .ctx-item",
+                                   "els => els.map(e => e.textContent + (e.classList.contains('disabled') ? ' (off)' : ''))")
+
+
+def click_item(pg, label):
+    pg.locator(".ctx-menu .ctx-item", has_text=label).first.click()
+
+
+def post(path, body):
+    req = urllib.request.Request(API + path, data=json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json"}, method="POST")
+    with urllib.request.urlopen(req) as r:
+        return json.loads(r.read())
+
+
+def seed():
+    """Starting state: The Rookie S8 E1-9 watched, nothing else; Oppenheimer unwatched."""
+    post("/watch/uncomplete", {"title_id": 79744, "type": "tv", "whole_show": True})
+    post("/watch/complete", {"title_id": 79744, "type": "tv", "season": 8,
+                             "episodes": list(range(1, 10))})
+    post("/watch/uncomplete", {"title_id": 872585, "type": "movie"})
+
+
+if "--dev-backend" not in sys.argv:
+    sys.exit("This test rewrites watch state in the backend on :8790. Run it only "
+             "against a throwaway dev backend, then pass --dev-backend.")
+seed()
+
+with sync_playwright() as p:
+    b = p.chromium.launch()
+    pg = b.new_page(viewport={"width": 1600, "height": 1000})
+    errs = []
+    pg.on("pageerror", lambda e: errs.append(str(e)))
+    alerts = []
+    pg.on("dialog", lambda d: (alerts.append(d.message), d.dismiss()))
+    posts = []
+    pg.on("request", lambda rq: posts.append((rq.url.split("8790")[1], rq.post_data))
+          if rq.method == "POST" else None)
+    pg.route("http://127.0.0.1:8790/**", route)
+    pg.goto("http://127.0.0.1:5173/index.html")
+    pg.wait_for_selector(".row .card", timeout=10000)
+
+    # --- Home: show card menu (right-click) ---
+    cards = pg.locator(".row").filter(has_text="Continue Watching").locator(".card")
+    check("CW row has 2 cards", cards.count() == 2, str(cards.count()))
+    rookie = cards.nth(0)
+    box = rookie.bounding_box()
+    rookie.click(button="right", position={"x": 20, "y": 30})
+    labels = menu_labels(pg)
+    check("show card menu", labels == ["Play S8 E10", "Open details", "Mark show watched",
+                                       "Remove from Continue Watching"], labels)
+    check("no episode items on show card", not any("episode" in l.lower() for l in labels))
+    mb = pg.locator(".ctx-menu").bounding_box()
+    check("menu opens at the cursor", abs(mb["x"] - (box["x"] + 20)) < 10 and abs(mb["y"] - (box["y"] + 30)) < 10,
+          f"menu {mb['x']:.0f},{mb['y']:.0f} card {box['x']:.0f},{box['y']:.0f}")
+    pg.keyboard.press("ArrowDown")
+    focused = pg.evaluate("document.activeElement.textContent")
+    check("arrow moves in menu", focused == "Open details", focused)
+    pg.keyboard.press("Escape")
+    check("Escape closes menu", pg.locator(".ctx-menu").count() == 0)
+    check("Escape didn't navigate", pg.locator(".row .card").count() >= 2)
+
+    # --- Home: movie card menu, hold Enter (keyboard) ---
+    movie = cards.nth(1)
+    pg.evaluate("() => focusFromHover(document.querySelectorAll('.row .card')[1])")
+    pg.keyboard.down("Enter")
+    pg.wait_for_timeout(600)
+    check("hold shows progress bar", movie.evaluate("e => e.classList.contains('holding')"))
+    check("no menu before 2 s", pg.locator(".ctx-menu").count() == 0)
+    pg.wait_for_timeout(1700)
+    labels = menu_labels(pg)
+    check("movie card menu via Enter hold", labels == ["Play", "Open details", "Mark watched",
+                                                        "Remove from Continue Watching"], labels)
+    pg.keyboard.up("Enter")
+    pg.wait_for_timeout(200)
+    check("menu stays open after releasing Enter", pg.locator(".ctx-menu").count() == 1)
+    check("release didn't navigate", pg.locator(".detail").count() == 0)
+    # Mark watched from the menu (keyboard: down twice, Enter).
+    pg.keyboard.press("ArrowDown")
+    pg.keyboard.press("ArrowDown")
+    pg.keyboard.press("Enter")
+    pg.wait_for_timeout(500)
+    check("movie marked via menu", backend("/watch/progress/872585?type=movie").get("completed") is True)
+    pg.evaluate("() => focusFromHover(document.querySelectorAll('.row .card')[1])")
+    pg.keyboard.press("ContextMenu")
+    labels = menu_labels(pg)
+    check("movie menu now says Unmark", "Unmark watched" in labels, labels)
+    pg.keyboard.press("Escape")
+
+    # --- Short Enter tap still activates (on release) ---
+    pg.evaluate("() => focusFromHover(document.querySelectorAll('.row .card')[1])")
+    pg.keyboard.press("Enter")
+    pg.wait_for_selector(".detail", timeout=5000)
+    check("Enter tap opens details", pg.locator(".detail h1").inner_text() == "Oppenheimer")
+    mbtn = pg.locator(".btn-row .btn", has_text="watched")
+    pg.wait_for_timeout(400)
+    check("movie button reflects state", mbtn.inner_text() == "Unmark watched", mbtn.inner_text())
+    mbtn.click()
+    pg.wait_for_timeout(500)
+    check("movie unmarked via button", mbtn.inner_text() == "Mark as watched"
+          and backend("/watch/progress/872585?type=movie").get("completed") is False, mbtn.inner_text())
+
+    # --- TV detail page ---
+    pg.evaluate("() => navPush('detail', {id: 79744, type: 'tv', season: 8, episode: 10})")
+    pg.wait_for_selector(".ep-card[data-ep='18']", timeout=8000)
+    pg.wait_for_timeout(600)
+    def checked():
+        return pg.eval_on_selector_all(".ep-card", "els => els.filter(e => e.querySelector('.card-check')).map(e => +e.dataset.ep)")
+    check("E1-9 ticked on load", checked() == list(range(1, 10)), checked())
+    ep_btn = pg.locator(".btn-row .btn").nth(0)
+    season_btn = pg.locator(".btn-row .btn").nth(1)
+    show_btn = pg.locator(".btn-row .btn").nth(2)
+    check("selected E10 -> Mark episode", ep_btn.inner_text() == "Mark episode watched", ep_btn.inner_text())
+    pg.mouse.move(5, 5)
+    pg.locator(".ep-card[data-ep='9']").hover()
+    pg.wait_for_timeout(150)
+    check("hover E9 -> Unmark episode", ep_btn.inner_text() == "Unmark episode watched", ep_btn.inner_text())
+    check("season/show labels", (season_btn.inner_text(), show_btn.inner_text())
+          == ("Mark season watched", "Mark show watched"), (season_btn.inner_text(), show_btn.inner_text()))
+
+    # Right-click E12: up to here.
+    pg.locator(".ep-card[data-ep='12']").click(button="right")
+    labels = menu_labels(pg)
+    check("episode menu", labels == ["Play E12", "Mark episode watched", "Mark watched up to here",
+                                     "Mark season watched"], labels)
+    # Hovering other cards with the menu open must not move the selection.
+    sel_before = pg.evaluate("document.querySelector('.ep-card.selected').dataset.ep")
+    click_item(pg, "Mark watched up to here")
+    pg.wait_for_timeout(500)
+    check("up to here ticks E10-12", checked() == list(range(1, 13)), checked())
+    check("backend has 1-12", backend("/watch/progress/79744/watched") == {"8": list(range(1, 13))})
+    # Unmark E5 from its menu.
+    pg.locator(".ep-card[data-ep='5']").click(button="right")
+    labels = menu_labels(pg)
+    check("E5 menu says Unmark", labels[1] == "Unmark episode watched", labels)
+    click_item(pg, "Unmark episode watched")
+    pg.wait_for_timeout(500)
+    check("E5 unticked", 5 not in checked() and 4 in checked(), checked())
+    # Season button marks all aired.
+    season_btn.click()
+    pg.wait_for_timeout(800)
+    check("season marked", checked() == list(range(1, 19)), checked())
+    check("season label flips", season_btn.inner_text() == "Unmark season watched", season_btn.inner_text())
+    check("show still Mark (S7 unwatched)", show_btn.inner_text() == "Mark show watched", show_btn.inner_text())
+    # Hold Enter on a focused episode card.
+    pg.locator(".ep-card[data-ep='3']").focus()
+    pg.keyboard.down("Enter")
+    pg.wait_for_timeout(2200)
+    labels = menu_labels(pg)
+    check("Enter hold on episode", labels[0] == "Play E3" and "Unmark season watched" in labels, labels)
+    pg.keyboard.up("Enter")
+    # Keyboard: go to "Unmark season watched" with End, Enter.
+    pg.keyboard.press("End")
+    pg.keyboard.press("Enter")
+    pg.wait_for_timeout(600)
+    check("season unmarked from menu", checked() == [], checked())
+    check("backend season cleared", backend("/watch/progress/79744/watched") == {})
+    check("focus back on the card", pg.evaluate("document.activeElement.dataset.ep") == "3",
+          pg.evaluate("document.activeElement.className"))
+    # A short Enter tap on an episode card plays it (source picker opens).
+    pg.keyboard.press("Enter")
+    pg.wait_for_timeout(500)
+    check("Enter tap on episode plays", pg.locator(".overlay").count() == 1)
+    pg.keyboard.press("Escape")
+
+    # --- Autoplay from the CW card menu, and back doesn't replay ---
+    pg.evaluate("() => navHome()")
+    pg.wait_for_selector(".row .card", timeout=8000)
+    pg.locator(".row").filter(has_text="Continue Watching").locator(".card").nth(0).click(button="right")
+    menu_labels(pg)
+    click_item(pg, "Play S8 E10")
+    pg.wait_for_selector(".overlay", timeout=5000)
+    sel = pg.evaluate("document.querySelector('.ep-card.selected') && document.querySelector('.ep-card.selected').dataset.ep")
+    check("Play from card opens S8E10 sources", pg.locator(".overlay").count() == 1 and sel == "10", sel)
+    check("history autoplay cleared", pg.evaluate("history.state.params.autoplay") is False)
+
+    check("page errors", not errs, errs)
+    check("no alerts", not alerts, alerts)
+    b.close()
+
+failed = [r for r in results if not r[1]]
+print(f"\n{len(results) - len(failed)}/{len(results)} passed")
+sys.exit(1 if failed else 0)

@@ -212,71 +212,6 @@ Full design: PLAN.md. This file tracks multi-session progress.
   UnboundLocalError, killing the whole provider (0 results). Removed the local
   import (commit 88b0242); piratebay now returns 80 sources for Interstellar.
   Bumped to 0.1.7.
-- (2026-12-06) v0.2.5: the context menu + unmark watched (below). First
-  release whose *installed* app has the updater fix (v0.2.4), so updates
-  made from it should install without the running backend in the way.
-- (2026-12-06) Context menu + unmark watched. A reusable menu (main.js
-  `openContextMenu`, styles `.ctx-menu`) opens on right-click, the Menu key
-  / Shift+F10, or holding Enter for 1.4 s on a card (Kodi-style; HOLD_MS, 2 s felt too long). A
-  short Enter press now activates on *release*, since a tap can't be told
-  from the start of a hold until the key comes up; a bar fills across the
-  card while held. Keys are taken in a document capture listener so a card's
-  Enter never reaches the older handlers. Target: a focused episode card,
-  else the focus-map card (Home's keyboard highlight), never a card that
-  merely kept DOM focus from a click. Menus: poster cards act on the whole
-  title (movie: Play, Open details, Mark/Unmark watched; show: Open details,
-  Mark/Unmark show watched; Continue Watching adds Play S/E for shows and
-  Remove from Continue Watching); episode cards: Play, Mark/Unmark episode,
-  Mark watched up to here, Mark/Unmark season. Labels everywhere say what a
-  click does for the current selection (hovering a watched episode shows
-  "Unmark episode watched"). Season/show marking only marks aired episodes
-  (TMDB last_episode_to_air) not already marked, and re-marking keeps the
-  original completed_at. Backend: POST /watch/uncomplete (row kept with
-  completed=0, position 0, fresh updated_at, so sync carries it; deleting
-  would be undone by another device's doc), /watch/complete takes an
-  `episodes` list, GET /watch/progress/{id}/watched, POST /watch/hide
-  (table continue_hidden, local to the device; a title returns once watched
-  again). Continue Watching ignores rows that are neither watched nor
-  started. Fixed: "Mark season watched" used the first-shown season's
-  episode count; marking didn't update the cards until reload.
-- (2026-12-06) v0.2.4. Fixes from testing v0.2.3 on a fresh HTPC install:
-  Trakt reminder can be dismissed; Drive sync creates titles that have watch
-  progress (fresh-install Continue Watching); Torbox sources not yet in the
-  account resolve (bypass_cache polling by torrent id, readable reasons,
-  episode picked from season packs, network errors no longer a bare 500);
-  Continue Watching keeps a show until you're caught up and is ordered by
-  when you watched; the Trakt import reads Trakt's real history shape.
-  Updater: install_update now downloads, stops the backend, then installs.
-  On Windows the plugin calls std::process::exit(0) right after starting
-  the installer, so the window-close handler that kills the backend never
-  ran; the backend kept resources\home-media locked and stayed on :8790,
-  where the next launch reused it. The fix is in the *updating* app, so it
-  first applies to updates made from v0.2.4: a v0.2.3 -> v0.2.4 update can
-  still hit the locked backend (end home-media.exe in Task Manager and
-  retry the installer if it reports a file it can't write).
-- (2026-12-06) Continue Watching keeps a show until you're caught up. The
-  old rule dropped a show once every *started* episode was complete, so
-  finishing The Rookie S8E9 removed it with E10-18 still to watch. Now
-  `watch_list` takes the furthest completed episode (specials ignored) as
-  where you're up to: an unfinished started episode after it is the resume
-  target; otherwise `next_aired_episode()` picks the next episode from the
-  show's TMDB `seasons` and `last_episode_to_air` (episode_count includes
-  announced episodes, so the aired check matters) and the card opens there
-  with no progress. Shows drop out when caught up on aired episodes; partly
-  watched episodes before the furthest completed one no longer hold a show in
-  the row. TMDB details are cached 7 days, so a newly aired episode of a
-  caught-up show can take up to a week to bring it back.
-- (2026-12-06) Trakt import fixed: it imported almost nothing. Trakt's
-  /users/{u}/history items carry `show` next to `episode` (not inside it) and
-  date the play in `watched_at`; `_parse_history_item` read
-  `episode.show.ids.tmdb` and `played_at`, so every episode was skipped as
-  "no TMDB id" and movies were imported with completed_at "". The tests used
-  the same wrong shape, so they passed. Fixtures now use the real shape
-  (REAL_HISTORY in test_trakt.py). Episodes without season/number are
-  skipped. A re-import fills a missing completed_at without bumping
-  updated_at. Imported rows keep updated_at = import time on purpose: cloud
-  sync pushes a title only when its data timestamp is newer than the remote
-  doc's.
 - (2026-11-12) Continue Watching: one card per show, resume at the first
   unwatched episode. `GET /watch` (routers/library.py `watch_list`) now groups
   watch_progress rows by title: a TV show with several episodes in progress
@@ -335,7 +270,7 @@ Full design: PLAN.md. This file tracks multi-session progress.
   `push_title` (title row + all watch rows -> doc -> backend), `pull`
   (per-title LWW merge; strictly-newer `updated_at` wins, winner's
   updated_at stored VERBATIM to preserve provenance; local catalog
-  authoritative for title existence -- changed 2026-12-06: a doc with watch
+  authoritative for title existence -- changed 2026-12-05: a doc with watch
   progress now creates its title; per-title error isolation),
   `sync_all_cloud` (pull + full push, never raises), `record_sync_status` /
   `pending_push_count` (new `sync_status` table in db.py), `push_key_for`,
@@ -674,12 +609,91 @@ Full design: PLAN.md. This file tracks multi-session progress.
 - (2026-12-05) Docs: HANDOFF, STATE, PLAN, PROGRESS, README and AGENTS
   updated. New docs/playback-smoothness.md (the investigation) and
   docs/review-2026-12-05.md (review of the v0.2.3 work + open backlog).
-- (2026-12-06) Fresh install (second PC, v0.2.3): synced progress never
+- (2026-12-05) Fresh install (second PC, v0.2.3): synced progress never
   reached Continue Watching. _merge_doc skipped every doc whose title wasn't
   already in the local DB, so a new machine only got progress for titles it
   had opened. Now a doc with watch progress valid for its type creates its
   title (copied with the doc's timestamps, so nothing is re-pushed);
   browse-only docs are still skipped (branch fix/sync-creates-watched-titles).
+- (2026-12-05) Continue Watching keeps a show until you're caught up. The
+  old rule dropped a show once every *started* episode was complete, so
+  finishing The Rookie S8E9 removed it with E10-18 still to watch. Now
+  `watch_list` takes the furthest completed episode (specials ignored) as
+  where you're up to: an unfinished started episode after it is the resume
+  target; otherwise `next_aired_episode()` picks the next episode from the
+  show's TMDB `seasons` and `last_episode_to_air` (episode_count includes
+  announced episodes, so the aired check matters) and the card opens there
+  with no progress. Shows drop out when caught up on aired episodes; partly
+  watched episodes before the furthest completed one no longer hold a show in
+  the row. TMDB details are cached 7 days, so a newly aired episode of a
+  caught-up show can take up to a week to bring it back.
+- (2026-12-05) Trakt import fixed: it imported almost nothing. Trakt's
+  /users/{u}/history items carry `show` next to `episode` (not inside it) and
+  date the play in `watched_at`; `_parse_history_item` read
+  `episode.show.ids.tmdb` and `played_at`, so every episode was skipped as
+  "no TMDB id" and movies were imported with completed_at "". The tests used
+  the same wrong shape, so they passed. Fixtures now use the real shape
+  (REAL_HISTORY in test_trakt.py). Episodes without season/number are
+  skipped. A re-import fills a missing completed_at without bumping
+  updated_at. Imported rows keep updated_at = import time on purpose: cloud
+  sync pushes a title only when its data timestamp is newer than the remote
+  doc's.
+- (2026-12-05) v0.2.4. Fixes from testing v0.2.3 on a fresh HTPC install:
+  Trakt reminder can be dismissed; Drive sync creates titles that have watch
+  progress (fresh-install Continue Watching); Torbox sources not yet in the
+  account resolve (bypass_cache polling by torrent id, readable reasons,
+  episode picked from season packs, network errors no longer a bare 500);
+  Continue Watching keeps a show until you're caught up and is ordered by
+  when you watched; the Trakt import reads Trakt's real history shape.
+  Updater: install_update now downloads, stops the backend, then installs.
+  On Windows the plugin calls std::process::exit(0) right after starting
+  the installer, so the window-close handler that kills the backend never
+  ran; the backend kept resources\home-media locked and stayed on :8790,
+  where the next launch reused it. The fix is in the *updating* app, so it
+  first applies to updates made from v0.2.4: a v0.2.3 -> v0.2.4 update can
+  still hit the locked backend (end home-media.exe in Task Manager and
+  retry the installer if it reports a file it can't write).
+- (2026-12-05) Context menu + unmark watched. A reusable menu (main.js
+  `openContextMenu`, styles `.ctx-menu`) opens on right-click, the Menu key
+  / Shift+F10, or holding Enter for 1.4 s on a card (Kodi-style; HOLD_MS, 2 s felt too long). A
+  short Enter press now activates on *release*, since a tap can't be told
+  from the start of a hold until the key comes up; a bar fills across the
+  card while held. Keys are taken in a document capture listener so a card's
+  Enter never reaches the older handlers. Target: a focused episode card,
+  else the focus-map card (Home's keyboard highlight), never a card that
+  merely kept DOM focus from a click. Menus: poster cards act on the whole
+  title (movie: Play, Open details, Mark/Unmark watched; show: Open details,
+  Mark/Unmark show watched; Continue Watching adds Play S/E for shows and
+  Remove from Continue Watching); episode cards: Play, Mark/Unmark episode,
+  Mark watched up to here, Mark/Unmark season. Labels everywhere say what a
+  click does for the current selection (hovering a watched episode shows
+  "Unmark episode watched"). Season/show marking only marks aired episodes
+  (TMDB last_episode_to_air) not already marked, and re-marking keeps the
+  original completed_at. Backend: POST /watch/uncomplete (row kept with
+  completed=0, position 0, fresh updated_at, so sync carries it; deleting
+  would be undone by another device's doc), /watch/complete takes an
+  `episodes` list, GET /watch/progress/{id}/watched, POST /watch/hide
+  (table continue_hidden, local to the device; a title returns once watched
+  again). Continue Watching ignores rows that are neither watched nor
+  started. Fixed: "Mark season watched" used the first-shown season's
+  episode count; marking didn't update the cards until reload.
+- (2026-12-05) v0.2.5: the context menu + unmark watched (above). First
+  release whose *installed* app has the updater fix (v0.2.4), so updates
+  made from it should install without the running backend in the way.
+- (2026-12-05) v0.2.4 released: PR #8 (release/v0.2.4, all the fixes above
+  plus the updater fix), tag v0.2.4 pushed by the user (this session's
+  GitHub access can't push tags: 403). CI green; latest.json -> 0.2.4.
+- (2026-12-05) v0.2.5 released: PR #9 (feat/episode-context-menu) and PR #10
+  (release/v0.2.5), tag v0.2.5 on 5ce0867 pushed by the user. CI green;
+  latest.json -> 0.2.5, installer and .sig present.
+- (2026-12-05) Wrap-up: GitHub has only main again (fix/*, test/2026-12-06,
+  release/*, feat/* deleted after merging). The dev-PC scripts moved into
+  the repo: scripts/build-test.bat (build any pushed branch in the reusable
+  C:\ai\repos\home-media-test worktree) and scripts/sync-main.bat (main
+  checkout = origin/main, prune gone branches + worktrees, clear the build
+  log, rebuild main). The context-menu browser test is
+  desktop/tests/smoke_context_menu.py. Docs updated; new
+  docs/review-2026-12-05-v0.2.5.md.
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 
@@ -819,6 +833,25 @@ Resolved since the prior handoff:
 - (2026-12-05) Workflow: runtime experiments first, then a branch built and
   tested on the dev PC, and a PR only after the user confirms. Commits under
   the user's name with no AI attribution lines.
+- (2026-12-05) Unmarking keeps the watch_progress row (completed 0, position
+  0, fresh updated_at) instead of deleting it: Drive sync merges rows
+  last-write-wins and never deletes, so a deleted row would come back from
+  another device's doc. Continue Watching ignores such rows.
+- (2026-12-05) Continue Watching = "up next": after the furthest completed
+  episode, an unfinished later one, else the next aired episode (TMDB
+  last_episode_to_air). Ordered by when you watched (completed_at), not by
+  updated_at, which a Trakt import sets to the import time.
+- (2026-12-05) Holding Enter (1.4 s, HOLD_MS) on a card opens its context
+  menu, like Kodi; a short press activates on key release. A poster card's
+  menu acts on the whole title, never an episode.
+- (2026-12-05) "Remove from Continue Watching" is local to the device
+  (continue_hidden table), not synced, for now.
+- (2026-12-05) The in-app updater stops the backend between download and
+  install (install_update in lib.rs): on Windows the plugin exits the app
+  with std::process::exit right after starting the installer, so the
+  window-close cleanup never runs.
+- (2026-12-05) Several fixes for one test round ship as one PR (the release
+  branch): separate fix branches all touch STATE.md and conflict on merge.
 
 ## Already tried / didn't work
 - Delegating P0a to opencode: it wrote all files and passed 3 tests, but wedged
@@ -852,6 +885,20 @@ Resolved since the prior handoff:
   PowerShell, and a terminal can't be typed into via computer use, so
   PC-side git work went through double-click .bat/.ps1 scripts that print a
   plan and ask before acting.
+- (2026-12-05) Trakt import tests built their fixtures from the parser's
+  assumptions (show inside episode, played_at), so they passed while every
+  real episode was skipped. Fixtures now copy Trakt's documented response
+  (REAL_HISTORY). Build API fixtures from the API's docs or a captured
+  response, never from the code under test.
+- (2026-12-05) Torbox resolve polled the plain `mylist`, which Torbox serves
+  from a server-side cache, so a just-added torrent never appeared within
+  the 6 s wait: every source not already in the account failed. Poll by the
+  torrent id createtorrent returns, with bypass_cache=true.
+- (2026-12-05) Fork-per-fix branches each added a STATE.md entry at the same
+  place, so they conflicted when combined. Shipped as one release PR.
+- (2026-12-05) This session's GitHub access returned 403 on a tag push, and
+  appends a "Generated by Claude Code" footer to PRs it opens or edits (the
+  user deletes it in the browser). The user pushes release tags.
 
 ## Blockers / notes
 - Tauri CLI installed (npm -g @tauri-apps/cli, v2.12.4) and on PATH.
