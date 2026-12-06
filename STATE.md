@@ -212,6 +212,18 @@ Full design: PLAN.md. This file tracks multi-session progress.
   UnboundLocalError, killing the whole provider (0 results). Removed the local
   import (commit 88b0242); piratebay now returns 80 sources for Interstellar.
   Bumped to 0.1.7.
+- (2026-12-06) Continue Watching keeps a show until you're caught up. The
+  old rule dropped a show once every *started* episode was complete, so
+  finishing The Rookie S8E9 removed it with E10-18 still to watch. Now
+  `watch_list` takes the furthest completed episode (specials ignored) as
+  where you're up to: an unfinished started episode after it is the resume
+  target; otherwise `next_aired_episode()` picks the next episode from the
+  show's TMDB `seasons` and `last_episode_to_air` (episode_count includes
+  announced episodes, so the aired check matters) and the card opens there
+  with no progress. Shows drop out when caught up on aired episodes; partly
+  watched episodes before the furthest completed one no longer hold a show in
+  the row. TMDB details are cached 7 days, so a newly aired episode of a
+  caught-up show can take up to a week to bring it back.
 - (2026-11-12) Continue Watching: one card per show, resume at the first
   unwatched episode. `GET /watch` (routers/library.py `watch_list`) now groups
   watch_progress rows by title: a TV show with several episodes in progress
