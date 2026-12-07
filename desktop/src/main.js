@@ -484,25 +484,56 @@ function openSettingsFor(panelId) {
 
 // ---- quit ----
 // The power button asks before quitting. Cancel: stay.
-// Confirm: stop playback and close the window.
-function exitAndSync() {
+// Confirm: save progress, stop mpv, run one cloud sync, then quit.
+// The shell hard-kills the backend on exit, so anything still waiting in
+// the 30 s push queue is lost unless this sync runs first.
+// Quitting goes through the shell's quit_app command: window.__TAURI__ is
+// undefined (withGlobalTauri is off), and WebView2 ignores window.close()
+// on the main window, so the old close path never closed anything.
+const QUIT_SYNC_TIMEOUT_MS = 15000;
+let quitting = false;
+
+async function exitAndSync() {
+  if (quitting) return;
+  if (!confirm("Quit Home Media?")) return;
+  quitting = true;
   const btn = document.getElementById("power");
   if (btn) { btn.classList.add("syncing"); btn.title = "Syncing..."; }
-  if (!confirm("Quit Home Media?")) return;
-  if (nowPlaying) {
-    api("/play/progress", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(nowPlaying),
-    }).catch(() => {});
+  try {
+    if (nowPlaying) {
+      await api("/play/progress", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(nowPlaying),
+      }).catch(err => console.error("[quit] save progress failed:", err));
+    }
+    stopPlayPoll();
+    nowPlaying = null;
+    await api("/play/quit", { method: "POST" })
+      .catch(err => console.error("[quit] stop mpv failed:", err));
+    // Bounded: an offline PC or a slow Drive must not block quitting.
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), QUIT_SYNC_TIMEOUT_MS);
+    try {
+      const r = await api("/sync", { method: "POST", signal: ctl.signal });
+      if (r && r.error) console.warn("[quit] sync:", r.error);
+    } catch (err) {
+      console.error("[quit] sync failed:", err);
+    } finally {
+      clearTimeout(timer);
+    }
+  } finally {
+    const p = tauriInvoke("quit_app");
+    if (p) {
+      p.catch(err => {
+        console.error("[quit] quit_app failed:", err);
+        quitting = false;
+        if (btn) { btn.classList.remove("syncing"); btn.title = "Sync and quit"; }
+      });
+    } else {
+      window.close(); // plain browser (dev): best effort
+    }
   }
-  stopPlayPoll();
-  nowPlaying = null;
-  api("/play/quit", { method: "POST" }).catch(() => {});
-  setTimeout(() => {
-    if (window.__TAURI__) window.__TAURI__.window.getCurrent().close();
-    else window.close();
-  }, 300);
 }
 
 function makeCard(item, { withProgress = false } = {}) {
