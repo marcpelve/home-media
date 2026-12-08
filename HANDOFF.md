@@ -22,8 +22,8 @@ docs PR that adds this file)
 - **Second PC (HTPC):** installed fresh with v0.2.3; an update to 0.2.5 hasn't
   been confirmed. Two checks are still open there: dismissing the Trakt dot,
   and Continue Watching filling in after the first Drive sync.
-- **GitHub:** `main` plus `release/v0.2.6` (merged; delete it). The
-  `fix/quit-button` branch was deleted after its merge.
+- **GitHub:** only `main` (plus this docs branch until it merges).
+  `fix/quit-button` and `release/v0.2.6` were deleted after merging.
 
 ## What changed (PR #13, released as v0.2.6 by PR #14)
 
@@ -77,8 +77,7 @@ docs PR that adds this file)
    rest.
 
 ## Next steps
-1. **Merge the docs PR and delete `release/v0.2.6`**, then run
-   `scripts\sync-main.bat` on the dev PC.
+1. **Merge the docs PR**, then run `scripts\sync-main.bat` on the dev PC.
 2. **Update the second PC to v0.2.6** with the in-app updater (from 0.2.3 or
    0.2.4 it may need help: if the installer can't write a file, end
    `home-media.exe` in Task Manager and click Retry). Then do the two

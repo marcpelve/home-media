@@ -717,8 +717,8 @@ Full design: PLAN.md. This file tracks multi-session progress.
 - (2026-12-07) Wrap-up: docs updated (this PR), new
   docs/review-2026-12-07-v0.2.6.md (the X button still hard-kills, stuck
   downloads after a quit, the backend's graceful shutdown never runs,
-  silent background sync errors). fix/quit-button deleted after merging;
-  release/v0.2.6 to delete. The dev PC's main checkout was brought to
+  silent background sync errors). fix/quit-button and release/v0.2.6
+  deleted after merging; GitHub has only main. The dev PC's main checkout was brought to
   origin/main by scripts\sync-main.bat after PR #13 and rebuilt.
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
