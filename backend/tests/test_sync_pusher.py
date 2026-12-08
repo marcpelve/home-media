@@ -102,3 +102,67 @@ def test_push_key_for(tmp_path):
     assert push_key_for(db, 603) == "movie:603"
     assert push_key_for(db, 1396) == "tv:1396"
     assert push_key_for(db, 999) is None
+
+
+class SlowBackend(CountingBackend):
+    """A backend whose writes take a while, like a real Drive push."""
+    def write_title(self, key, data):
+        import time
+        time.sleep(0.5)
+        return super().write_title(key, data)
+
+
+class FailingBackend(CountingBackend):
+    def write_title(self, key, data):
+        raise RuntimeError("drive said no")
+
+
+def test_pusher_fire_does_not_block_the_event_loop(tmp_path):
+    """While a slow push runs, other coroutines keep running (v0.3.0 item 17).
+
+    _fire used to do the Drive calls on the loop thread, freezing every API
+    request until the push finished.
+    """
+    db = tmp_path / "d.db"
+    init_db(db)
+    _add_title(db, 603, "movie", "The Matrix")
+    be = SlowBackend(tmp_path / "store")
+
+    async def run():
+        pusher = ProgressPusher(db, lambda: be, delay_s=0.01)
+        pusher.schedule("movie:603")
+        ticks = 0
+        loop = asyncio.get_running_loop()
+        start = loop.time()
+        # 0.4 s of 10 ms ticks while the 0.5 s push is in flight.
+        while loop.time() - start < 0.4:
+            await asyncio.sleep(0.01)
+            ticks += 1
+        await pusher.flush()  # waits for the in-flight push
+        return ticks
+
+    ticks = asyncio.run(run())
+    assert ticks >= 20, f"event loop was blocked ({ticks} ticks in 0.4 s)"
+    assert be.writes == 1
+
+
+def test_pusher_logs_a_failed_push(tmp_path, caplog):
+    """A failed push is logged, not silently dropped (AGENTS.md: don't
+    swallow errors on calls that save data)."""
+    import logging
+    db = tmp_path / "d.db"
+    init_db(db)
+    _add_title(db, 603, "movie", "The Matrix")
+    be = FailingBackend(tmp_path / "store")
+
+    async def run():
+        pusher = ProgressPusher(db, lambda: be, delay_s=0.01)
+        pusher.schedule("movie:603")
+        await asyncio.sleep(0.2)
+        pusher.schedule("movie:603")
+        return await pusher.flush()
+
+    with caplog.at_level(logging.WARNING, logger="app.sync"):
+        pushed = asyncio.run(run())
+    assert pushed == 0
+    assert "push movie:603 failed: drive said no" in caplog.text

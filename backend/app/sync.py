@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Callable
@@ -18,6 +19,8 @@ from typing import Callable
 from app.storage import StorageBackend, build_doc, make_key, parse_key
 from app.title_identity import TYPES, resolve_type
 from app.trakt import TraktClient
+
+log = logging.getLogger("app.sync")
 
 
 def _conn(db_path) -> sqlite3.Connection:
@@ -677,6 +680,7 @@ class ProgressPusher:
         self._loop = asyncio.get_running_loop()
         self._timers: dict[str, asyncio.TimerHandle] = {}
         self._pending: set[str] = set()
+        self._inflight: set[asyncio.Task] = set()
 
     def schedule(self, key: str) -> None:
         old = self._timers.pop(key, None)
@@ -701,13 +705,32 @@ class ProgressPusher:
     def _fire(self, key: str) -> None:
         self._timers.pop(key, None)
         self._pending.discard(key)
+        # The push is blocking network I/O (token refresh, Drive delete +
+        # create). _fire runs on the event loop thread (call_later), so doing
+        # it inline froze every request for a second or more each time a
+        # push fired. Run it in a worker thread and keep a handle so flush()
+        # can wait for it at shutdown.
+        task = self._loop.create_task(asyncio.to_thread(self._push_keys, [key]))
+        self._inflight.add(task)
+        task.add_done_callback(self._inflight.discard)
+
+    def _push_keys(self, keys: list[str]) -> int:
+        """Push *keys* with one fresh backend; returns how many were written.
+
+        Runs in a worker thread. A failure is logged and skipped: the next
+        full sync reconciles it, and one bad title must not stop the rest.
+        """
         backend = self._make_backend()
         if backend is None:
-            return  # not connected: skip; next full sync reconciles
-        try:
-            push_title(backend, self._db_path, key)
-        except Exception:
-            pass  # next full sync reconciles; never crash the timer
+            return 0  # not connected: skip; next full sync reconciles
+        pushed = 0
+        for key in keys:
+            try:
+                if push_title(backend, self._db_path, key):
+                    pushed += 1
+            except Exception as e:
+                log.warning("push %s failed: %s", key, e)
+        return pushed
 
     @property
     def pending(self) -> set[str]:
@@ -720,14 +743,10 @@ class ProgressPusher:
         self._timers.clear()
         keys = sorted(self._pending)
         self._pending.clear()
-        backend = self._make_backend()
-        if backend is None:
-            return 0  # not connected: nothing to flush
-        pushed = 0
-        for key in keys:
-            try:
-                if push_title(backend, self._db_path, key):
-                    pushed += 1
-            except Exception:
-                pass
-        return pushed
+        # Pushes already running finish first, so shutdown doesn't cut one
+        # off between Drive's delete and create.
+        if self._inflight:
+            await asyncio.gather(*list(self._inflight), return_exceptions=True)
+        if not keys:
+            return 0
+        return await asyncio.to_thread(self._push_keys, keys)
