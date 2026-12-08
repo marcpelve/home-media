@@ -14,6 +14,7 @@ import json
 import logging
 import sqlite3
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Callable
 
@@ -654,6 +655,32 @@ def run_full_sync(backend, db_path, wait: bool, timeout: float = 20.0) -> dict:
         _full_sync_lock.release()
 
 
+async def leave_sync(pusher, timeout: float = 20.0) -> dict:
+    """The sync when leaving the app (power button or the window's X).
+
+    Pushes only what changed on this PC: the pusher's pending keys plus any
+    whose push failed. No pull (nothing is shown afterwards, and the next
+    launch pulls) and no push of untouched titles (a whole-doc push of a
+    title the other PC changed since our last pull would overwrite that
+    newer progress). A running full sync is waited for first so it isn't
+    cut off mid-write; it holds the lock while the flush runs so the loop
+    can't start another. Returns {"pushed", "pulled", "error", "seconds"}.
+    """
+    start = time.monotonic()
+    got = await asyncio.to_thread(_full_sync_lock.acquire, True, timeout)
+    try:
+        pushed = await pusher.flush() if pusher is not None else 0
+    finally:
+        if got:
+            _full_sync_lock.release()
+    left = len(pusher.unsynced) if pusher is not None else 0
+    return {
+        "pushed": pushed, "pulled": 0,
+        "error": f"{left} title(s) not pushed" if left else None,
+        "seconds": round(time.monotonic() - start, 2),
+    }
+
+
 # --- Progress push (P-M3b) --------------------------------------------------
 # Debounced per-title cloud push: local progress changes schedule a write of
 # that title's doc after a quiet period. One write per title per burst keeps
@@ -704,6 +731,9 @@ class ProgressPusher:
         self._loop = asyncio.get_running_loop()
         self._timers: dict[str, asyncio.TimerHandle] = {}
         self._pending: set[str] = set()
+        # Keys whose push failed or was skipped (Drive not connected): flush
+        # retries them, so closing the app pushes everything changed here.
+        self._unsynced: set[str] = set()
         self._inflight: set[asyncio.Task] = set()
 
     def schedule(self, key: str) -> None:
@@ -741,31 +771,50 @@ class ProgressPusher:
     def _push_keys(self, keys: list[str]) -> int:
         """Push *keys* with one fresh backend; returns how many were written.
 
-        Runs in a worker thread. A failure is logged and skipped: the next
-        full sync reconciles it, and one bad title must not stop the rest.
+        Runs in a worker thread, the keys in parallel (the backend's client
+        is shared across threads, as in sync_all_cloud). A failure is logged
+        and the key kept for the next flush; one bad title must not stop the
+        rest. The next full sync also reconciles it.
         """
+        if not keys:
+            return 0
         backend = self._make_backend()
         if backend is None:
-            return 0  # not connected: skip; next full sync reconciles
-        pushed = 0
-        for key in keys:
+            # Not connected: keep the keys so a flush after reconnecting
+            # (or the next full sync) still pushes them.
+            self._unsynced.update(keys)
+            return 0
+
+        def one(key: str) -> bool:
             try:
-                if push_title(backend, self._db_path, key):
-                    pushed += 1
+                written = push_title(backend, self._db_path, key)
             except Exception as e:
                 log.warning("push %s failed: %s", key, e)
-        return pushed
+                self._unsynced.add(key)
+                return False
+            self._unsynced.discard(key)
+            return written
+
+        if len(keys) == 1:
+            return int(one(keys[0]))
+        with ThreadPoolExecutor(max_workers=min(8, len(keys))) as pool:
+            return sum(pool.map(one, keys))
 
     @property
     def pending(self) -> set[str]:
         return set(self._pending)
 
+    @property
+    def unsynced(self) -> set[str]:
+        return set(self._unsynced)
+
     async def flush(self) -> int:
-        """Cancel timers and push all pending keys now (used on shutdown)."""
+        """Cancel timers and push all pending keys now, plus any whose
+        earlier push failed (used when leaving the app and on shutdown)."""
         for t in list(self._timers.values()):
             t.cancel()
         self._timers.clear()
-        keys = sorted(self._pending)
+        keys = sorted(self._pending | self._unsynced)
         self._pending.clear()
         # Pushes already running finish first, so shutdown doesn't cut one
         # off between Drive's delete and create.
