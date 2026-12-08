@@ -1470,7 +1470,7 @@ function renderDetail(d, currentEp, autoplay) {
   }
 
   const playLabel = playLabelFor(d, seasonSel, episodeSel);
-  const btn = el("button", "btn", playLabel);
+  const btn = el("button", "btn play-btn", playLabel);
   btn.addEventListener("click", () => startPlayback(d, btn, seasonSel, episodeSel));
 
   // Mark-as-watched controls (manual). A movie marks the title; a show marks
@@ -1990,9 +1990,43 @@ function tagSlug(t) {
   return "cap-" + t.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 }
 
+// Where keyboard focus goes back to when an overlay closes: the element that
+// had real focus (Play button, episode card), else the focus-map highlight
+// (movie detail buttons move only the highlight). Read before the overlay
+// exists.
+function overlayOpener() {
+  const a = document.activeElement;
+  if (a && a !== document.body && app.contains(a)) return a;
+  return currentFocus();
+}
+
+// After an overlay closes: rebuild the focus map (it was empty while the
+// overlay was open) and put focus back where the overlay was opened from.
+function restoreOverlayFocus(opener) {
+  buildFocusMap();
+  if (opener && opener.isConnected) {
+    focusFromHover(opener);
+    opener.focus({ preventScroll: true });
+  }
+}
+
+// Close whatever overlay is open through its own dismiss (which restores the
+// Play label and focus); a bare overlay without one is just removed.
+function closeOverlay(overlay) {
+  if (overlay._dismiss) { overlay._dismiss(); return; }
+  overlay.remove();
+  buildFocusMap();
+}
+
 // Open the source modal immediately (with a loading state) so the user sees
 // it working; the list is populated by fillSourceList once sources return.
+//
+// The list owns the keyboard while open (onPickerKey): the detail page's
+// own handlers stop arrows/Enter from reaching the global handler, so with
+// focus left on the Play button or an episode card, keys used to act on the
+// page under the list (a second Enter even started a second scrape).
 function openSourcePickerLoading(d, btn, seasonSel, episodeSel) {
+  const opener = overlayOpener();
   const overlay = el("div", "overlay");
   const panel = el("div", "picker");
   panel.appendChild(el("h2", null, `Play ${d.title || d.name}`));
@@ -2010,7 +2044,7 @@ function openSourcePickerLoading(d, btn, seasonSel, episodeSel) {
   // Watch / Download mode toggle, inside the source list. Default is Watch
   // (the usual play flow); flipping to DL makes a picked source download the
   // episode to the library instead of playing it.
-  const handles = { mode: "play" };
+  const handles = { mode: "play", closed: false, moved: false };
   const epLabel = (d._type === "tv" && seasonSel && episodeSel)
     ? ` S${seasonSel.value} E${episodeSel.value}` : "";
   const modeToggle = el("div", "mode-toggle");
@@ -2038,13 +2072,58 @@ function openSourcePickerLoading(d, btn, seasonSel, episodeSel) {
   panel.appendChild(close);
   overlay.addEventListener("click", (e) => { if (e.target === overlay) dismiss(); });
 
+  // The only close path (Cancel, Escape/Back, a pick, the global handlers
+  // through overlay._dismiss).
   function dismiss() {
+    if (handles.closed) return;
+    handles.closed = true;
     overlay.remove();
     if (btn) { btn.disabled = false; btn.textContent = playLabelFor(d, seasonSel, episodeSel); }
+    restoreOverlayFocus(opener);
   }
+  overlay._dismiss = dismiss;
+  overlay.addEventListener("keydown", (e) => onPickerKey(e, handles));
   overlay.appendChild(panel);
   app.appendChild(overlay);
-  return Object.assign(handles, { overlay, panel, sub, list, dismiss });
+  close.focus({ preventScroll: true });
+  return Object.assign(handles, {
+    overlay, panel, sub, list, dismiss, close, modeToggle, setMode,
+    activeSeg: () => (handles.mode === "download" ? dlSeg : playSeg),
+  });
+}
+
+// Keyboard inside the source list: one linear list of stops (the Play/DL
+// toggle as one stop, the rows, Cancel). Up/Down move, Left/Right switch
+// the toggle, Enter/Space activate, Escape/Back close.
+function onPickerKey(e, handles) {
+  const keys = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Enter", " ", "Spacebar",
+                "Escape", "Backspace", "Tab"];
+  if (!keys.includes(e.key)) return;
+  e.stopPropagation();
+  e.preventDefault();
+  if (e.key === "Escape" || e.key === "Backspace") { handles.dismiss(); return; }
+  const a = document.activeElement;
+  if (e.key === "Enter" || e.key === " " || e.key === "Spacebar") {
+    // A repeat is the key still held from the press that opened the list.
+    if (e.repeat || !a || !handles.overlay.contains(a)) return;
+    if (a.classList.contains("src-row") && a.classList.contains("disabled")) return;
+    a.click();
+    return;
+  }
+  const stops = [handles.modeToggle, ...handles.list.querySelectorAll(".src-row"), handles.close];
+  const goTo = (s) => {
+    if (!s) return;
+    handles.moved = true;
+    (s === handles.modeToggle ? handles.activeSeg() : s).focus({ preventScroll: false });
+  };
+  const i = stops.findIndex((s) => s === a || s.contains(a));
+  if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+    if (i === 0) { handles.setMode(e.key === "ArrowLeft" ? "play" : "download"); goTo(handles.modeToggle); }
+    return;
+  }
+  if (i === -1) { goTo(stops[0]); return; }
+  if (e.key === "ArrowDown" || e.key === "Tab") goTo(stops[Math.min(i + 1, stops.length - 1)]);
+  else if (e.key === "ArrowUp") goTo(stops[Math.max(i - 1, 0)]);
 }
 
 function fillSourceList(handles, d, sources, seasonSel, episodeSel) {
@@ -2056,6 +2135,7 @@ function fillSourceList(handles, d, sources, seasonSel, episodeSel) {
   list.innerHTML = "";
   for (const s of sources) {
     const row = el("div", "src-row");
+    row.tabIndex = 0;
     const top = el("div", "src-row-top");
     // Tags live in a flex:1 wrapper so they take all the width, pinning the
     // Cached badge (a sibling) to the right edge of the row.
@@ -2078,7 +2158,12 @@ function fillSourceList(handles, d, sources, seasonSel, episodeSel) {
     });
     list.appendChild(row);
   }
+  // Focus the first row, unless the user already moved somewhere (e.g. to
+  // Cancel) while the list was loading.
+  const first = list.querySelector(".src-row");
+  if (first && !handles.moved && !handles.closed) first.focus({ preventScroll: true });
 }
+
 
 function showPickerMessage(handles, msg) {
   const { list } = handles;
@@ -2394,7 +2479,9 @@ let scrollLockUntil = 0;
 
 function focusables() {
   const overlay = document.querySelector(".overlay");
-  if (overlay) return [...overlay.querySelectorAll(".src-row, .btn")];
+  // An overlay (source list, play status) moves real focus and handles its
+  // own keys, so the page's focus map is empty while one is open.
+  if (overlay) return [];
   return [...app.querySelectorAll(".card, .btn, .src-row, select")];
 }
 
@@ -2522,13 +2609,7 @@ function activate() { const el = currentFocus(); if (el) el.click(); }
 
 function goBack() {
   const overlay = document.querySelector(".overlay");
-  if (overlay) {
-    overlay.remove();
-    const btn = document.querySelector(".detail .btn");
-    if (btn) { btn.disabled = false; btn.textContent = "Play"; }
-    buildFocusMap();
-    return;
-  }
+  if (overlay) { closeOverlay(overlay); return; }
   navBack();
 }
 
@@ -3159,12 +3240,7 @@ document.addEventListener("keydown", (e) => {
         if (a) a.classList.remove("active");
       } else {
         const overlay = document.querySelector(".overlay");
-        if (overlay) {
-          overlay.remove();
-          const b = document.querySelector(".detail .btn");
-          if (b) { b.disabled = false; b.textContent = "Play"; }
-          buildFocusMap();
-        }
+        if (overlay) closeOverlay(overlay);
       }
       break;
     }

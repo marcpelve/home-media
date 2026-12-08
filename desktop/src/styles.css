@@ -413,6 +413,10 @@ body.full-hero main { padding-top: 8px; }
 .card.focused { transform: scale(1.06); box-shadow: 0 0 0 3px #fff; }
 .btn.focused { box-shadow: 0 0 0 3px #fff; filter: brightness(1.15); }
 .src-row.focused { background: var(--accent); color: #fff; }
+/* The source list moves real focus (it owns the keyboard while open). */
+.src-row:focus { outline: none; background: var(--accent); border-color: var(--accent); color: #fff; }
+.src-row:focus .src-meta { color: #f0f0f6; }
+.overlay .btn:focus, .mode-seg:focus { outline: none; box-shadow: 0 0 0 3px #fff; filter: brightness(1.15); }
 select.focused { outline: 2px solid #fff; outline-offset: 2px; }
 
 .kbd-hint {
