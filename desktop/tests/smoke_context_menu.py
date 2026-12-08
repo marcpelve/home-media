@@ -305,7 +305,9 @@ with sync_playwright() as p:
     pg.locator(".row").filter(has_text="Continue Watching").locator(".card").nth(0).click(button="right")
     menu_labels(pg)
     click_item(pg, "Play S8 E10")
-    pg.wait_for_selector(".overlay", timeout=5000)
+    # One-click Play shows its status box first, then (no sources in the
+    # fake) hands over to the source list: wait for the list itself.
+    pg.wait_for_selector(".overlay .picker", timeout=8000)
     sel = pg.evaluate("document.querySelector('.ep-card.selected') && document.querySelector('.ep-card.selected').dataset.ep")
     check("Play from card opens S8E10 sources", pg.locator(".overlay").count() == 1 and sel == "10", sel)
     check("history autoplay cleared", pg.evaluate("history.state.params.autoplay") is False)

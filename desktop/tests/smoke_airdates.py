@@ -19,8 +19,7 @@ port). Takes a few seconds. Exit code 0 when every check passes.
 """
 import os
 import sys
-from datetime import datetime, timedelta
-from zoneinfo import ZoneInfo
+from datetime import date, timedelta
 
 from playwright.sync_api import sync_playwright
 
@@ -42,9 +41,8 @@ def check(name, ok, detail=""):
     print(("PASS " if ok else "FAIL ") + name + (f"  [{detail}]" if detail else ""))
 
 
-def season_payload(tz):
+def season_payload(today):
     """Episodes 1-6. 'Today'/'tomorrow' are in the page's own time zone."""
-    today = datetime.now(ZoneInfo(tz)).date()
     return {"episodes": [
         {"episode_number": 1, "name": "Pilot", "air_date": "2001-05-08",
          "overview": "First one."},
@@ -60,8 +58,12 @@ def season_payload(tz):
 def open_show(browser, tz):
     ctx = browser.new_context(timezone_id=tz)
     page = ctx.new_page()
+    # "Today" as the page sees it in this time zone. Asked of the browser,
+    # not Python: Windows' Python has no time-zone database (no tzdata).
+    y, m, d = page.evaluate("(() => { const t = new Date(); "
+                            "return [t.getFullYear(), t.getMonth() + 1, t.getDate()]; })()")
     page.add_init_script(TAURI_STUB)
-    season, today = season_payload(tz)
+    season, today = season_payload(date(y, m, d))
 
     def route(r):
         path = r.request.url.split("8790", 1)[1].split("?")[0]

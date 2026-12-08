@@ -38,3 +38,20 @@ The shell (the app window) was 34 MB and ~0% CPU in every scenario.
   polling.
 
 Raw rows: `%LOCALAPPDATA%\HomeMedia\logs\measure.csv` on the HTPC.
+
+## Home load: Continue Watching (v0.3.0 item 10, 2026-12-08)
+
+`scripts/measure_home.py` on the dev PC, against a copy of the user's DB
+(49 titles with progress, 9 cards; most titles are caught-up shows that
+still need a TMDB lookup to know whether a new episode aired). Cold = the
+copy's cached title details deleted first; warm = straight after. Three
+runs each, medians:
+
+| | Cold | Warm | TMDB requests (cold) |
+|---|---|---|---|
+| Old: one title at a time, plus IMDb id per show | 2,403 ms | 111 ms | 98 |
+| New: up to 4 at a time, no IMDb lookup | 1,016 ms | 59 ms | 49 |
+
+Cold is 2.4x as fast with half the requests; warm is faster too. The
+change stays. Each load now logs `continue watching: N titles, M TMDB
+fetches, X ms` in backend.log, for the HTPC.

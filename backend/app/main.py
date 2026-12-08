@@ -24,6 +24,7 @@ from app.tmdb import TmdbClient
 from app.torbox import TorboxClient
 from app.downloads import DownloadManager
 from app.mpv import MpvClient
+from app.hdr import HdrSwitcher, default_api
 from app.playback import PlaybackWatcher
 from app.trakt import TraktClient
 from app.routers.tmdb import router as tmdb_router
@@ -107,9 +108,16 @@ async def lifespan(app: FastAPI):
     app.state.mpv = MpvClient(mpv_path=_config.mpv_path)
     # Saves watch progress while mpv plays (started per play by /play). The
     # pusher is created further down, so it is looked up when needed.
+    # Switches the display to HDR for HDR videos (Windows only), and undoes
+    # a switch a crash left on.
+    hdr_api = default_api()
+    log.info("hdr: display switching %s", "available" if hdr_api else "unavailable")
+    app.state.hdr = HdrSwitcher(_config.db_path, hdr_api)
+    await asyncio.to_thread(app.state.hdr.recover)
     app.state.watcher = PlaybackWatcher(
         app.state.mpv, _config.db_path,
         get_pusher=lambda: getattr(app.state, "pusher", None),
+        hdr=app.state.hdr,
     )
     # Logged up front: a missing mpv otherwise only shows up as a failed
     # /play much later (it was never bundled before v0.2.2).

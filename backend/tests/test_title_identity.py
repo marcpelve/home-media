@@ -259,7 +259,7 @@ def test_continue_watching_uses_the_typed_lookup(tmp_path):
         async def title(self, tmdb_id):  # movie-first: must not be used
             return {"title": "Susanna tutta panna", "_type": "movie"}
 
-        async def title_typed(self, tmdb_id, media_type):
+        async def title_typed(self, tmdb_id, media_type, need_imdb=True):
             return {"name": "The Rookie" if media_type == "tv" else "Susanna",
                     "_type": media_type}
 

@@ -3044,6 +3044,7 @@ const SETTINGS = [
   { id: "playback", title: "Playback", sections: [
     { id: "playbutton-panel", title: "Play button", load: () => loadPlayButtonPanel() },
     { id: "playback-panel", title: "Fullscreen mode", load: () => loadPlaybackStatus() },
+    { id: "hdr-panel", title: "HDR", load: () => loadHdrPanel() },
   ] },
   { id: "language", title: "Language", sections: [
     { id: "language-panel", title: "Audio and subtitles", load: () => loadLanguagePanel() },
@@ -3389,6 +3390,31 @@ async function loadPlayButtonPanel() {
   panel.appendChild(el("p", "muted", "Sources (next to Play) and \u201cChoose source\u2026\u201d in a card's menu always open the list, with Download."));
   panel.appendChild(msg);
   showFallback(s.play_button || "top");
+}
+
+/* Settings > Playback > HDR (v0.3.0 item 11): switch the display to HDR for
+   HDR videos, like Kodi. The backend does it (app/hdr.py) and switches back
+   when playback stops. */
+async function loadHdrPanel() {
+  const panel = document.getElementById("hdr-panel");
+  if (!panel) return;
+  let s;
+  try { s = await api("/settings"); }
+  catch (e) { panel.innerHTML = '<h2>HDR</h2><p class="muted">Status unavailable.</p>'; return; }
+  if (!document.getElementById("hdr-panel")) return;
+  panel.innerHTML = '<h2>HDR</h2>';
+  const msg = el("p", "muted", "");
+  panel.appendChild(choiceButtons(
+    [{ value: "1", label: "Switch to HDR for HDR videos" }, { value: "", label: "Leave the display as it is" }],
+    s.hdr_auto_switch === false ? "" : "1",
+    async (v) => {
+      try { await putSettings({ hdr_auto_switch: v }); msg.textContent = "Saved."; return true; }
+      catch (e) { msg.textContent = "Couldn't save: " + e.message; return false; }
+    }));
+  panel.appendChild(el("p", "muted",
+    "Turns Windows HDR on for the display the video plays on, and off again when it stops. " +
+    "If Windows HDR is already on, it's left alone."));
+  panel.appendChild(msg);
 }
 
 /* Settings > Language: audio and subtitle languages (v0.3.0 item 4). The

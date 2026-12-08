@@ -59,6 +59,7 @@ class PlaybackWatcher:
         poll_s: float = POLL_S,
         save_every_s: float = SAVE_EVERY_S,
         load_give_up_s: float = LOAD_GIVE_UP_S,
+        hdr=None,
     ) -> None:
         self._client = client
         self._db_path = db_path
@@ -76,6 +77,11 @@ class PlaybackWatcher:
         self._last_saved_pos: float | None = None
         self._paused = False
         self._started_at = 0.0
+        # HdrSwitcher (app/hdr.py) or None: switches the display to HDR for
+        # an HDR file once it plays, and back when the session ends.
+        self._hdr = hdr
+        self._hdr_checked = False
+        self._hdr_tries = 0
 
     @staticmethod
     def _blank_state() -> dict:
@@ -111,6 +117,8 @@ class PlaybackWatcher:
             self._last_saved_pos = None
             self._paused = False
             self._started_at = time.monotonic()
+            self._hdr_checked = False
+            self._hdr_tries = 0
             stop_evt = threading.Event()
             self._stop_evt = stop_evt
             self._thread = threading.Thread(
@@ -182,6 +190,7 @@ class PlaybackWatcher:
                 self._finish(session, playing=False, ended=True,
                              error="Couldn't play this file")
             return
+        self._check_hdr()
         paused = bool(st.get("pause"))
         if paused and not self._paused:
             self._save(session)
@@ -190,6 +199,38 @@ class PlaybackWatcher:
         if tp is not None and (self._last_saved_pos is None
                                or abs(tp - self._last_saved_pos) >= self._save_every_s):
             self._save(session)
+
+    def _check_hdr(self) -> None:
+        """Once per session, after the first frame: hand the video's transfer
+        and mpv's display to the HDR switcher. video-params can lag the first
+        position by a poll or two, so a few tries. The transfer is read from
+        the whole video-params map (its key is "gamma"; "transfer" is
+        accepted too), and the display separately, so one missing property
+        can't hide the other. Every outcome is logged."""
+        if self._hdr is None or self._hdr_checked:
+            return
+        self._hdr_tries += 1
+        transfer = names = None
+        try:
+            params = self._client.get_property("video-params") or {}
+            transfer = params.get("gamma") or params.get("transfer")
+        except MpvError as e:
+            params = {"error": str(e)}
+        try:
+            names = self._client.get_property("display-names") or []
+        except MpvError:
+            names = []
+        if transfer is None and self._hdr_tries < 5:
+            return
+        self._hdr_checked = True
+        display = names[0] if names else None
+        if transfer is None:
+            log.info("hdr: mpv reported no transfer for this video (video-params keys: %s)",
+                     sorted(params)[:20] if isinstance(params, dict) else params)
+        try:
+            self._hdr.video_loaded(transfer, display)
+        except Exception as e:  # never let HDR break progress tracking
+            log.warning("hdr check failed: %s", e)
 
     def _save(self, session: PlaybackSession, final: bool = False) -> None:
         pos = self._last_pos
@@ -233,6 +274,8 @@ class PlaybackWatcher:
         if self._stop_evt is not None:
             self._stop_evt.set()
         self._state.update(playing=playing, ended=ended, error=error)
+        if self._hdr is not None:
+            self._hdr.restore()  # only undoes a switch this app made
 
 
 def _describe(s: PlaybackSession) -> str:
