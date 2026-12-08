@@ -690,6 +690,7 @@ responsive on low-end hardware (the HTPC). Every item is judged against that.
 | 21 | Browser tests run in build-test.bat | Testing | S-M |
 | 22 | Sync "Remove from Continue Watching" | Reliability | M |
 | 23 | Lightweight check: resource baseline v0.2.6 vs v0.3.0 | Release gate | S |
+| 24 | Update bubble at startup (fix, amber, version, 12 h re-check) | Settings | S |
 
 ### 17.2 Decisions (user, 2026-12-07)
 - Play button (Settings -> Playback): "Play the top source" (default) or
@@ -716,6 +717,12 @@ responsive on low-end hardware (the HTPC). Every item is judged against that.
   (a PC can't trigger DV mode anyway). mpv's gpu-next converts DV profiles
   5/8, so the check is colours, not a DV badge.
 
+- Update bubble (item 24, added 2026-12-07): the startup check exists but
+  never shows anything; fix it, show it amber with the version, and re-check
+  every 12 hours.
+- Baseline (item 23, first half): taken on the HTPC on v0.2.6, recorded in
+  docs/perf-baseline.md.
+
 ### 17.3 Out of scope for 0.3.0
 Autoplay of the next episode (the user will design it separately),
 watchlist, refresh-rate switching, external subtitle download, syncing
@@ -725,8 +732,8 @@ settings between PCs.
 scripts\build-test.bat)
 - Before round 1: 23, the v0.2.6 baseline on the HTPC.
 - Round 1, foundations: 6 + 17, 3, 8 + 18, 7 + 15 + 20 + 16.
-- Round 2, settings + playback flow: 21 first, then 12, 14, 2, 9, 13, 1, 4,
-  5 + 19. Items 14, 13 and 1 all change the source list, in that order.
+- Round 2, settings + playback flow: 21 first, then 12 + 24, 14, 2, 9, 13,
+  1, 4, 5 + 19. Items 14, 13 and 1 all change the source list, in that order.
 - Round 3: 10, 22, 11, then 23 again on the release candidate (going over
   +15% memory or +2 points CPU triggers an investigation before release).
 - Then the release: bump to 0.3.0 (AGENTS.md, "Releasing and wrapping up").

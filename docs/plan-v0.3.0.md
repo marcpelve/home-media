@@ -27,7 +27,7 @@ Effort: **S** < 1 hr · **M** a few hours · **L** a day or more.
 |------|-------|
 | Before round 1 | 23 (v0.2.6 resource baseline on the HTPC) |
 | Round 1, foundations | 6 + 17, 3, 8 + 18, 7 + 15 + 20 + 16 |
-| Round 2, settings + playback flow | 21, 12, 14, 2, 9, 13, 1, 4, 5 + 19 |
+| Round 2, settings + playback flow | 21, 12 + 24, 14, 2, 9, 13, 1, 4, 5 + 19 |
 | Round 3 | 10, 22, 11, 23 (release-candidate check) |
 | Release | bump to 0.3.0 (AGENTS.md, "Releasing and wrapping up") |
 
@@ -736,6 +736,33 @@ an event per frame, which is heavier, not lighter.
   - "Choose source…" still offers Download.
 - **Depends on / touches:** 12 (panel), 2 (cache), 13 (reporter), 14
   (list focus). Extends `smoke_context_menu.py` (menu items).
+
+### 24. Update bubble at startup · S (added 2026-12-07)
+- **Now:** `checkForUpdateOnStartup` (`main.js` L437-443) sets
+  `updateAvailable = (update === true)`, but the shell's `check_for_update`
+  returns `Option<UpdateInfo>` (`{version, notes}` or null), so the bubble
+  never shows. The Settings button's `checkForUpdate` (L2571) handles the
+  result correctly, which is why updating from Settings works (0.2.5 → 0.2.6
+  confirmed on the HTPC). Errors are swallowed. The bubble is styled blue
+  (`.svc-dot-update`, `styles.css` L627).
+- **Change:**
+  - `updateAvailable` holds the update object or null; the tip says
+    "Home Media <version> is ready to install" with "Open Settings".
+  - **Amber**, as the user asked (the problem dots are amber too; the tip
+    text tells them apart).
+  - Re-check every 12 hours, so a PC left on for days still learns about a
+    release (one HTTPS request each time).
+  - A failed check is logged with `console.warn`.
+- **Edge cases:** offline → no bubble, a warning. The fix only takes effect
+  from the version that ships it: 0.2.6 won't announce 0.3.0 (install it
+  from Settings).
+- **Tests:** browser (faked, Tauri stub): `{version: "9.9.9"}` → an amber
+  dot whose tip names 9.9.9; null → no dot; a rejected invoke → no dot and a
+  warning; the 12 h timer re-checks (fake timers or a shortened interval).
+- **User check:** none until a release after 0.3.0 exists; then the bubble
+  appears at startup.
+- **Depends on / touches:** 12 (renderServiceStatus also paints the rail's
+  problem dots).
 
 ## Round 2, part B, and round 3
 
