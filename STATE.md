@@ -731,6 +731,13 @@ Full design: PLAN.md. This file tracks multi-session progress.
   so Now Playing never leaves; the source list doesn't take keyboard focus
   (the detail page's handlers keep it and swallow arrows/Enter); downloads
   with the same torrent file name append into one file.
+- (2026-12-07) v0.3.0 baseline: scripts/measure.ps1 (PR #17) run on the
+  HTPC on v0.2.6, results in docs/perf-baseline.md (idle ~590 MB total,
+  WebView2 ~480 MB; the backend uses ~5% CPU while downloading). The user
+  updated the HTPC 0.2.5 -> 0.2.6 with the in-app updater without problems,
+  and noticed the startup update bubble never appears: checkForUpdateOnStartup
+  compares the result to `true`, but check_for_update returns the update's
+  details or null. Added as item 24 (fix, amber, version, 12 h re-check).
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 

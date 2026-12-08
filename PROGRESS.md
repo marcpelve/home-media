@@ -127,7 +127,7 @@ Design: PLAN.md  ·  Detailed log: STATE.md  ·  Latest handoff: HANDOFF.md  · 
 ## v0.3.0 (planned 2026-12-07; PLAN.md S17, docs/plan-v0.3.0.md)
 
 Before round 1:
-- [ ] 23 Resource baseline on v0.2.6 (HTPC: idle, browsing, playing, downloading)
+- [x] 23 Resource baseline on v0.2.6 (HTPC; docs/perf-baseline.md)
 
 Round 1, foundations:
 - [ ] 6 Progress tracking in the backend + mpv command lock
@@ -143,6 +143,7 @@ Round 1, foundations:
 Round 2, settings + playback flow:
 - [ ] 21 Browser tests run in build-test.bat
 - [ ] 12 Settings screen in categories
+- [ ] 24 Update bubble at startup (fix, amber, version, 12 h re-check)
 - [ ] 14 Keyboard focus in the source list
 - [ ] 2 Source cache (30 min, strictly per title)
 - [ ] 9 Torbox "not cached" expires
