@@ -39,6 +39,35 @@ The shell (the app window) was 34 MB and ~0% CPU in every scenario.
 
 Raw rows: `%LOCALAPPDATA%\HomeMedia\logs\measure.csv` on the HTPC.
 
+## v0.3.0 release candidate on the HTPC (DESKTOP-38VFT36), 2026-12-08
+
+Same script and scenarios as the baseline; local build of release/v0.3.0
+with the same pinned mpv as 0.2.6 (shinchiro 20261111), installed over
+0.2.6. Averages over 60 s, peaks in brackets; change against 0.2.6 after
+the arrow.
+
+| Scenario | Total WS MB | Total Private MB | Total CPU % | WebView2 WS MB | Backend WS MB | Backend CPU % | mpv WS MB | mpv CPU % |
+|---|---|---|---|---|---|---|---|---|
+| Idle | 571 (635) → -3.5% | 315 (380) | 0.09 (1.2) → +0.03 | 446 | 90 | 0.04 | - | - |
+| Browsing | 914 (1039) → +0.6% | 632 (747) | 2.4 (13.0) → +0.2 | 775 (903) | 105 (115) | 1.3 (11.4) | - | - |
+| Playing an episode | 1182 (1202) → -5.0% | 871 (891) | 2.1 (3.6) → -0.9 | 450 | 107 | 0.13 (1.0) | 591 | 1.8 |
+| Downloading | 663 (812) → +6.7% | 391 (540) | 6.6 (9.2) → +1.6 | 513 | 116 (118) | 6.4 (9.2) | - | - |
+
+**Gate (+15% memory, +2 points CPU): passed in every scenario.**
+
+- **Playing is lighter:** the backend's CPU fell from 0.45% (peaks 5.8%) to
+  0.13% (peaks 1.0%) now that it tracks progress itself instead of the
+  webview polling it (item 6).
+- **Downloading CPU rose 1.6 points** (backend 4.9 -> 6.4%) where item 20
+  was expected to lower it. Still under the threshold. The script doesn't
+  record download speed, and TLS/HTTP work scales with throughput, so the
+  two runs aren't directly comparable: to check item 20 properly, log
+  bytes per second next to CPU (a measure.ps1 improvement for next time).
+- **The backend grew 15-23 MB in every scenario** (76 -> 90 MB idle): the
+  source cache, the playback watcher, the HDR switcher. Watch it in the
+  next release; the total is what the gate checks.
+- The 0.2.6 and 0.3.0 rows are both in `measure.csv` on the HTPC.
+
 ## Home load: Continue Watching (v0.3.0 item 10, 2026-12-08)
 
 `scripts/measure_home.py` on the dev PC, against a copy of the user's DB

@@ -806,6 +806,11 @@ Full design: PLAN.md. This file tracks multi-session progress.
   pinned mpv (MPV_SOURCE) so the HTPC resource check against the 0.2.6
   baseline compares like with like; the local installer goes on the HTPC
   for measure.ps1 (item 23). The tag waits for that check.
+- (2026-12-08) 0.3.0 resource check on the HTPC passed (item 23): total
+  memory idle -3.5%, browsing +0.6%, playing -5.0%, downloading +6.7%;
+  CPU +0.03, +0.2, -0.9, +1.6 points. Playing is lighter (backend 0.45 ->
+  0.13% CPU). Downloading CPU rose rather than fell (speed not recorded);
+  the backend is 15-23 MB larger. Details in docs/perf-baseline.md.
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 
