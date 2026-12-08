@@ -28,10 +28,62 @@ _WHITELIST = {
     "drive_client_secret",
     "drive_root_folder_id",
     "playback_mode",
+    # The Play button (v0.3.0 item 1): "top" plays the top source, "list"
+    # always opens the source list; if the top source fails, "list" opens
+    # the list and "next" tries the next sources (up to 3).
+    "play_button",
+    "play_fallback",
+    # Languages (item 4): ISO 639-1 codes from LANGUAGES, and "1"/"" for
+    # original-language audio on non-English titles.
+    "audio_lang",
+    "sub_lang",
+    "prefer_original_audio",
     # "1" hides the top-bar Trakt reminder (Trakt is an optional one-time
     # history import); "" shows it again.
     "trakt_dot_dismissed",
 }
+
+
+PLAY_BUTTON = {"top", "list"}
+PLAY_FALLBACK = {"list", "next"}
+# The short list offered in Settings > Language (the user asked for a short
+# one). mpv matches 2- and 3-letter codes alike.
+LANGUAGES = [
+    ("en", "English"), ("es", "Spanish"), ("fr", "French"), ("de", "German"),
+    ("it", "Italian"), ("pt", "Portuguese"), ("ja", "Japanese"), ("ko", "Korean"),
+    ("zh", "Chinese"), ("hi", "Hindi"), ("ru", "Russian"),
+]
+LANGUAGE_CODES = {code for code, _ in LANGUAGES}
+DEFAULTS = {
+    "play_button": "top",
+    "play_fallback": "list",
+    "audio_lang": "en",
+    "sub_lang": "en",
+    "prefer_original_audio": "1",
+}
+_CHOICES = {
+    "play_button": PLAY_BUTTON,
+    "play_fallback": PLAY_FALLBACK,
+    "audio_lang": LANGUAGE_CODES,
+    "sub_lang": LANGUAGE_CODES,
+    "prefer_original_audio": {"1", ""},
+}
+
+
+def choice(settings: dict, key: str) -> str:
+    """A choice setting's stored value, or its default if unset or unknown."""
+    val = settings.get(key)
+    return val if val in _CHOICES[key] else DEFAULTS[key]
+
+
+def language_settings(db_path: str) -> dict:
+    """audio_lang, sub_lang and prefer_original_audio (bool), with defaults."""
+    stored = {k: _get_setting(db_path, k) for k in ("audio_lang", "sub_lang", "prefer_original_audio")}
+    return {
+        "audio_lang": choice(stored, "audio_lang"),
+        "sub_lang": choice(stored, "sub_lang"),
+        "prefer_original_audio": choice(stored, "prefer_original_audio") == "1",
+    }
 
 
 def _db_path(request: Request) -> str:
@@ -108,6 +160,12 @@ def view(db_path: str) -> dict:
                           if settings.get("playback_mode") in PLAYBACK_MODES
                           else DEFAULT_MODE),
         "trakt_dot_dismissed": settings.get("trakt_dot_dismissed") == "1",
+        "play_button": choice(settings, "play_button"),
+        "play_fallback": choice(settings, "play_fallback"),
+        "audio_lang": choice(settings, "audio_lang"),
+        "sub_lang": choice(settings, "sub_lang"),
+        "prefer_original_audio": choice(settings, "prefer_original_audio") == "1",
+        "languages": [{"code": c, "name": n} for c, n in LANGUAGES],
         "sync": {
             "last_sync": last_sync,
             "pending_count": pending_push_count(db_path),
@@ -130,6 +188,10 @@ def update(db_path: str, updates: dict) -> dict:
     if "playback_mode" in updates and updates["playback_mode"] not in PLAYBACK_MODES:
         raise ValueError(
             "playback_mode must be one of: " + ", ".join(PLAYBACK_MODES))
+
+    for key, allowed in _CHOICES.items():
+        if key in updates and updates[key] not in allowed:
+            raise ValueError(f"{key} must be one of: " + ", ".join(sorted(a or "''" for a in allowed)))
 
     for key, value in updates.items():
         if key in _WHITELIST:

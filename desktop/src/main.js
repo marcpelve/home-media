@@ -2574,9 +2574,12 @@ function stepSelect(el, delta) {
    by id and does nothing when the panel isn't on screen. */
 const SETTINGS = [
   { id: "playback", title: "Playback", sections: [
+    { id: "playbutton-panel", title: "Play button", load: () => loadPlayButtonPanel() },
     { id: "playback-panel", title: "Fullscreen mode", load: () => loadPlaybackStatus() },
   ] },
-  { id: "language", title: "Language", sections: [] },
+  { id: "language", title: "Language", sections: [
+    { id: "language-panel", title: "Audio and subtitles", load: () => loadLanguagePanel() },
+  ] },
   { id: "accounts", title: "Accounts", sections: [
     { id: "torbox-panel", title: "Torbox", load: () => loadTorboxStatus() },
     { id: "tmdb-panel", title: "TMDB", load: () => loadTmdbStatus() },
@@ -2729,6 +2732,125 @@ function settingsKeydown(e) {
   }
   if (k === "ArrowLeft" || k === "Backspace" || k === "Escape") { take(); focusSettingsRail(); return; }
   if (k === "Enter" || k === " ") { e.stopPropagation(); return; } // the button's own click
+}
+
+// PUT one or more settings; returns the refreshed settings view.
+function putSettings(body) {
+  return api("/settings", { method: "PUT", headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify(body) });
+}
+
+// A row of buttons for one choice setting, like the fullscreen modes:
+// the chosen one is solid, the others ghost. Buttons are updated in place so
+// keyboard focus stays on the one pressed. onChange(value) saves.
+function choiceButtons(options, current, onChange) {
+  const wrap = el("div", "mode-list");
+  const paint = (v) => wrap.querySelectorAll("[data-value]").forEach((b) =>
+    b.classList.toggle("btn-ghost", b.dataset.value !== v));
+  for (const o of options) {
+    const b = el("button", "btn", o.label);
+    b.dataset.value = o.value;
+    b.addEventListener("click", async () => {
+      if (b.dataset.value === wrap.dataset.value) return;
+      if (await onChange(o.value) !== false) { wrap.dataset.value = o.value; paint(o.value); }
+    });
+    wrap.appendChild(b);
+  }
+  wrap.dataset.value = current;
+  paint(current);
+  return wrap;
+}
+
+/* Settings > Playback: what the Play button does (v0.3.0 item 1). */
+const PLAY_BUTTON_INFO = [
+  { value: "top", label: "Play the top source" },
+  { value: "list", label: "Always show the source list" },
+];
+const PLAY_FALLBACK_INFO = [
+  { value: "list", label: "Open the source list" },
+  { value: "next", label: "Try the next source (up to 3)" },
+];
+
+async function loadPlayButtonPanel() {
+  const panel = document.getElementById("playbutton-panel");
+  if (!panel) return;
+  let s;
+  try { s = await api("/settings"); }
+  catch (e) { panel.innerHTML = '<h2>Play button</h2><p class="muted">Status unavailable.</p>'; return; }
+  if (!document.getElementById("playbutton-panel")) return;
+  panel.innerHTML = '<h2>Play button</h2>';
+  const msg = el("p", "muted", "");
+  const fallback = el("div", "set-sub");
+  fallback.appendChild(el("p", "set-label", "If it fails"));
+  const save = async (body) => {
+    try {
+      await putSettings(body);
+      msg.textContent = "Saved.";
+      if (typeof refreshPlayPrefs === "function") refreshPlayPrefs();
+      return true;
+    } catch (e) {
+      msg.textContent = "Couldn't save: " + e.message;
+      return false;
+    }
+  };
+  const showFallback = (mode) => { fallback.style.display = mode === "top" ? "" : "none"; };
+  panel.appendChild(choiceButtons(PLAY_BUTTON_INFO, s.play_button || "top", async (v) => {
+    const ok = await save({ play_button: v });
+    if (ok) showFallback(v);
+    return ok;
+  }));
+  fallback.appendChild(choiceButtons(PLAY_FALLBACK_INFO, s.play_fallback || "list",
+    (v) => save({ play_fallback: v })));
+  panel.appendChild(fallback);
+  panel.appendChild(el("p", "muted", "Sources (next to Play) and \u201cChoose source\u2026\u201d in a card's menu always open the list, with Download."));
+  panel.appendChild(msg);
+  showFallback(s.play_button || "top");
+}
+
+/* Settings > Language: audio and subtitle languages (v0.3.0 item 4). The
+   backend sets them in mpv on every /play. */
+async function loadLanguagePanel() {
+  const panel = document.getElementById("language-panel");
+  if (!panel) return;
+  let s;
+  try { s = await api("/settings"); }
+  catch (e) { panel.innerHTML = '<h2>Audio and subtitles</h2><p class="muted">Status unavailable.</p>'; return; }
+  if (!document.getElementById("language-panel")) return;
+  const langs = s.languages || [{ code: "en", name: "English" }];
+  panel.innerHTML = '<h2>Audio and subtitles</h2>';
+  const msg = el("p", "muted", "Applies from the next video you play.");
+  const save = async (body) => {
+    try { await putSettings(body); msg.textContent = "Saved. Applies from the next video you play."; return true; }
+    catch (e) { msg.textContent = "Couldn't save: " + e.message; return false; }
+  };
+  const select = (id, label, key) => {
+    const row = el("label", "set-field");
+    row.appendChild(el("span", "set-label", label));
+    const sel = document.createElement("select");
+    sel.id = id;
+    for (const l of langs) {
+      const o = document.createElement("option");
+      o.value = l.code; o.textContent = l.name;
+      sel.appendChild(o);
+    }
+    sel.value = s[key] || "en";
+    let saved = sel.value;
+    sel.addEventListener("change", async () => {
+      if (await save({ [key]: sel.value })) saved = sel.value; else sel.value = saved;
+    });
+    row.appendChild(sel);
+    panel.appendChild(row);
+  };
+  select("lang-audio", "Audio language", "audio_lang");
+  select("lang-sub", "Subtitle language", "sub_lang");
+  panel.appendChild(el("p", "set-label", "Original audio for titles not in your audio language"));
+  panel.appendChild(choiceButtons(
+    [{ value: "1", label: "On: original audio, with subtitles" }, { value: "", label: "Off: always your audio language" }],
+    s.prefer_original_audio === false ? "" : "1",
+    (v) => save({ prefer_original_audio: v })));
+  panel.appendChild(el("p", "muted",
+    "Subtitles show only when the audio isn't in your subtitle language. Forced subtitles (signs, foreign lines) always show."));
+  panel.appendChild(msg);
 }
 
 /* Settings > Storage: the downloads folder and the space it uses. */

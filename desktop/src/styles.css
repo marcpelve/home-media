@@ -477,6 +477,18 @@ select.focused { outline: 2px solid #fff; outline-offset: 2px; }
   align-items: start;
 }
 .settings .btn:focus-visible { outline: none; box-shadow: 0 0 0 3px #fff; }
+.set-label { display: block; font-size: 13px; color: var(--muted); margin: 14px 0 6px; }
+.set-field { display: block; }
+.set-field select {
+  width: 100%;
+  background: #14141c;
+  color: var(--text);
+  border: 1px solid #2c2c36;
+  border-radius: 8px;
+  padding: 8px 10px;
+  font: inherit;
+}
+.set-field select.focused, .set-field select:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 .trakt-panel {
   border: 1px solid #2a2a35;
   border-radius: 12px;

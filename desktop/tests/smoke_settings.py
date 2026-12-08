@@ -8,6 +8,8 @@ controls, Left/Backspace return to the rail and Backspace on the rail goes
 back; typing "s" in a text field stays in the field; a top-bar dot's "Open
 Settings" lands on the right category with the panel highlighted; problem
 dots flag their category on the rail; the last category is reopened. The
+Play button panel (item 1) and the Language panel (item 4) save the right
+keys, and "If it fails" only shows for "Play the top source". The
 update bubble: an update shows an amber dot naming the version, none or a
 failed check shows nothing (a failure logs a warning), and the check runs
 again after 12 hours.
@@ -57,7 +59,11 @@ def open_app(browser, update="null", tmdb_ok=True, drive_reconnect=False, clock=
     """Load Home with fakes. Returns (page, gets, warnings); gets lists every
     GET path (with its query string) in order."""
     page = browser.new_page(viewport={"width": 1400, "height": 900})
-    gets, warnings, errors = [], [], []
+    gets, warnings, errors, puts = [], [], [], []
+    settings = {"playback_mode": "exclusive", "play_button": "top", "play_fallback": "list",
+                "audio_lang": "en", "sub_lang": "en", "prefer_original_audio": True,
+                "languages": [{"code": "en", "name": "English"}, {"code": "es", "name": "Spanish"},
+                              {"code": "ja", "name": "Japanese"}]}
     page.on("console", lambda m: warnings.append(m.text) if m.type == "warning" else None)
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.add_init_script(TAURI_STUB % update)
@@ -78,7 +84,11 @@ def open_app(browser, update="null", tmdb_ok=True, drive_reconnect=False, clock=
         if path == "/drive/status":
             return r.fulfill(json={"connected": True, "needs_reconnect": drive_reconnect})
         if path == "/settings":
-            return r.fulfill(json={"playback_mode": "exclusive"})
+            if r.request.method == "PUT":
+                body = r.request.post_data_json
+                puts.append(body)
+                settings.update(body)
+            return r.fulfill(json=settings)
         if path == "/config":
             body = {"download_dir": "C:\\HM\\downloads", "poster_dir": "C:\\HM\\posters",
                     "log_dir": "C:\\HM\\logs"}
@@ -95,6 +105,7 @@ def open_app(browser, update="null", tmdb_ok=True, drive_reconnect=False, clock=
     page.goto(FRONTEND)
     page.wait_for_selector("#power")
     page._errors = errors
+    page._puts = puts
     return page, gets, warnings
 
 
@@ -121,7 +132,8 @@ def main():
         check("five categories", cats == ["playback", "language", "accounts", "storage", "about"], cats)
         check("opens on Playback", active_cat(page) == "playback", active_cat(page))
         check("focus on the rail", focused(page) == "cat:playback", focused(page))
-        check("Playback shows its section", page.locator("#playback-panel .mode-list .btn").count() == 2)
+        check("Playback shows its sections", page.locator("#playback-panel .mode-list .btn").count() == 2
+              and page.locator("#playbutton-panel .btn").count() == 4)
         check("Playback doesn't walk /config", not any(g.startswith("/config") for g in gets),
               [g for g in gets if g.startswith("/config")])
         check("Playback doesn't load the account panels",
@@ -204,6 +216,62 @@ def main():
         check("Left edits, focus stays in the field", focused(page) == "probe", focused(page))
         page.keyboard.press("Escape")
         check("Escape leaves the field for the rail", focused(page) == "cat:playback", focused(page))
+        page.close()
+
+        # --- Play button and Language panels --------------------------------
+        page, gets, _ = open_app(browser)
+        page.evaluate("navPush('settings', {cat: 'playback'})")
+        page.wait_for_selector("#playbutton-panel .btn")
+        labels = page.eval_on_selector_all("#playbutton-panel .btn:not(.btn-ghost)", "els => els.map(e => e.textContent)")
+        check("Play button defaults: top source, open the list",
+              labels == ["Play the top source", "Open the source list"], labels)
+        page.keyboard.press("ArrowRight")
+        page.keyboard.press("ArrowDown")
+        check("Down reaches the second choice", focused(page) == "Always show the source list", focused(page))
+        page.keyboard.press("Enter")
+        page.wait_for_timeout(300)
+        check("Always show the list saves play_button=list", page._puts[-1:] == [{"play_button": "list"}], page._puts)
+        check("If it fails is hidden for the list",
+              not page.locator("#playbutton-panel .set-sub").is_visible())
+        page.keyboard.press("ArrowDown")
+        check("Down skips the hidden choices",
+              focused(page) == "Exclusive fullscreen", focused(page))
+        page.keyboard.press("ArrowUp")
+        page.keyboard.press("ArrowUp")
+        page.keyboard.press("Enter")
+        page.wait_for_timeout(300)
+        page.keyboard.press("ArrowDown")
+        page.keyboard.press("ArrowDown")
+        page.keyboard.press("ArrowDown")
+        check("If it fails shows again for top", focused(page) == "Try the next source (up to 3)", focused(page))
+        page.keyboard.press("Enter")
+        page.wait_for_timeout(300)
+        check("fallback saves play_fallback=next",
+              page._puts[-2:] == [{"play_button": "top"}, {"play_fallback": "next"}], page._puts)
+
+        page.keyboard.press("Escape")
+        page.keyboard.press("ArrowDown")
+        page.wait_for_selector("#lang-audio")
+        check("Language category", active_cat(page) == "language", active_cat(page))
+        controls = page.evaluate("settingsPaneControls().map(e => e.id || e.textContent)")
+        check("Language: two lists and the original-audio choice",
+              controls[:2] == ["lang-audio", "lang-sub"] and len(controls) == 4, controls)
+        page.keyboard.press("ArrowRight")
+        check("Right enters at Audio language", focused(page) == "lang-audio", focused(page))
+        page.keyboard.press("ArrowRight")
+        page.wait_for_timeout(300)
+        check("Right on a list picks the next language", page._puts[-1:] == [{"audio_lang": "es"}], page._puts)
+        page.keyboard.press("ArrowDown")
+        page.keyboard.press("ArrowRight")
+        page.keyboard.press("ArrowRight")
+        page.wait_for_timeout(300)
+        check("Subtitle language saves", page._puts[-2:] == [{"sub_lang": "es"}, {"sub_lang": "ja"}], page._puts)
+        page.keyboard.press("ArrowDown")
+        page.keyboard.press("ArrowDown")
+        page.keyboard.press("Enter")
+        page.wait_for_timeout(300)
+        check("Original audio Off saves ''", page._puts[-1:] == [{"prefer_original_audio": ""}], page._puts)
+        check("no page errors (panels)", not page._errors, page._errors)
         page.close()
 
         # --- Problem dots -> categories, deep link ---------------------------

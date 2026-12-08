@@ -11,10 +11,20 @@ When /play names the title (title_id, type, season, episode), the backend's
 playback watcher (app/playback.py) saves progress and notices the end of the
 file; /play/position then reports the watcher's state, including "ended",
 without touching the pipe. /play/progress stays for older frontends.
+
+Every /play also sets mpv's audio and subtitle languages for the file
+(playback_languages): English audio and subtitles by default, the title's
+original language first when it isn't English and "prefer original audio"
+is on.
 """
 
 from __future__ import annotations
 
+import json
+import logging
+import sqlite3
+
+import anyio
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
@@ -22,10 +32,17 @@ from app import watch
 from app.display import app_screen_index
 from app.mpv import MpvClient, MpvError
 from app.playback import COMPLETE_FRACTION, PlaybackSession, PlaybackWatcher
-from app.routers.settings import playback_mode
+from app.routers.settings import language_settings, playback_mode
 from app.sync import push_key_for
 
 router = APIRouter(prefix="/play", tags=["play"])
+log = logging.getLogger("app.play")
+
+# TMDB's code for Cantonese is "cn" (not ISO); Cantonese tracks are tagged
+# yue or as Chinese.
+_TMDB_LANG = {"cn": ["zh", "yue"]}
+# How long /play waits for TMDB when a title's details aren't cached yet.
+_LOOKUP_TIMEOUT_S = 3.0
 
 
 class PlayRequest(BaseModel):
@@ -67,6 +84,69 @@ def _target(req: PlayRequest) -> str:
     return target
 
 
+def _cached_original_language(db_path: str, tmdb_id: int, media_type: str) -> str | None:
+    """original_language from the cached details, however old: a title's
+    original language never changes, and the detail page cached it before
+    Play was pressed."""
+    prefix = "tv" if media_type == "tv" else "movie"
+    conn = sqlite3.connect(db_path)
+    try:
+        row = conn.execute("SELECT payload FROM tmdb_cache WHERE path = ?",
+                           (f"{prefix}/{tmdb_id}",)).fetchone()
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+    if row is None:
+        return None
+    try:
+        return json.loads(row[0]).get("original_language")
+    except (ValueError, AttributeError):
+        return None
+
+
+def _fetched_original_language(tmdb_client, tmdb_id: int, media_type: str) -> str | None:
+    """Ask TMDB (through its cache) from this worker thread, briefly."""
+    if tmdb_client is None:
+        return None
+
+    async def lookup():
+        with anyio.fail_after(_LOOKUP_TIMEOUT_S):
+            return await tmdb_client.title_typed(tmdb_id, media_type)
+
+    data = anyio.from_thread.run(lookup)
+    return (data or {}).get("original_language")
+
+
+def playback_languages(db_path: str, tmdb_client, title_id: int | None,
+                       media_type: str | None) -> dict:
+    """{"alang": [...], "slang": [...]} for the title about to play.
+
+    Audio: [original, audio_lang] when "prefer original audio" is on and the
+    title's original language isn't audio_lang, else [audio_lang].
+    Subtitles: [sub_lang]; mpv's subs-with-matching-audio=forced keeps them
+    off when the audio is already in that language. Never blocks playback:
+    an unknown title, no TMDB key, offline or a slow TMDB all give the
+    default languages.
+    """
+    prefs = language_settings(db_path)
+    audio, subs = prefs["audio_lang"], prefs["sub_lang"]
+    alang = [audio]
+    if prefs["prefer_original_audio"] and title_id is not None and media_type in ("movie", "tv"):
+        original = _cached_original_language(db_path, title_id, media_type)
+        if original is None:
+            try:
+                original = _fetched_original_language(tmdb_client, title_id, media_type)
+            except Exception as e:  # offline, no key, timeout, not in a worker thread
+                log.info("original language of %s:%s unknown (%s); playing %s audio",
+                         media_type, title_id, type(e).__name__, audio)
+                original = None
+        if original and original != "xx" and original != audio:
+            first = _TMDB_LANG.get(original, [original])
+            alang = first + [audio]
+    return {"alang": alang, "slang": [subs]}
+
+
 def _safe_position(client: MpvClient) -> dict:
     try:
         return client.read_position()
@@ -87,6 +167,14 @@ def play(req: PlayRequest, request: Request):
     # playback mode chosen in Settings.
     client.ensure_running(screen=app_screen_index(),
                           mode=playback_mode(request.app.state.db_path))
+    langs = playback_languages(request.app.state.db_path,
+                               getattr(request.app.state, "tmdb_client", None),
+                               req.title_id, req.type)
+    refused = client.set_track_prefs(langs["alang"], langs["slang"])
+    if refused:
+        log.warning("mpv refused %s; track choice may differ", ", ".join(refused))
+    log.info("languages for %s:%s: audio %s, subtitles %s", req.type, req.title_id,
+             ",".join(langs["alang"]), ",".join(langs["slang"]))
     client.play(target)
     # Resume: seek to the saved position. A seek before the file loads is a
     # no-op in mpv, so wait for it to load first.
