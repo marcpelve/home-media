@@ -45,14 +45,18 @@ key** (or Shift+F10), or **holding Enter for about 1.4 seconds**; a red bar
 fills across the card while you hold. A short Enter press still plays or
 opens the card, when you let go of the key.
 
-- **A movie:** Play, Open details, Mark watched / Unmark watched.
+- **A movie:** Play, Choose source…, Download, Open details, Mark watched /
+  Unmark watched.
 - **A show:** Open details, Mark show watched / Unmark show watched. On
-  Continue Watching it also has Play (the next episode).
+  Continue Watching it also has Play (the next episode), Choose source… and
+  Download.
 - **Continue Watching** cards also have **Remove from Continue Watching**.
   This syncs to your other PCs through Drive; the title comes back (on every
   PC) when you watch something in it again.
-- **An episode** (on a show's page): Play, Mark / Unmark episode watched,
-  Mark watched up to here, Mark / Unmark season watched.
+- **An episode** (on a show's page): Play, Choose source…, Download, Mark /
+  Unmark episode watched, Mark watched up to here, Mark / Unmark season
+  watched. Episode cards show the air date ("Airs Jun 3, 2026" when it hasn't
+  aired yet).
 
 The buttons on a show's page work the same way and always say what they'll
 do for the selected episode. Marking a season or show only marks episodes
@@ -61,21 +65,20 @@ your other PCs through Drive.
 
 ## Google Drive sync
 
-Settings -> Sync -> **Connect Drive** (enter the Google Cloud OAuth client ID
+Settings -> Accounts -> Google Drive -> **Connect Drive** (enter the Google Cloud OAuth client ID
 and secret once under "Drive credentials"). After that:
 
 - If Google rejects the stored sign-in (revoked, or expired), the app keeps
   working without sync. An amber **Google Drive** dot appears in the top bar,
-  and Settings -> Sync shows **Reconnect Drive**. Sign in again in the browser
+  and Settings -> Accounts shows **Reconnect Drive**. Sign in again in the browser
   tab it opens; the panel updates and syncs straight away.
 - **Disconnect** forgets the sign-in on this PC only. Nothing in Drive is
   deleted, and the credentials and the HomeMedia folder are kept, so
   connecting again is one click.
-- **Quitting with the power button** (top bar, Sync and quit) saves your
-  position, stops mpv and syncs before the app closes. If Drive doesn't
-  answer within 15 seconds, the app closes anyway, and the next sync from
-  this PC sends what was left. Closing the window with its X button doesn't
-  sync yet; use the power button when you're about to switch PCs.
+- **Quitting** (the power button, or the window's X) saves your position,
+  stops mpv and pushes what changed on this PC, in about 3 seconds. It asks
+  first only while a download is running. If Drive doesn't answer, the app
+  closes anyway, and the next sync from this PC sends what was left.
 - Sign-ins that die about every 7 days mean the Google OAuth consent screen is
   still in **Testing**. Publish it (Google Cloud Console -> APIs & Services ->
   OAuth consent screen -> Publish app); verification isn't needed for
@@ -83,8 +86,29 @@ and secret once under "Drive credentials"). After that:
 
 ## Playback
 
+**Play** plays the best source with one press; a small box shows each step
+(finding sources, getting the stream from Torbox, starting the player).
+**Sources** (next to Play) and **Choose source…** in a card's menu open the
+full list, with Download. Settings -> Playback -> Play button can make Play
+always open the list, or, when the top source fails, try the next ones (up
+to 3) instead of opening the list. Source lists are kept for 30 minutes per
+episode; **Refresh** in the list searches again.
+
+**Languages** (Settings -> Language): English audio and no subtitles for
+English titles. A title in another language plays in its original language
+with English subtitles (turn that off to always get English audio). Forced
+subtitles (signs, foreign lines) always show.
+
+**HDR** (Settings -> Playback -> HDR): when an HDR video starts and Windows
+HDR is off, the app switches the display it plays on to HDR, and back when
+you stop (the screen goes black for a second or two while it switches). If
+you turned Windows HDR on yourself, it's left alone.
+
+**Now Playing** closes by itself when the episode ends. Your position is
+saved every 10 seconds while something plays, wherever you are in the app.
+
 mpv plays fullscreen on the monitor the Home Media window is on, with hardware
-decoding. Settings -> Playback picks how it shows video:
+decoding. Settings -> Playback -> Fullscreen mode picks how it shows video:
 
 - **Exclusive fullscreen** (default): mpv takes over the monitor and times
   frames to its real refresh rate, with frame blending. It's the smoothest
@@ -111,16 +135,29 @@ The installed app writes two logs to `%LOCALAPPDATA%\HomeMedia\logs\`:
   something already on port 8790 or started the bundled backend, if the
   backend executable was missing (antivirus quarantine), and if the backend
   exited in its first 30 seconds. On quit it logs `quit requested` and
-  `stopped backend`.
+  `stopped backend (graceful)` (or `(killed)` if the backend didn't stop
+  within 5 seconds).
 - `backend.log`: the backend (rotating, 2 MB x 4). It records the data paths,
   the mpv path and whether it was found, each mpv start (its monitor and
   playback mode), the Drive sign-in state, startup errors with full
   tracebacks, and refused browser requests. Each sync started from the app
-  logs one line: `sync (quit): pushed=1 pulled=0 error=None` from the power
-  button, `sync (manual): ...` from Sync now.
+  logs one line: `sync (quit|close): pushed=1 changed here, ...` when you
+  leave, `sync (manual): ...` from Sync now. Playback logs the languages
+  chosen, `hdr: ...` for each HDR decision, and Home logs
+  `continue watching: N titles, M TMDB fetches, X ms`.
+
+Settings -> About -> Logs opens the folder.
 
 If the window opens but nothing loads ("Backend didn't start"), read
 `shell.log` first, then `backend.log`.
+
+## Downloads
+
+Downloads go to `%LOCALAPPDATA%\HomeMedia\downloads` (Settings -> Storage
+shows the folder and the space used): movies to `Title (Year)\`, episodes
+to `Show\Season 01\Show S01E02.ext`. A failed download says why in the
+Failed list; one cut off by quitting says "Stopped when the app closed".
+"Download" in a card's menu takes the best source, like Play.
 
 ## Building
 
@@ -128,10 +165,14 @@ If the window opens but nothing loads ("Backend didn't start"), read
   `.github/workflows/release.yml` builds the backend (PyInstaller), bundles a
   pinned mpv build, builds and signs the installer, and publishes it with the
   updater manifest. Don't upload locally built installers to a release.
-- **Test a branch** (dev PC): `scripts\build-test.bat <branch>` builds a
-  pushed branch in a separate, reusable worktree (`C:\ai\repos\home-media-test`)
-  and runs the tests first. Run
-  `C:\ai\repos\home-media-test\desktop\src-tauri\target\release\desktop.exe`.
+- **Test a branch** (dev PC): `C:\ai\repos\home-media\scripts\build-test.bat
+  <branch>` builds a pushed branch in a separate, reusable worktree
+  (`C:\ai\repos\home-media-test`) after running the backend tests and the
+  browser tests (`desktop\tests\run_all.py`; Playwright installed once in
+  `backend\.venv`). Run it from the main checkout, never from the test
+  worktree. Then run
+  `C:\ai\repos\home-media-test\desktop\src-tauri\target\release\desktop.exe`;
+  the installer for another PC is in `target\release\bundle\nsis\`.
 - **After a release** (dev PC): `scripts\sync-main.bat` brings the main
   checkout to `origin/main`, removes local branches that were merged and
   deleted on GitHub, prunes worktrees, and rebuilds main
@@ -149,7 +190,7 @@ If the window opens but nothing loads ("Backend didn't start"), read
 
 See `PLAN.md` for the full design and phased build plan.
 See `STATE.md` for the detailed log, `PROGRESS.md` for the phase checklist,
-`HANDOFF.md` for the latest session handoff, `docs/review-2026-12-07-v0.2.6.md`
+`HANDOFF.md` for the latest session handoff, `docs/review-2026-12-08-v0.3.0.md`
 (then the older `docs/review-*.md` files) for the improvement backlog,
 `docs/playback-smoothness.md` for the playback design, and `AGENTS.md` for
 working conventions.
