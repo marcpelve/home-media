@@ -31,7 +31,7 @@ def client(db) -> TestClient:
 
 def _fake_cloud(monkeypatch, result):
     monkeypatch.setattr(sync_router, "make_cloud_backend", lambda db: object())
-    monkeypatch.setattr(sync_router, "sync_all_cloud", lambda backend, db: result)
+    monkeypatch.setattr(sync_router, "run_full_sync", lambda backend, db, wait: result)
 
 
 def test_quit_sync_is_logged(client, monkeypatch, caplog):
@@ -65,3 +65,35 @@ def test_unknown_reason_is_not_logged_verbatim(client, monkeypatch, caplog):
         client.post("/sync", params={"reason": "evil\nFAKE LINE"})
     assert "FAKE LINE" not in caplog.text
     assert "sync (manual)" in caplog.text
+
+
+def test_close_sync_is_logged_and_waits(client, monkeypatch, caplog):
+    seen = {}
+
+    def fake(backend, db, wait):
+        seen["wait"] = wait
+        return {"pushed": 1, "pulled": 0, "error": None}
+
+    monkeypatch.setattr(sync_router, "make_cloud_backend", lambda db: object())
+    monkeypatch.setattr(sync_router, "run_full_sync", fake)
+    with caplog.at_level(logging.INFO, logger="app.sync"):
+        client.post("/sync?reason=close")
+    assert "sync (close): pushed=1 pulled=0 error=None" in caplog.text
+    assert seen["wait"] is True
+
+
+def test_sync_now_does_not_wait_and_reports_busy(client, monkeypatch, caplog):
+    from app.sync import BUSY
+    seen = {}
+
+    def fake(backend, db, wait):
+        seen["wait"] = wait
+        return {"pushed": 0, "pulled": 0, "error": BUSY}
+
+    monkeypatch.setattr(sync_router, "make_cloud_backend", lambda db: object())
+    monkeypatch.setattr(sync_router, "run_full_sync", fake)
+    with caplog.at_level(logging.INFO, logger="app.sync"):
+        r = client.post("/sync")
+    assert r.json()["error"] == "already syncing"
+    assert seen["wait"] is False
+    assert "sync (manual) skipped: already syncing" in caplog.text
