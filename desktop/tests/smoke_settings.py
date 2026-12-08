@@ -3,9 +3,10 @@ update bubble (item 24).
 
 What it checks: Settings opens on a rail of five categories and loads only
 the open category's routes (Storage shares one /config); Up/Down on the rail
-switch category, Right goes into the pane, Up/Down and Right/Left step
-through its controls (Left from the first returns to the rail), Backspace
-returns to the rail and Backspace on the rail goes back; the language lists
+switch category, Right goes into the pane, Up/Down move within a card (and
+on to the card below/above), Right/Left move from card to card (Left from
+the first card returns to the rail), Backspace returns to the rail and
+Backspace on the rail goes back; the language lists
 open with Enter like the season selector; typing "s" in a text field stays in the field; a top-bar dot's "Open
 Settings" lands on the right category with the panel highlighted; problem
 dots flag their category on the rail; the last category is reopened. The
@@ -156,16 +157,20 @@ def main():
 
         page.keyboard.press("ArrowRight")
         check("Right enters the pane", focused(page) == "dl-open", focused(page))
+        page.keyboard.press("ArrowRight")
+        check("Right goes to the next card", focused(page) == "cache-clear", focused(page))
+        page.keyboard.press("ArrowRight")
+        check("Right on the last card stays", focused(page) == "cache-clear", focused(page))
         page.keyboard.press("ArrowDown")
-        check("Down steps to the next control", focused(page) == "cache-clear", focused(page))
-        page.keyboard.press("ArrowUp")
-        check("Up steps back", focused(page) == "dl-open", focused(page))
+        check("Down with nothing below stays", focused(page) == "cache-clear", focused(page))
+        page.keyboard.press("ArrowLeft")
+        check("Left goes to the previous card", focused(page) == "dl-open", focused(page))
         page.keyboard.press("Enter")
         page.wait_for_timeout(200)
         opened = page.evaluate("window.__invokes.filter(i => i.cmd === 'open_url').map(i => i.args.url)")
         check("Enter opens the downloads folder", opened == ["C:\\HM\\downloads"], opened)
         page.keyboard.press("ArrowLeft")
-        check("Left returns to the rail", focused(page) == "cat:storage", focused(page))
+        check("Left from the first card returns to the rail", focused(page) == "cat:storage", focused(page))
         page.keyboard.press("ArrowRight")
         page.keyboard.press("Backspace")
         check("Backspace in the pane returns to the rail", focused(page) == "cat:storage", focused(page))
@@ -184,6 +189,25 @@ def main():
         check("Up x2 to Accounts", active_cat(page) == "accounts", active_cat(page))
         titles = page.eval_on_selector_all(".set-pane h2", "els => els.map(e => e.textContent)")
         check("Accounts sections", titles == ["Torbox", "TMDB", "Google Drive", "Trakt"], titles)
+        # Cards in a grid: Down past a card's last control goes to the card below.
+        page.wait_for_timeout(300)
+        below = page.evaluate("""() => {
+          const cards = settingsCards();
+          const r0 = cards[0].getBoundingClientRect();
+          const under = cards.find(c => c !== cards[0] && c.getBoundingClientRect().top > r0.bottom - 1
+                                   && c.getBoundingClientRect().left < r0.right);
+          const ctl = settingsCardControls(cards[0]);
+          ctl[ctl.length - 1].focus();
+          return under ? under.id : null;
+        }""")
+        page.keyboard.press("ArrowDown")
+        where = page.evaluate("document.activeElement.closest('section')?.id")
+        check("Down past a card goes to the card below", below and where == below, (below, where))
+        page.keyboard.press("ArrowUp")
+        where = page.evaluate("document.activeElement.closest('section')?.id")
+        check("Up past a card goes to the card above", where == "torbox-panel", where)
+        page.keyboard.press("Backspace")
+        check("Backspace from a card goes to the rail", focused(page) == "cat:accounts", focused(page))
 
         page.keyboard.press("Backspace")
         page.wait_for_timeout(400)
@@ -235,10 +259,14 @@ def main():
         check("If it fails is hidden for the list",
               not page.locator("#playbutton-panel .set-sub").is_visible())
         page.keyboard.press("ArrowDown")
-        check("Down skips the hidden choices",
+        check("Down skips the hidden choices (stays in the card)",
+              focused(page) == "Always show the source list", focused(page))
+        page.keyboard.press("ArrowRight")
+        check("Right goes to the Fullscreen mode card",
               focused(page) == "Exclusive fullscreen", focused(page))
-        page.keyboard.press("ArrowUp")
-        page.keyboard.press("ArrowUp")
+        page.keyboard.press("ArrowLeft")
+        check("Left comes back to the Play button card",
+              focused(page) == "Play the top source", focused(page))
         page.keyboard.press("Enter")
         page.wait_for_timeout(300)
         page.keyboard.press("ArrowDown")
@@ -261,11 +289,13 @@ def main():
         check("Right enters at Audio language", focused(page) == "lang-audio", focused(page))
         check("the list looks like the season selector",
               page.evaluate("document.querySelector('#lang-audio').classList.contains('season-btn')"))
-        page.keyboard.press("ArrowRight")
-        check("Right moves on, it doesn't change the language",
+        page.keyboard.press("ArrowDown")
+        check("Down moves on, it doesn't change the language",
               focused(page) == "lang-sub" and not page._puts[-1:] == [{"audio_lang": "es"}], focused(page))
-        page.keyboard.press("ArrowLeft")
-        check("Left steps back one control", focused(page) == "lang-audio", focused(page))
+        page.keyboard.press("ArrowUp")
+        check("Up steps back one control", focused(page) == "lang-audio", focused(page))
+        page.keyboard.press("ArrowRight")
+        check("Right with no other card stays", focused(page) == "lang-audio", focused(page))
         page.keyboard.press("Enter")
         check("Enter opens the list", page.evaluate(
             "document.querySelector('#lang-audio + .season-list').classList.contains('open')"))
@@ -295,10 +325,7 @@ def main():
         page.wait_for_timeout(300)
         check("Original audio Off saves ''", page._puts[-1:] == [{"prefer_original_audio": ""}], page._puts)
         page.keyboard.press("ArrowLeft")
-        page.keyboard.press("ArrowLeft")
-        page.keyboard.press("ArrowLeft")
-        page.keyboard.press("ArrowLeft")
-        check("Left from the first control reaches the rail", focused(page) == "cat:language", focused(page))
+        check("Left from the only card reaches the rail", focused(page) == "cat:language", focused(page))
         check("no page errors (panels)", not page._errors, page._errors)
         page.close()
 

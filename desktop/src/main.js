@@ -3149,17 +3149,63 @@ function focusSettingsRail() {
   if (b) b.focus();
 }
 
+// Controls of one card (section), in DOM order.
+function settingsCardControls(card) {
+  return settingsPaneControls().filter((n) => card.contains(n));
+}
+
+// Cards in the pane that have something to focus, in reading order.
+function settingsCards() {
+  const pane = document.querySelector(".settings .set-pane");
+  if (!pane) return [];
+  return [...pane.querySelectorAll(":scope > section")].filter((c) => settingsCardControls(c).length);
+}
+
+function focusSettingsControl(n) {
+  if (!n) return false;
+  n.focus();
+  n.scrollIntoView({ block: "nearest" });
+  return true;
+}
+
+// Up/Down: within the card; past its first/last control, the card above or
+// below in the grid (overlapping columns, nearest first), entering at its
+// last/first control. Stays put when there's none.
 function stepSettingsPane(from, delta) {
-  const list = settingsPaneControls();
+  const card = from.closest(".set-pane > section");
+  if (!card) return;
+  const list = settingsCardControls(card);
   const i = list.indexOf(from);
-  const next = list[i + delta];
-  if (next) { next.focus(); next.scrollIntoView({ block: "nearest" }); }
+  if (focusSettingsControl(list[i + delta])) return;
+  const r = card.getBoundingClientRect();
+  let best = null, bestGap = Infinity;
+  for (const c of settingsCards()) {
+    if (c === card) continue;
+    const q = c.getBoundingClientRect();
+    if (q.right <= r.left || q.left >= r.right) continue; // not in this column
+    const gap = delta > 0 ? q.top - r.bottom : r.top - q.bottom;
+    if (gap >= -1 && gap < bestGap) { best = c; bestGap = gap; }
+  }
+  if (best) {
+    const ctl = settingsCardControls(best);
+    focusSettingsControl(delta > 0 ? ctl[0] : ctl[ctl.length - 1]);
+  }
+}
+
+// Left/Right: the previous/next card in reading order, at its first
+// control. Left from the first card returns to the rail.
+function stepSettingsCard(from, delta) {
+  const cards = settingsCards();
+  const i = cards.indexOf(from.closest(".set-pane > section"));
+  const next = cards[i + delta];
+  if (next) focusSettingsControl(settingsCardControls(next)[0]);
+  else if (delta < 0) focusSettingsRail();
 }
 
 // Keys inside Settings. Rail: Up/Down switch category, Right/Enter go into
-// the pane, Backspace goes back. Pane: Up/Down and Right/Left step through
-// controls (Left from the first one returns to the rail), Backspace/Escape
-// return to the rail. In a text field only Up/Down/Escape are taken; the
+// the pane, Backspace goes back. Pane: Up/Down move within a card (and on
+// to the card above/below), Left/Right move from card to card (Left from
+// the first card returns to the rail), Backspace/Escape return to the rail. In a text field only Up/Down/Escape are taken; the
 // rest edit the text. An open dropdown handles its own keys. Every key
 // handled here stops before the global handler, which drives the card focus
 // map.
@@ -3194,14 +3240,8 @@ function settingsKeydown(e) {
     if (k === "ArrowLeft") { take(); return; }
     return;
   }
-  if (k === "ArrowDown" || k === "ArrowRight") { take(); stepSettingsPane(t, 1); return; }
-  if (k === "ArrowUp" || k === "ArrowLeft") {
-    take();
-    const list = settingsPaneControls();
-    if (k === "ArrowLeft" && list.indexOf(t) <= 0) focusSettingsRail();
-    else stepSettingsPane(t, -1);
-    return;
-  }
+  if (k === "ArrowDown" || k === "ArrowUp") { take(); stepSettingsPane(t, k === "ArrowDown" ? 1 : -1); return; }
+  if (k === "ArrowRight" || k === "ArrowLeft") { take(); stepSettingsCard(t, k === "ArrowRight" ? 1 : -1); return; }
   if (k === "Backspace" || k === "Escape") { take(); focusSettingsRail(); return; }
   if (k === "Enter" || k === " ") { e.stopPropagation(); return; } // the button's own click
 }
