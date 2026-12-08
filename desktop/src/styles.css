@@ -442,20 +442,52 @@ select.focused { outline: 2px solid #fff; outline-offset: 2px; }
 }
 .icon:hover { color: var(--text); }
 .icon.syncing { color: var(--accent); animation: pulse 1s ease-in-out infinite; }
-.settings {
+.settings h1 { font-size: 26px; margin: 8px 0 16px; }
+/* Settings: a rail of categories beside one category's sections. */
+.set-layout {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 16px;
+  grid-template-columns: 200px minmax(0, 1fr);
+  gap: 24px;
+  align-items: start;
 }
-.settings h1 { grid-column: 1 / -1; font-size: 26px; margin: 8px 0 16px; }
+.set-rail { display: flex; flex-direction: column; gap: 4px; position: sticky; top: 80px; }
+.set-cat {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: none;
+  border: 0;
+  border-radius: 8px;
+  color: var(--muted);
+  font: inherit;
+  font-size: 15px;
+  text-align: left;
+  padding: 10px 14px;
+  cursor: pointer;
+}
+.set-cat:hover { color: var(--text); background: #1d1d26; }
+.set-cat.active { color: var(--text); background: var(--panel); font-weight: 600; }
+.set-cat.focused, .set-cat:focus-visible { outline: none; box-shadow: 0 0 0 3px #fff; }
+.set-cat .flag { width: 9px; height: 9px; border-radius: 50%; background: #e0a13a; display: none; }
+.set-cat.has-flag .flag { display: inline-block; }
+.set-pane {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 16px;
+  align-items: start;
+}
+.settings .btn:focus-visible { outline: none; box-shadow: 0 0 0 3px #fff; }
 .trakt-panel {
   border: 1px solid #2a2a35;
   border-radius: 12px;
   padding: 18px 22px;
   background: var(--panel);
 }
-@media (max-width: 1100px) { .settings { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@media (max-width: 640px) { .settings { grid-template-columns: 1fr; } }
+@media (max-width: 640px) {
+  .set-layout { grid-template-columns: 1fr; }
+  .set-rail { flex-direction: row; flex-wrap: wrap; position: static; }
+  .set-pane { grid-template-columns: 1fr; }
+}
 .trakt-panel h2 { font-size: 16px; margin: 0 0 10px; }
 .mode-list { display: flex; flex-direction: column; gap: 8px; }
 .mode-list .btn { margin-top: 0; text-align: left; }
@@ -626,9 +658,10 @@ select.focused { outline: 2px solid #fff; outline-offset: 2px; }
 }
 /* Steady while hovered so the tooltip reads cleanly (no mid-read blink). */
 .svc-dot:hover { animation: none; }
+/* Amber like the problem dots (the user's choice); the tip says which. */
 .svc-dot.svc-dot-update {
-  background: #4a9eff;
-  box-shadow: 0 0 0 2px rgba(74, 158, 255, 0.22);
+  background: #e0a13a;
+  box-shadow: 0 0 0 2px rgba(224, 161, 58, 0.22);
 }
 @keyframes svc-blink {
   0%, 100% { opacity: 1; }

@@ -258,7 +258,7 @@ function renderView(view, params) {
     }
     return openDetail(params.id, params.type, params.season, params.episode, params.autoplay);
   }
-  if (view === "settings") return renderSettings();
+  if (view === "settings") return renderSettings(params);
   if (view === "library") return renderLibrary();
   if (view === "librarytitle") return openLibraryTitle(params.id, params.type);
   if (view === "downloads") return renderDownloads();
@@ -368,7 +368,11 @@ let svcStatus = null; // { tmdb: bool, torbox: bool, trakt: bool, drive: bool }
 // Trakt is optional (a one-time history import), so its reminder can be
 // dismissed; the choice is stored in the backend settings table.
 let traktDotDismissed = false;
-let updateAvailable = false;
+// The shell's check_for_update result: { version, notes } or null.
+let updateAvailable = null;
+// A PC left on for days still learns about a release (one HTTPS request).
+const UPDATE_RECHECK_MS = 12 * 60 * 60 * 1000;
+let updateRecheckTimer = null;
 
 const SVC_MESSAGES = {
   tmdb: { name: "TMDB", msg: "Not configured. Add your token to enable metadata (trending, posters, titles)." },
@@ -406,7 +410,7 @@ function renderServiceStatus() {
   const wrap = document.getElementById("svc-status");
   if (!wrap) return;
   wrap.innerHTML = "";
-  if (!svcStatus) return;
+  if (!svcStatus) { paintSettingsFlags(); return; }
   for (const key of ["tmdb", "torbox", "trakt", "drive"]) {
     if (svcStatus[key]) continue; // healthy -> no dot
     const m = SVC_MESSAGES[key];
@@ -422,24 +426,45 @@ function renderServiceStatus() {
     wrap.appendChild(dot);
   }
   if (updateAvailable) {
+    const v = updateAvailable.version ? String(updateAvailable.version) : "";
     const dot = el("span", "svc-dot svc-dot-update");
     dot.title = "Update available";
     const tip = el("span", "svc-tip");
     tip.innerHTML =
       "<strong>Update available</strong>" +
-      '<span class="svc-msg">A new version of Home Media is ready to install.</span>' +
+      '<span class="svc-msg">Home Media ' + esc(v) + ' is ready to install.</span>' +
       '<button class="svc-fix" data-panel="updates-panel">Open Settings</button>';
     dot.appendChild(tip);
     wrap.appendChild(dot);
   }
+  paintSettingsFlags();
 }
 
+// The Settings rail flags each category that has a problem dot.
+function paintSettingsFlags() {
+  const rail = document.querySelectorAll(".settings .set-cat");
+  if (!rail.length) return;
+  const flagged = new Set();
+  if (svcStatus) {
+    for (const [key, cat] of Object.entries(CAT_SVC)) if (svcStatus[key] === false) flagged.add(cat);
+  }
+  if (updateAvailable) flagged.add("about");
+  rail.forEach((b) => b.classList.toggle("has-flag", flagged.has(b.dataset.cat)));
+}
+
+// check_for_update returns the update ({version, notes}) or null; it was
+// compared with `true`, so the bubble never showed.
 async function checkForUpdateOnStartup() {
   try {
     const update = await tauriInvoke("check_for_update");
-    updateAvailable = (update === true);
-    renderServiceStatus();
-  } catch (e) { /* network error — stay hidden */ }
+    updateAvailable = update && update.version ? update : null;
+  } catch (e) {
+    console.warn("update check failed", e); // offline: no bubble
+  }
+  renderServiceStatus();
+  if (!updateRecheckTimer) {
+    updateRecheckTimer = setInterval(checkForUpdateOnStartup, UPDATE_RECHECK_MS);
+  }
 }
 
 // One-time delegated handler: "Open Settings" / "Don't use ..." from any status dot.
@@ -465,7 +490,8 @@ async function setTraktDotDismissed(dismissed) {
 }
 
 function openSettingsFor(panelId) {
-  navPush("settings", {});
+  const cat = settingsCatOf(panelId);
+  navPush("settings", cat ? { cat: cat.id } : {});
   // renderSettings sets the panels synchronously, so a short delay is enough to
   // scroll to + highlight the relevant one; retry briefly in case it's not up yet.
   let tries = 0;
@@ -2395,6 +2421,9 @@ let scrollLockUntil = 0;
 function focusables() {
   const overlay = document.querySelector(".overlay");
   if (overlay) return [...overlay.querySelectorAll(".src-row, .btn")];
+  // Settings moves real DOM focus itself (settingsKeydown); the global map
+  // would fight it on every DOM change.
+  if (app.querySelector(".settings")) return [];
   return [...app.querySelectorAll(".card, .btn, .src-row, select")];
 }
 
@@ -2539,29 +2568,213 @@ function stepSelect(el, delta) {
   el.dispatchEvent(new Event("change", { bubbles: true }));
 }
 
-/* Settings: Trakt sign-in (device flow) + sync */
-async function renderSettings() {
+/* Settings: a rail of categories and one category's sections at a time.
+   Only the open category's loaders run, so opening Settings no longer walks
+   the poster folder or calls every service. Each loader looks its panel up
+   by id and does nothing when the panel isn't on screen. */
+const SETTINGS = [
+  { id: "playback", title: "Playback", sections: [
+    { id: "playback-panel", title: "Fullscreen mode", load: () => loadPlaybackStatus() },
+  ] },
+  { id: "language", title: "Language", sections: [] },
+  { id: "accounts", title: "Accounts", sections: [
+    { id: "torbox-panel", title: "Torbox", load: () => loadTorboxStatus() },
+    { id: "tmdb-panel", title: "TMDB", load: () => loadTmdbStatus() },
+    { id: "sync-panel", title: "Google Drive", load: () => loadSyncStatus() },
+    { id: "trakt-panel", title: "Trakt", load: () => loadTraktStatus() },
+  ] },
+  { id: "storage", title: "Storage", sections: [
+    { id: "downloads-panel", title: "Downloads", load: () => loadDownloadsFolderPanel() },
+    { id: "cache-panel", title: "Cache", load: () => loadCacheStatus() },
+  ] },
+  { id: "about", title: "About", sections: [
+    { id: "updates-panel", title: "Updates", load: () => loadUpdatesStatus() },
+    { id: "logs-panel", title: "Logs", load: () => loadLogsPanel() },
+  ] },
+];
+// Which category a top-bar problem dot belongs to.
+const CAT_SVC = { tmdb: "accounts", torbox: "accounts", trakt: "accounts", drive: "accounts" };
+// The category last open, for this session ("s" and the gear reopen it).
+let lastSettingsCat = "playback";
+// One GET /config per category view: Storage has two panels that read it,
+// and the size walk is the slow part.
+let settingsConfigCache = {};
+
+function settingsCat(id) { return SETTINGS.find((c) => c.id === id) || SETTINGS[0]; }
+function settingsCatOf(panelId) {
+  return SETTINGS.find((c) => c.sections.some((x) => x.id === panelId)) || null;
+}
+
+function getSettingsConfig(sizes) {
+  const k = sizes ? "sizes" : "paths";
+  if (!settingsConfigCache[k]) {
+    settingsConfigCache[k] = api(sizes ? "/config" : "/config?sizes=false");
+    settingsConfigCache[k].catch(() => { settingsConfigCache = {}; });
+  }
+  return settingsConfigCache[k];
+}
+
+async function renderSettings(params) {
   stopPlayPoll();
   hideHero();
+  const cat = settingsCat((params && params.cat) || lastSettingsCat);
   const app = document.getElementById("app");
   app.innerHTML =
-    '<div class="settings"><h1>Settings</h1>' +
-    '<section class="trakt-panel" id="playback-panel"><h2>Playback</h2>' +
-    '<p class="muted">Loading&hellip;</p></section>' +
-    '<section class="trakt-panel" id="trakt-panel"><h2>Trakt</h2>' +
-    '<p class="muted">Loading&hellip;</p></section>' +
-    '<section class="trakt-panel" id="sync-panel"><h2>Sync</h2>' +
-    '<p class="muted">Loading&hellip;</p></section>' +
-    '<section class="trakt-panel" id="tmdb-panel"><h2>TMDB</h2>' +
-    '<p class="muted">Loading&hellip;</p></section>' +
-    '<section class="trakt-panel" id="torbox-panel"><h2>Torbox</h2>' +
-    '<p class="muted">Loading&hellip;</p></section>' +
-    '<section class="trakt-panel" id="cache-panel"><h2>Cache</h2>' +
-    '<p class="muted">Loading&hellip;</p></section>' +
-    '<section class="trakt-panel" id="updates-panel"><h2>Updates</h2>' +
-    '<p class="muted">Loading&hellip;</p></section></div>';
-  await Promise.all([loadPlaybackStatus(), loadTraktStatus(), loadSyncStatus(), loadTmdbStatus(), loadTorboxStatus(), loadCacheStatus(), loadUpdatesStatus()]);
+    '<div class="settings"><h1>Settings</h1><div class="set-layout">' +
+    '<nav class="set-rail" aria-label="Settings categories">' +
+    SETTINGS.map((c) =>
+      '<button class="set-cat" data-cat="' + c.id + '">' + esc(c.title) +
+      '<span class="flag" title="Needs attention"></span></button>').join("") +
+    '</nav><div class="set-pane"></div></div></div>';
+  const root = app.querySelector(".settings");
+  root.addEventListener("keydown", settingsKeydown);
+  // Real focus drives the existing .focused styles.
+  root.addEventListener("focusin", (e) => {
+    root.querySelectorAll(".focused").forEach((n) => n.classList.remove("focused"));
+    if (e.target.matches("button, select, .set-cat")) e.target.classList.add("focused");
+  });
+  root.querySelectorAll(".set-cat").forEach((b) =>
+    b.addEventListener("click", () => { showSettingsCat(b.dataset.cat); b.focus(); }));
+  const loaded = showSettingsCat(cat.id);
+  const active = root.querySelector('.set-cat[data-cat="' + cat.id + '"]');
+  if (active) active.focus();
+  renderServiceStatus(); // paint the rail's problem flags from the last status
+  await loaded;
   refreshSvcStatus();
+}
+
+// Swap the pane to one category and run only its loaders.
+function showSettingsCat(catId) {
+  const root = document.querySelector(".settings");
+  if (!root) return Promise.resolve();
+  const cat = settingsCat(catId);
+  lastSettingsCat = cat.id;
+  settingsConfigCache = {};
+  if (history.state && history.state.view === "settings") {
+    history.replaceState({ ...history.state, params: { ...(history.state.params || {}), cat: cat.id } }, "", "");
+  }
+  root.querySelectorAll(".set-cat").forEach((b) => b.classList.toggle("active", b.dataset.cat === cat.id));
+  const pane = root.querySelector(".set-pane");
+  pane.dataset.cat = cat.id;
+  pane.innerHTML = cat.sections.length
+    ? cat.sections.map((x) =>
+        '<section class="trakt-panel" id="' + x.id + '"><h2>' + esc(x.title) + '</h2>' +
+        '<p class="muted">Loading&hellip;</p></section>').join("")
+    : '<p class="muted">Nothing here yet.</p>';
+  return Promise.all(cat.sections.map((x) => Promise.resolve().then(x.load).catch((e) =>
+    console.warn("settings: " + x.id + " failed to load", e))));
+}
+
+// Controls in the pane, in DOM order, that can take focus right now.
+function settingsPaneControls() {
+  const pane = document.querySelector(".settings .set-pane");
+  if (!pane) return [];
+  return [...pane.querySelectorAll("button, input, select, textarea, a[href]")]
+    .filter((n) => !n.disabled && n.offsetParent !== null && n.type !== "hidden");
+}
+
+function focusSettingsRail() {
+  const b = document.querySelector(".settings .set-cat.active") || document.querySelector(".settings .set-cat");
+  if (b) b.focus();
+}
+
+function stepSettingsPane(from, delta) {
+  const list = settingsPaneControls();
+  const i = list.indexOf(from);
+  const next = list[i + delta];
+  if (next) { next.focus(); next.scrollIntoView({ block: "nearest" }); }
+}
+
+// Keys inside Settings. Rail: Up/Down switch category, Right/Enter go into
+// the pane, Backspace goes back. Pane: Up/Down (and Right) step through
+// controls, Left/Backspace/Escape return to the rail. In a text field only
+// Up/Down/Escape are taken; the rest edit the text. Every key handled here
+// stops before the global handler, which drives the card focus map.
+function settingsKeydown(e) {
+  const t = e.target;
+  const k = e.key;
+  const take = () => { e.preventDefault(); e.stopPropagation(); };
+  const typing = (t.tagName === "INPUT" && !["button", "checkbox", "radio", "submit"].includes(t.type)) ||
+    t.tagName === "TEXTAREA";
+  if (typing) {
+    if (k === "ArrowUp" || k === "ArrowDown") { take(); stepSettingsPane(t, k === "ArrowDown" ? 1 : -1); return; }
+    if (k === "Escape") { take(); focusSettingsRail(); return; }
+    e.stopPropagation(); // typing "s" or Backspace must stay in the field
+    return;
+  }
+  if (t.classList.contains("set-cat")) {
+    const rail = [...document.querySelectorAll(".settings .set-cat")];
+    const i = rail.indexOf(t);
+    if (k === "ArrowUp" || k === "ArrowDown") {
+      take();
+      const n = rail[i + (k === "ArrowDown" ? 1 : -1)];
+      if (n) { n.focus(); showSettingsCat(n.dataset.cat); }
+      return;
+    }
+    if (k === "ArrowRight" || k === "Enter" || k === " ") {
+      take();
+      const first = settingsPaneControls()[0];
+      if (first) first.focus();
+      return;
+    }
+    if (k === "Backspace") { take(); navBack(); return; }
+    if (k === "ArrowLeft") { take(); return; }
+    return;
+  }
+  if (t.tagName === "SELECT" && (k === "ArrowLeft" || k === "ArrowRight")) {
+    take(); stepSelect(t, k === "ArrowRight" ? 1 : -1); return;
+  }
+  if (k === "ArrowUp" || k === "ArrowDown" || k === "ArrowRight") {
+    take(); stepSettingsPane(t, k === "ArrowUp" ? -1 : 1); return;
+  }
+  if (k === "ArrowLeft" || k === "Backspace" || k === "Escape") { take(); focusSettingsRail(); return; }
+  if (k === "Enter" || k === " ") { e.stopPropagation(); return; } // the button's own click
+}
+
+/* Settings > Storage: the downloads folder and the space it uses. */
+async function loadDownloadsFolderPanel() {
+  const panel = document.getElementById("downloads-panel");
+  if (!panel) return;
+  let st;
+  try { st = await getSettingsConfig(true); }
+  catch (e) { panel.innerHTML = '<h2>Downloads</h2><p class="muted">Status unavailable.</p>'; return; }
+  if (!document.getElementById("downloads-panel")) return;
+  panel.innerHTML =
+    '<h2>Downloads</h2>' +
+    '<p>Space used: <strong>' + fmtBytes(st.download_bytes || 0) + '</strong></p>' +
+    '<p class="muted">' + esc(st.download_dir || "") + '</p>' +
+    '<button class="btn" id="dl-open">Open downloads folder</button>' +
+    '<p class="muted" id="dl-open-msg"></p>';
+  panel.querySelector("#dl-open").addEventListener("click", () =>
+    openFolder(st.download_dir, panel.querySelector("#dl-open-msg")));
+}
+
+/* Settings > About: where the logs are, and a button to open the folder. */
+async function loadLogsPanel() {
+  const panel = document.getElementById("logs-panel");
+  if (!panel) return;
+  let st;
+  try { st = await getSettingsConfig(false); }
+  catch (e) { panel.innerHTML = '<h2>Logs</h2><p class="muted">Status unavailable.</p>'; return; }
+  if (!document.getElementById("logs-panel")) return;
+  panel.innerHTML =
+    '<h2>Logs</h2>' +
+    '<p class="muted">shell.log and backend.log, useful when something goes wrong.</p>' +
+    '<p class="muted">' + esc(st.log_dir || "") + '</p>' +
+    '<button class="btn" id="logs-open">Open logs folder</button>' +
+    '<p class="muted" id="logs-open-msg"></p>';
+  panel.querySelector("#logs-open").addEventListener("click", () =>
+    openFolder(st.log_dir, panel.querySelector("#logs-open-msg")));
+}
+
+// open::that in the shell opens folders as well as URLs.
+async function openFolder(dir, msgEl) {
+  if (!dir) return;
+  try { await tauriInvoke("open_url", { url: dir }); if (msgEl) msgEl.textContent = ""; }
+  catch (e) {
+    console.warn("could not open " + dir, e);
+    if (msgEl) msgEl.textContent = "Couldn't open the folder: " + e;
+  }
 }
 
 /* Settings: playback mode (how mpv times frames; PUT /settings playback_mode).
@@ -2579,7 +2792,7 @@ async function loadPlaybackStatus() {
   if (!panel) return;
   let s;
   try { s = await api("/settings"); }
-  catch (e) { panel.innerHTML = '<h2>Playback</h2><p class="muted">Status unavailable.</p>'; return; }
+  catch (e) { panel.innerHTML = '<h2>Fullscreen mode</h2><p class="muted">Status unavailable.</p>'; return; }
   renderPlaybackPanel(s.playback_mode || "exclusive");
 }
 
@@ -2587,7 +2800,7 @@ function renderPlaybackPanel(current) {
   const panel = document.getElementById("playback-panel");
   if (!panel) return;
   panel.innerHTML =
-    '<h2>Playback</h2>' +
+    '<h2>Fullscreen mode</h2>' +
     '<div class="mode-list">' +
     PLAYBACK_MODE_INFO.map(m =>
       '<button class="btn" data-mode="' + m.key + '">' + esc(m.label) + '</button>').join("") +
@@ -2688,7 +2901,7 @@ async function loadCacheStatus() {
   const panel = document.getElementById("cache-panel");
   if (!panel) return;
   let st;
-  try { st = await api("/config"); }
+  try { st = await getSettingsConfig(true); }
   catch (e) { panel.innerHTML = '<h2>Cache</h2><p class="muted">Status unavailable.</p>'; return; }
   renderCachePanel(st);
 }
@@ -2816,14 +3029,14 @@ async function loadSyncStatus() {
   try {
     [s, d] = await Promise.all([api("/settings"), api("/drive/status")]);
   } catch (e) {
-    panel.innerHTML = '<h2>Sync</h2><p class="muted">Status unavailable.</p>';
+    panel.innerHTML = '<h2>Google Drive</h2><p class="muted">Status unavailable.</p>';
     return;
   }
   const syncInfo = s.sync || {};
   const lastSync = syncInfo.last_sync || null;
   const pending = syncInfo.pending_count != null ? syncInfo.pending_count : 0;
 
-  let html = '<h2>Sync</h2>';
+  let html = '<h2>Google Drive</h2>';
 
   // 1. Device (read-only: this machine's id, defaults to the Windows username)
   html += '<p class="muted">Device: ' + esc(s.device_id || "") + '</p>';
@@ -3125,6 +3338,16 @@ document.addEventListener("keydown", (e) => {
   }
   if (e.key === "/") { e.preventDefault(); search.focus(); return; }
   if (!inSearch && e.key === "s") { e.preventDefault(); navPush("settings", {}); return; }
+  // Settings handles its own keys once focus is inside it (settingsKeydown);
+  // a key pressed with focus elsewhere (after a mouse click, or leaving the
+  // search box) brings focus back to the rail.
+  const settingsRoot = app.querySelector(".settings");
+  if (settingsRoot && !settingsRoot.contains(document.activeElement) &&
+      ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Enter", " "].includes(e.key)) {
+    e.preventDefault();
+    focusSettingsRail();
+    return;
+  }
 
   const cur = currentFocus();
   if (cur && cur.tagName === "SELECT") {

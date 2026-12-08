@@ -36,7 +36,8 @@ def test_clear_dir_removes_files_keeps_dir(tmp_path: Path):
     assert root.exists()  # the directory itself is kept
 
 
-def test_get_config_reports_size(tmp_path: Path):
+def test_get_config_reports_size(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "appdata"))
     poster = tmp_path / "posters"
     poster.mkdir()
     (poster / "a.jpg").write_bytes(b"x" * 100)
@@ -45,6 +46,31 @@ def test_get_config_reports_size(tmp_path: Path):
     assert out["cache_bytes"] == 100
     assert out["poster_dir"] == str(poster)
     assert out["download_dir"] == str(tmp_path / "downloads")
+
+
+def test_get_config_reports_downloads_size_and_log_dir(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "appdata"))
+    dl = tmp_path / "downloads" / "Show" / "Season 01"
+    dl.mkdir(parents=True)
+    (dl / "Show S01E01.mkv").write_bytes(b"v" * 300)
+    req = _fake_request(str(tmp_path / "posters"), str(tmp_path / "downloads"))
+    out = asyncio.run(config(req))  # type: ignore[arg-type]
+    assert out["download_bytes"] == 300
+    assert out["cache_bytes"] == 0
+    assert out["log_dir"] == str(tmp_path / "appdata" / "HomeMedia" / "logs")
+
+
+def test_get_config_without_sizes_skips_the_walks(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "appdata"))
+    import app.routers.config as cfg_mod
+
+    def boom(root):
+        raise AssertionError("sizes=false must not walk a folder")
+    monkeypatch.setattr(cfg_mod, "_dir_bytes", boom)
+    req = _fake_request(str(tmp_path / "posters"), str(tmp_path / "downloads"))
+    out = asyncio.run(config(req, sizes=False))  # type: ignore[arg-type]
+    assert "cache_bytes" not in out and "download_bytes" not in out
+    assert out["log_dir"].endswith("logs")
 
 
 def test_clear_cache_endpoint_wipes_posters(tmp_path: Path):
