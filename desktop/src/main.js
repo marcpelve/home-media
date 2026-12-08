@@ -321,11 +321,12 @@ function renderView(view, params) {
   if (view !== "detail") abortStalePrefetch(null);
   if (view === "search") return renderSearch(params.query, params.category || "all");
   if (view === "detail") {
-    if (params.autoplay && history.state && history.state.view === "detail") {
-      // One-shot: going back to this entry must not start playback again.
-      history.replaceState({ ...history.state, params: { ...params, autoplay: false } }, "", "");
+    if ((params.autoplay || params.pick) && history.state && history.state.view === "detail") {
+      // One-shot: going back to this entry must not start playback (or
+      // open the source list) again.
+      history.replaceState({ ...history.state, params: { ...params, autoplay: false, pick: false } }, "", "");
     }
-    return openDetail(params.id, params.type, params.season, params.episode, params.autoplay);
+    return openDetail(params.id, params.type, params.season, params.episode, params.autoplay, params.pick);
   }
   if (view === "settings") return renderSettings();
   if (view === "library") return renderLibrary();
@@ -997,7 +998,7 @@ const TRASH_SVG = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" s
 function playLabelFor(d, seasonSel, episodeSel) {
   const ep = (d._type === "tv" && seasonSel && episodeSel)
     ? ` S${seasonSel.value} E${episodeSel.value}` : "";
-  return "Play/DL" + ep;
+  return "Play" + ep;
 }
 
 let toastTimer = null;
@@ -1195,7 +1196,7 @@ function detailKey(id, type) {
   return "detail:" + id + ":" + (type || "");
 }
 
-async function openDetail(id, type, season, episode, autoplay) {
+async function openDetail(id, type, season, episode, autoplay, pick) {
   try {
     const key = detailKey(id, type);
     let d = cacheGet(key);
@@ -1219,13 +1220,15 @@ async function openDetail(id, type, season, episode, autoplay) {
         if (wp && wp.episode != null) currentEp = { season: wp.season, episode: wp.episode };
       }
     }
-    renderDetail(d, currentEp, autoplay);
+    renderDetail(d, currentEp, autoplay, pick);
   } catch (e) {
     app.appendChild(el("p", "muted", "Could not load details: " + e.message));
   }
 }
 
-function renderDetail(d, currentEp, autoplay) {
+// autoplay: press Play once rendered (a poster's "Play"); pick: open the
+// source list instead (a poster's "Choose source...").
+function renderDetail(d, currentEp, autoplay, pick) {
   stopPlayPoll();
   app.innerHTML = "";
   const wrap = el("div", "detail");
@@ -1328,6 +1331,10 @@ function renderDetail(d, currentEp, autoplay) {
       const seasonDone = seasonAllWatched(d, wm, s);
       return [
         { label: `Play E${n}`, action: () => { setEp(n); startPlayback(d, btn, seasonSel, episodeSel); } },
+        {
+          label: "Choose source\u2026",
+          action: () => { setEp(n); startPlayback(d, btn, seasonSel, episodeSel, { list: true }); },
+        },
         { separator: true },
         {
           label: watched ? "Unmark episode watched" : "Mark episode watched",
@@ -1541,6 +1548,12 @@ function renderDetail(d, currentEp, autoplay) {
   const playLabel = playLabelFor(d, seasonSel, episodeSel);
   const btn = el("button", "btn play-btn", playLabel);
   btn.addEventListener("click", () => startPlayback(d, btn, seasonSel, episodeSel));
+  // Play plays (one click, the top source) unless the Play button setting
+  // says "list"; Sources always opens the list, with Download.
+  const srcBtn = el("button", "btn btn-ghost sources-btn", "Sources");
+  srcBtn.addEventListener("click", () => startPlayback(d, btn, seasonSel, episodeSel, { list: true }));
+  btn._sourcesBtn = srcBtn;
+  ensurePlayPrefs();
 
   // Mark-as-watched controls (manual). A movie marks the title; a show marks
   // the selected episode, its season, or the whole show. Each label says
@@ -1610,8 +1623,9 @@ function renderDetail(d, currentEp, autoplay) {
   // Movies keep them in the info panel.
   if (d._type === "tv") {
     picker.appendChild(btn);
+    picker.appendChild(srcBtn);
     picker.appendChild(actionRow);
-    const rowBtns = [seasonBtn, btn, epBtn, markSeasonBtn, markShowBtn];
+    const rowBtns = [seasonBtn, btn, srcBtn, epBtn, markSeasonBtn, markShowBtn];
     pickerActiveEl = seasonBtn;
     rowBtns.forEach((b) => b.addEventListener("focus", () => { pickerActiveEl = b; }));
     picker.addEventListener("keydown", (e) => {
@@ -1632,6 +1646,7 @@ function renderDetail(d, currentEp, autoplay) {
     });
   } else {
     info.appendChild(btn);
+    info.appendChild(srcBtn);
     info.appendChild(actionRow);
   }
 
@@ -1646,6 +1661,7 @@ function renderDetail(d, currentEp, autoplay) {
   document.body.classList.add("full-hero");
   showBackdrop(d);
   if (autoplay) btn.click();
+  else if (pick) srcBtn.click();
 }
 
 // ---- watched state + marking ----
@@ -1986,14 +2002,16 @@ document.addEventListener("contextmenu", (e) => {
 // card acts on the whole show; episode options live on the show's page.
 async function posterMenuItems(item, inContinue) {
   const type = item.type === "tv" ? "tv" : "movie";
-  const open = (autoplay) => navPush("detail", {
-    id: item.id, type, season: item.season, episode: item.episode, autoplay,
+  const open = (autoplay, pick) => navPush("detail", {
+    id: item.id, type, season: item.season, episode: item.episode, autoplay, pick: !!pick,
   });
+  const choose = { label: "Choose source\u2026", action: () => open(false, true) };
   const items = [];
   if (type === "movie") {
     const watched = await movieWatched(item.id);
     items.push(
       { label: "Play", action: () => open(true) },
+      choose,
       { label: "Open details", action: () => open(false) },
       { separator: true },
       {
@@ -2004,7 +2022,7 @@ async function posterMenuItems(item, inContinue) {
   } else {
     const [d, wm] = await Promise.all([titleDetails(item.id, "tv"), fetchWatchedMap(item.id)]);
     if (inContinue && item.season != null && item.episode != null) {
-      items.push({ label: `Play S${item.season} E${item.episode}`, action: () => open(true) });
+      items.push({ label: `Play S${item.season} E${item.episode}`, action: () => open(true) }, choose);
     }
     const done = showAllWatched(d, wm);
     items.push(
@@ -2094,8 +2112,8 @@ function closeOverlay(overlay) {
 // own handlers stop arrows/Enter from reaching the global handler, so with
 // focus left on the Play button or an episode card, keys used to act on the
 // page under the list (a second Enter even started a second scrape).
-function openSourcePickerLoading(d, btn, seasonSel, episodeSel) {
-  const opener = overlayOpener();
+// opener: where focus returns on close (default: what has focus now).
+function openSourcePickerLoading(d, btn, seasonSel, episodeSel, opener = overlayOpener()) {
   const overlay = el("div", "overlay");
   const panel = el("div", "picker");
   panel.appendChild(el("h2", null, `Play ${d.title || d.name}`));
@@ -2168,7 +2186,7 @@ function openSourcePickerLoading(d, btn, seasonSel, episodeSel) {
     if (handles.attempt) { handles.attempt.controller.abort(); handles.attempt = null; }
     handles.closed = true;
     overlay.remove();
-    if (btn) { btn.disabled = false; btn.textContent = playLabelFor(d, seasonSel, episodeSel); }
+    if (btn) { setPlayBusy(btn, false); btn.textContent = playLabelFor(d, seasonSel, episodeSel); }
     restoreOverlayFocus(opener);
   }
   overlay._dismiss = dismiss;
@@ -2442,12 +2460,168 @@ async function findDownload(titleId, season, episode, type) {
     same(season, r.season) && same(episode, r.episode)) || null;
 }
 
-async function startPlayback(d, btn, seasonSel, episodeSel) {
-  btn.disabled = true;
-  // Open the modal up front so the user sees it working; the list fills in
-  // once sources come back.
-  const handles = openSourcePickerLoading(d, btn, seasonSel, episodeSel);
-  await loadSourceList(handles, d, seasonSel, episodeSel);
+// ---- Play: one click, or the list (item 1) ----
+// The Play button setting (Settings > Playback, saved by the settings
+// panel, which calls refreshPlayPrefs after saving):
+//   play_button   "top" plays the best source at once; "list" opens the list.
+//   play_fallback when "top" fails: "list" opens the list with the error;
+//                 "next" tries the next sources (up to MAX_AUTO_TRIES) first.
+const PLAY_PREF_DEFAULTS = { play_button: "top", play_fallback: "list" };
+const MAX_AUTO_TRIES = 3;
+let playPrefs = { ...PLAY_PREF_DEFAULTS };
+let playPrefsLoaded = false;
+let playPrefsLoad = null;
+
+// Re-read the Play settings from GET /settings (a missing key means its
+// default). Keeps the last values if the backend can't be reached.
+async function refreshPlayPrefs() {
+  try {
+    const st = await api("/settings");
+    playPrefs = {
+      play_button: st && st.play_button === "list" ? "list" : "top",
+      play_fallback: st && st.play_fallback === "next" ? "next" : "list",
+    };
+    playPrefsLoaded = true;
+  } catch (e) {
+    console.warn("[play] couldn't read the Play settings; using", playPrefs, e);
+    playPrefsLoad = null; // try again next time
+  }
+  return playPrefs;
+}
+
+// Load once (the detail page starts it, so Play rarely waits on it).
+function ensurePlayPrefs() {
+  if (!playPrefsLoad) playPrefsLoad = refreshPlayPrefs();
+  return playPrefsLoad;
+}
+
+// Play and Sources are both off while a play or a list is in progress.
+function setPlayBusy(btn, busy) {
+  btn.disabled = busy;
+  if (btn._sourcesBtn) btn._sourcesBtn.disabled = busy;
+}
+
+// Every Play entry point (Play button, episode card/Enter/menu, a poster's
+// Play via autoplay) lands here. opts.list always opens the list (Sources,
+// "Choose source...").
+async function startPlayback(d, btn, seasonSel, episodeSel, opts = {}) {
+  if (btn.disabled) return; // one play or list at a time
+  const opener = overlayOpener();
+  setPlayBusy(btn, true);
+  // Synchronous once loaded, so the overlay shows in the same tick.
+  const prefs = playPrefsLoaded ? playPrefs : await ensurePlayPrefs();
+  if (opts.list || prefs.play_button === "list") {
+    // Open the modal up front so the user sees it working; the list fills
+    // in once sources come back.
+    const handles = openSourcePickerLoading(d, btn, seasonSel, episodeSel, opener);
+    await loadSourceList(handles, d, seasonSel, episodeSel);
+    return;
+  }
+  await playTopSource(d, btn, seasonSel, episodeSel, prefs, opener);
+}
+
+// One-click Play: find sources (cache, in-flight prefetch, or a scrape) and
+// play the top one, showing the steps in a small status overlay. Escape
+// cancels until the player is starting. On failure: the list with the
+// error, or (fallback "next") the next sources first.
+async function playTopSource(d, btn, seasonSel, episodeSel, prefs, opener) {
+  const season = seasonSel ? Number(seasonSel.value) : null;
+  const episode = episodeSel ? Number(episodeSel.value) : null;
+  const t = sourceTarget(d, season, episode);
+  const st = openPlayStatus(d, btn, seasonSel, episodeSel, opener);
+  st.step("Finding sources\u2026");
+  const toList = (fill) => {
+    st.handOff();
+    const handles = openSourcePickerLoading(d, btn, seasonSel, episodeSel, opener);
+    fill(handles);
+  };
+  let sources;
+  try {
+    sources = (await getSources(d, t.season, t.episode)).sources || [];
+  } catch (e) {
+    if (st.closed) return;
+    toList((h) => showPickerMessage(h, "Source lookup failed: " + e.message));
+    return;
+  }
+  if (st.closed) return;
+  if (!sources.length) {
+    toList((h) => showPickerMessage(h, "No sources found for this title."));
+    return;
+  }
+  const tries = prefs.play_fallback === "next" ? Math.min(MAX_AUTO_TRIES, sources.length) : 1;
+  const errors = new Map();
+  for (let i = 0; i < tries; i++) {
+    st.setTry(i > 0 ? `Trying source ${i + 1} of ${tries}\u2026` : "");
+    const attempt = st.newAttempt();
+    const res = await pickSource(d, sources[i], season, episode, "play", st.reporter(attempt),
+                                 attempt.controller.signal);
+    if (res.ok) { st.finish(); return; }
+    if (res.cancelled || st.closed) return;
+    errors.set(i, res.error);
+  }
+  toList((h) => fillSourceList(h, d, sources, seasonSel, episodeSel, errors));
+}
+
+// The small overlay one-click Play shows while it works. It owns the
+// keyboard like the list does (Escape/Back or its Cancel button cancel).
+function openPlayStatus(d, btn, seasonSel, episodeSel, opener) {
+  const overlay = el("div", "overlay play-status-overlay");
+  const box = el("div", "play-status");
+  box.setAttribute("role", "status");
+  box.appendChild(el("div", "spinner"));
+  const text = el("div", "ps-text");
+  const epLabel = (d._type === "tv" && seasonSel && episodeSel)
+    ? ` S${seasonSel.value} E${episodeSel.value}` : "";
+  text.appendChild(el("div", "ps-title", `Play ${d.title || d.name || ""}${epLabel}`));
+  const tryLine = el("div", "ps-try");
+  const stepLine = el("div", "ps-step");
+  text.appendChild(tryLine);
+  text.appendChild(stepLine);
+  box.appendChild(text);
+  const cancel = el("button", "btn btn-ghost", "Cancel");
+  box.appendChild(cancel);
+  overlay.appendChild(box);
+
+  const st = { closed: false, attempt: null };
+  const remove = () => { st.closed = true; overlay.remove(); };
+  // Escape / Back / Cancel. No cancel once the player is starting (a late
+  // /play would open mpv anyway).
+  st.cancel = () => {
+    if (st.closed || (st.attempt && st.attempt.locked)) return;
+    if (st.attempt) st.attempt.controller.abort();
+    remove();
+    setPlayBusy(btn, false);
+    btn.textContent = playLabelFor(d, seasonSel, episodeSel);
+    restoreOverlayFocus(opener);
+  };
+  // The list takes over (it restores the buttons and focus when it closes).
+  st.handOff = () => remove();
+  // Played: Now Playing has replaced the page.
+  st.finish = () => { remove(); setPlayBusy(btn, false); };
+  st.step = (msg) => { if (!st.closed) stepLine.textContent = msg; };
+  st.setTry = (msg) => { if (!st.closed) tryLine.textContent = msg; };
+  st.newAttempt = () => (st.attempt = { controller: new AbortController(), locked: false });
+  st.reporter = (attempt) => ({
+    step(msg, final) { if (final) attempt.locked = true; st.step(msg); },
+    fail() { attempt.locked = false; },
+    done() {},
+  });
+
+  cancel.addEventListener("click", () => st.cancel());
+  overlay._dismiss = () => st.cancel();
+  overlay.addEventListener("keydown", (e) => {
+    const keys = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Enter", " ", "Spacebar",
+                  "Escape", "Backspace", "Tab"];
+    if (!keys.includes(e.key)) return;
+    e.stopPropagation();
+    e.preventDefault();
+    if (e.key === "Escape" || e.key === "Backspace") st.cancel();
+    else if ((e.key === "Enter" || e.key === " " || e.key === "Spacebar") && !e.repeat &&
+             document.activeElement === cancel) st.cancel();
+  });
+  app.appendChild(overlay);
+  cancel.focus({ preventScroll: true });
+  return st;
 }
 
 // Fill an open list with the sources for the episode it was opened for

@@ -519,6 +519,26 @@ select.focused { outline: 2px solid #fff; outline-offset: 2px; }
 }
 .picker h2 { font-size: 20px; margin: 0 0 6px; }
 .picker-foot { display: flex; gap: 8px; }
+/* One-click Play's status box (item 1): small, over a lighter dim. */
+.overlay.play-status-overlay { background: rgba(0, 0, 0, 0.45); }
+.play-status {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-width: min(420px, 92vw);
+  max-width: 92vw;
+  background: var(--panel);
+  border: 1px solid #2a2a35;
+  border-radius: 14px;
+  padding: 18px 20px;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.6);
+}
+.play-status .spinner { flex: 0 0 auto; }
+.play-status .ps-text { flex: 1; display: flex; flex-direction: column; gap: 4px; }
+.ps-title { font-weight: 700; }
+.ps-try:empty { display: none; }
+.ps-try, .ps-step { color: var(--muted); font-size: 14px; }
+.play-status .btn { margin-top: 0; }
 .picker-foot .btn { flex: 1; }
 .picker .muted { font-size: 14px; margin-bottom: 8px; }
 .via {
