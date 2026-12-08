@@ -1,0 +1,121 @@
+"""Run every desktop/tests/smoke_*.py against the frontend source.
+
+Serves desktop/src on a free local port in a thread, runs each smoke test as
+a subprocess with HM_FRONTEND pointing at it, and prints a summary. Exit
+code 0 only when every test passes. scripts\\build-test.bat runs this after
+the backend tests.
+
+  python desktop/tests/run_all.py            # all tests
+  python desktop/tests/run_all.py quit menu  # only tests whose name contains a word
+
+The tests fake the backend in the browser, so nothing else needs to run.
+A test that needs a real dev backend declares `REQUIRES_DEV_BACKEND = True`
+and is skipped here. Each test gets TEST_TIMEOUT_S; a hung test is killed
+and counted as a failure.
+
+Needs Playwright once per Python:
+  python -m pip install playwright
+  python -m playwright install chromium
+"""
+from __future__ import annotations
+
+import functools
+import http.server
+import os
+import re
+import socketserver
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+TESTS_DIR = Path(__file__).resolve().parent
+SRC_DIR = TESTS_DIR.parent / "src"
+TEST_TIMEOUT_S = 120
+
+
+class _QuietHandler(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *args):  # the access log would drown the results
+        pass
+
+
+class _Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+def serve() -> tuple[_Server, str]:
+    """Serve desktop/src on 127.0.0.1 at a free port (port 0)."""
+    handler = functools.partial(_QuietHandler, directory=str(SRC_DIR))
+    server = _Server(("127.0.0.1", 0), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, f"http://127.0.0.1:{server.server_address[1]}/index.html"
+
+
+def needs_dev_backend(path: Path) -> bool:
+    return re.search(r"^REQUIRES_DEV_BACKEND\s*=\s*True", path.read_text(encoding="utf-8"),
+                     re.M) is not None
+
+
+def last_line(text: str) -> str:
+    lines = [ln for ln in text.strip().splitlines() if ln.strip()]
+    return lines[-1] if lines else ""
+
+
+def run_one(path: Path, url: str) -> tuple[str, str, float, str]:
+    """Returns (status, summary, seconds, output). status: pass/fail/skip."""
+    if needs_dev_backend(path):
+        return "skip", "needs a dev backend", 0.0, ""
+    env = dict(os.environ, HM_FRONTEND=url, PYTHONIOENCODING="utf-8")
+    start = time.monotonic()
+    try:
+        proc = subprocess.run([sys.executable, str(path)], env=env, cwd=str(TESTS_DIR.parent.parent),
+                              capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              timeout=TEST_TIMEOUT_S)
+    except subprocess.TimeoutExpired as e:
+        out = (e.stdout or "") + (e.stderr or "")
+        if isinstance(out, bytes):
+            out = out.decode("utf-8", "replace")
+        return "fail", f"timed out after {TEST_TIMEOUT_S} s", time.monotonic() - start, out
+    secs = time.monotonic() - start
+    out = proc.stdout + proc.stderr
+    summary = last_line(proc.stdout) or last_line(proc.stderr)
+    return ("pass" if proc.returncode == 0 else "fail"), summary, secs, out
+
+
+def main(argv: list[str]) -> int:
+    tests = sorted(TESTS_DIR.glob("smoke_*.py"))
+    if argv:
+        tests = [t for t in tests if any(w in t.stem for w in argv)]
+    if not tests:
+        print("No smoke tests found.")
+        return 1
+    server, url = serve()
+    print(f"Serving {SRC_DIR} at {url}")
+    results = []
+    try:
+        for t in tests:
+            status, summary, secs, out = run_one(t, url)
+            results.append((t.stem, status))
+            print(f"{status.upper():4}  {t.stem}  ({summary}, {secs:.0f} s)")
+            if status == "fail":
+                # Show the failing checks (and any traceback), not the passes.
+                shown = [ln for ln in out.splitlines() if not ln.startswith("PASS ")]
+                print("      " + "\n      ".join(shown[-40:]))
+    finally:
+        server.shutdown()
+    passed = sum(1 for _, s in results if s == "pass")
+    failed = [n for n, s in results if s == "fail"]
+    skipped = [n for n, s in results if s == "skip"]
+    line = f"Browser tests: {passed} passed"
+    if failed:
+        line += f", {len(failed)} failed ({', '.join(failed)})"
+    if skipped:
+        line += f", {len(skipped)} skipped ({', '.join(skipped)})"
+    print(line)
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

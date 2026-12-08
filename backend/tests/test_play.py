@@ -1,9 +1,17 @@
 """Tests for app.routers.play: resume start-position passthrough to mpv."""
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.db import init_db
 from app.main import app
+from app.routers import play as play_router
+
+
+@pytest.fixture(autouse=True)
+def _no_tmdb(monkeypatch):
+    # /play looks up a title's original language; these tests never reach TMDB.
+    monkeypatch.setattr(play_router, "_fetched_original_language", lambda *a: None)
 
 
 class FakeMpv:
@@ -17,6 +25,10 @@ class FakeMpv:
 
     def ensure_running(self, screen=None, mode=None):
         self.calls.append(("ensure_running", screen, mode))
+
+    def set_track_prefs(self, alang, slang):
+        self.calls.append(("set_track_prefs", tuple(alang), tuple(slang)))
+        return []
 
     def play(self, target):
         self.calls.append(("play", target))
@@ -142,7 +154,7 @@ def test_play_uses_the_saved_playback_mode(monkeypatch, tmp_path):
         assert r.status_code == 200
         assert r.json()["playback_mode"] == "windowed-resample"
         client.post("/play", json={"url": "http://x/v.mkv"})
-        assert fake.calls[-2] == ("ensure_running", None, "windowed-resample")
+        assert fake.calls[-3] == ("ensure_running", None, "windowed-resample")
 
 
 def test_invalid_playback_mode_is_rejected(tmp_path):

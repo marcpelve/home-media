@@ -385,6 +385,31 @@ class MpvClient:
                     return msg
                 self._events.append(msg)
 
+    def set_track_prefs(self, alang: list[str], slang: list[str]) -> list[str]:
+        """Audio/subtitle language preferences for the next file loaded.
+
+        Set on every /play (English titles too), so one title's languages
+        never carry over to the next. Also set here rather than at launch:
+        subs-with-matching-audio=forced (no subtitles when the audio is
+        already in the subtitle language, except forced "signs" tracks) and
+        subs-fallback=no (no default-flagged subtitles in another language).
+        A launch option mpv doesn't know stops mpv from starting at all; a
+        rejected property only skips that preference. Returns the names of
+        the properties mpv refused, for the log.
+        """
+        failed = []
+        for name, value in (("alang", ",".join(alang)), ("slang", ",".join(slang)),
+                            ("subs-with-matching-audio", "forced"),
+                            ("subs-fallback", "no")):
+            try:
+                reply = self.command(["set_property", name, value])
+            except MpvError:
+                failed.append(name)
+                continue
+            if reply.get("error") not in (None, "success"):
+                failed.append(name)
+        return failed
+
     def play(self, url_or_path: str) -> None:
         self.last_position = None
         self.command(["loadfile", url_or_path, "replace"])

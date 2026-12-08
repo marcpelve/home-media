@@ -6,27 +6,25 @@ activates, on release), keyboard navigation in the menu, Mark/Unmark labels
 following the selection, ticks updating straight away, "Mark watched up to
 here", season marking, and Play from a Continue Watching card.
 
-TMDB and the Continue Watching list are faked in the browser (no API keys
-needed); every /watch write goes to a REAL backend, and the script resets
-The Rookie (tv 79744) and Oppenheimer (movie 872585) in it first. So run it
-only against a throwaway dev backend, never the installed app's database:
+Fully faked: TMDB, Continue Watching and every /watch read and write are
+answered in the browser from an in-memory watch store (FakeWatch), so no
+backend, DB or keys are needed. The backend's own /watch behaviour is
+covered by pytest.
 
-  # terminal 1 - dev backend on the dev DB (data/home_media.db)
-  cd backend && .venv/Scripts/python -m uvicorn app.main:app --host 127.0.0.1 --port 8790
-  # terminal 2 - the frontend source
+  # terminal 1 - the frontend source
   cd desktop/src && python -m http.server 5173 --bind 127.0.0.1
-  # terminal 3 (pip install playwright && python -m playwright install chromium)
-  python desktop/tests/smoke_context_menu.py --dev-backend
+  # terminal 2 (pip install playwright && python -m playwright install chromium)
+  python desktop/tests/smoke_context_menu.py
 
-Exit code 0 when every check passes.
+desktop/tests/run_all.py runs it with HM_FRONTEND set. Exit code 0 when
+every check passes.
 """
-import json
+import os
 import sys
-import urllib.request
 
 from playwright.sync_api import sync_playwright
 
-API = "http://127.0.0.1:8790"
+FRONTEND = os.environ.get("HM_FRONTEND", "http://127.0.0.1:5173/index.html")
 results = []
 
 
@@ -35,9 +33,51 @@ def check(name, ok, detail=""):
     print(("PASS " if ok else "FAIL ") + name + (f"  [{detail}]" if detail else ""))
 
 
+class FakeWatch:
+    """The /watch state the page reads and writes: per show, {season: {ep}};
+    per movie, completed or not."""
+
+    def __init__(self):
+        self.tv: dict[int, dict[int, set]] = {}
+        self.movies: dict[int, bool] = {}
+
+    def watched(self, tid):
+        return {str(s): sorted(eps) for s, eps in sorted(self.tv.get(tid, {}).items()) if eps}
+
+    def season(self, tid, season):
+        return {str(e): {"completed": True, "position_ms": 0, "duration_ms": None}
+                for e in sorted(self.tv.get(tid, {}).get(season, ()))}
+
+    def mark(self, body, done):
+        tid = body["title_id"]
+        if body.get("type") == "movie":
+            self.movies[tid] = done
+            return
+        show = self.tv.setdefault(tid, {})
+        if not done and body.get("whole_show"):
+            show.clear()
+            return
+        season = body.get("season")
+        if not done and body.get("whole_season"):
+            show.pop(season, None)
+            return
+        eps = body.get("episodes") or ([body["episode"]] if body.get("episode") else [])
+        cur = show.setdefault(season, set())
+        for e in eps:
+            (cur.add if done else cur.discard)(e)
+
+
+fake = FakeWatch()
+
+
 def backend(path):
-    with urllib.request.urlopen(API + path) as r:
-        return json.loads(r.read())
+    """What the backend would answer for the two reads the checks use."""
+    path, _, qs = path.partition("?")
+    parts = path.strip("/").split("/")          # watch progress <id> [watched]
+    tid = int(parts[2])
+    if len(parts) == 4 and parts[3] == "watched":
+        return fake.watched(tid)
+    return {"completed": fake.movies.get(tid, False)}
 
 
 ROOKIE = {
@@ -80,9 +120,25 @@ def route(r):
         return r.fulfill(status=404, body="")
     if path == "/watch" and r.request.method == "GET":
         return r.fulfill(json=WATCH)
+    if path in ("/watch/complete", "/watch/uncomplete"):
+        fake.mark(r.request.post_data_json, path == "/watch/complete")
+        return r.fulfill(json={"ok": True})
+    if path == "/watch/hide":
+        return r.fulfill(json={"ok": True})
+    if path.startswith("/watch/progress/"):
+        parts = path.strip("/").split("/")
+        tid = int(parts[2])
+        if len(parts) == 4 and parts[3] == "watched":
+            return r.fulfill(json=fake.watched(tid))
+        if len(parts) == 5 and parts[3] == "season":
+            return r.fulfill(json=fake.season(tid, int(parts[4])))
+        if "type=movie" in url:
+            return r.fulfill(json={"completed": fake.movies.get(tid, False),
+                                   "position_ms": 0, "duration_ms": None})
+        return r.fulfill(status=404, body="")
     if path.startswith("/sources"):
         return r.fulfill(json={"sources": []})
-    return r.continue_()
+    return r.fulfill(json={})
 
 
 def menu_labels(pg):
@@ -96,24 +152,12 @@ def click_item(pg, label):
     pg.locator(".ctx-menu .ctx-item", has_text=label).first.click()
 
 
-def post(path, body):
-    req = urllib.request.Request(API + path, data=json.dumps(body).encode(),
-                                 headers={"Content-Type": "application/json"}, method="POST")
-    with urllib.request.urlopen(req) as r:
-        return json.loads(r.read())
-
-
 def seed():
     """Starting state: The Rookie S8 E1-9 watched, nothing else; Oppenheimer unwatched."""
-    post("/watch/uncomplete", {"title_id": 79744, "type": "tv", "whole_show": True})
-    post("/watch/complete", {"title_id": 79744, "type": "tv", "season": 8,
-                             "episodes": list(range(1, 10))})
-    post("/watch/uncomplete", {"title_id": 872585, "type": "movie"})
+    fake.tv[79744] = {8: set(range(1, 10))}
+    fake.movies[872585] = False
 
 
-if "--dev-backend" not in sys.argv:
-    sys.exit("This test rewrites watch state in the backend on :8790. Run it only "
-             "against a throwaway dev backend, then pass --dev-backend.")
 seed()
 
 with sync_playwright() as p:
@@ -127,7 +171,7 @@ with sync_playwright() as p:
     pg.on("request", lambda rq: posts.append((rq.url.split("8790")[1], rq.post_data))
           if rq.method == "POST" else None)
     pg.route("http://127.0.0.1:8790/**", route)
-    pg.goto("http://127.0.0.1:5173/index.html")
+    pg.goto(FRONTEND)
     pg.wait_for_selector(".row .card", timeout=10000)
 
     # --- Home: show card menu (right-click) ---
