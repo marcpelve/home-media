@@ -801,6 +801,11 @@ Full design: PLAN.md. This file tracks multi-session progress.
   Windows found two Linux-only tests (zoneinfo without tzdata; a check
   racing the status box -> source list handover); both fixed. 501 backend
   tests, 10 browser tests.
+- (2026-12-08) Release candidate v0.3.0 (branch release/v0.3.0): version
+  bumped in the five files. Built on the dev PC with the installed 0.2.6's
+  pinned mpv (MPV_SOURCE) so the HTPC resource check against the 0.2.6
+  baseline compares like with like; the local installer goes on the HTPC
+  for measure.ps1 (item 23). The tag waits for that check.
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 

@@ -165,6 +165,9 @@ Round 3 (PR: v0.3.0/round-3; tested on the dev PC 2026-12-08):
 - [x] 11 HDR: checked on the dev PC; the app now switches the display to HDR
       for HDR videos and back afterwards, like Kodi (Settings > Playback > HDR)
 - [ ] 23 Resource check on the 0.3.0 release candidate (investigate anything over the thresholds)
+Later (not 0.3.0):
+- [ ] HDR: switch before the first frame (load paused, switch, then play), so
+      the 1-2 s of black while the display changes mode isn't mid-film
 
 ## Open
 
