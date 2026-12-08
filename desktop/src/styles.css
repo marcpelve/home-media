@@ -359,6 +359,14 @@ body.full-hero main { padding-top: 8px; }
 .ep-card.no-still .ep-still { display: none; }
 .ep-card .ep-body { padding: 10px 12px 12px; }
 .ep-card .ep-name { font-size: 15px; font-weight: 600; margin-bottom: 5px; }
+.ep-card .ep-date {
+  font-size: 12px;
+  color: var(--muted);
+  margin: -2px 0 5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .ep-card .ep-overview {
   font-size: 14px;
   color: var(--muted);

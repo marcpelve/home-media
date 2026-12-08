@@ -1182,6 +1182,22 @@ async function openDetail(id, type, season, episode, autoplay) {
   }
 }
 
+// Episode air dates. Created once: Intl formatters are costly to build per card.
+const AIR_DATE_FMT = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric" });
+
+// TMDB air_date "YYYY-MM-DD" -> "May 8, 2025" (aired, incl. today) or
+// "Airs Jun 3, 2026" (future); "" for null/garbage. Parsed as a LOCAL date:
+// new Date("2025-05-08") is UTC midnight, which shows May 7 west of UTC.
+function episodeAirLabel(airDate, now = new Date()) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(airDate || "");
+  if (!m) return "";
+  const day = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  if (isNaN(day)) return "";
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const text = AIR_DATE_FMT.format(day);
+  return day > today ? "Airs " + text : text;
+}
+
 function renderDetail(d, currentEp, autoplay) {
   stopPlayPoll();
   app.innerHTML = "";
@@ -1402,6 +1418,8 @@ function renderDetail(d, currentEp, autoplay) {
         paintEpisode(card);
         const body = el("div", "ep-body");
         body.appendChild(el("div", "ep-name", `E${ep.episode_number} \u00b7 ${ep.name || "Untitled"}`));
+        const airLabel = episodeAirLabel(ep.air_date);
+        if (airLabel) body.appendChild(el("div", "ep-date", airLabel));
         if (ep.overview) body.appendChild(el("div", "ep-overview", ep.overview));
         card.appendChild(body);
         card.addEventListener("click", () => { setEp(ep.episode_number); startPlayback(d, btn, seasonSel, episodeSel); });

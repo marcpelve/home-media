@@ -427,3 +427,256 @@ def test_tmdb_settings_key_overrides_env_token(tmp_path: Path):
     # The request carried the settings key, not the env token.
     assert calls[0].headers.get("authorization") == "Bearer settings_token"
     asyncio.run(http_client.aclose())
+
+
+# ---------------------------------------------------------------------------
+# Airing shows: shorter cache (12 h) for tv details + seasons
+# ---------------------------------------------------------------------------
+
+from datetime import date, timedelta  # noqa: E402
+
+from app.tmdb import (  # noqa: E402
+    TTL_AIRING,
+    TTL_DETAILS,
+    airing_ttl,
+    season_ttl,
+)
+
+HOUR = 3600
+
+
+def _airing_client(tmp_path: Path, payloads: dict):
+    """A TmdbClient on a MockTransport; returns (client, calls, db_path)."""
+    db_path = tmp_path / "airing.db"
+    init_db(db_path)
+    calls: list[httpx.Request] = []
+    transport = httpx.MockTransport(
+        _make_handler(calls, {k: httpx.Response(200, json=v) for k, v in payloads.items()})
+    )
+    http_client = httpx.AsyncClient(
+        base_url="https://api.themoviedb.org/3", transport=transport
+    )
+    client = TmdbClient(token=MOCK_TOKEN, db_path=db_path, client=http_client)
+    return client, calls, db_path
+
+
+def _age_row(db_path: Path, path: str, hours: float, ttl: int | None = None) -> None:
+    """Make a cache row `hours` old (fake clock via created_at), optionally
+    overwriting its stored ttl."""
+    import sqlite3
+
+    conn = sqlite3.connect(str(db_path))
+    conn.execute(
+        "UPDATE tmdb_cache SET created_at = ? WHERE path = ?",
+        (time.time() - hours * HOUR, path),
+    )
+    if ttl is not None:
+        conn.execute("UPDATE tmdb_cache SET ttl_seconds = ? WHERE path = ?", (ttl, path))
+    conn.commit()
+    conn.close()
+
+
+def _stored_ttl(db_path: Path, path: str) -> int:
+    import sqlite3
+
+    conn = sqlite3.connect(str(db_path))
+    try:
+        return conn.execute(
+            "SELECT ttl_seconds FROM tmdb_cache WHERE path = ?", (path,)
+        ).fetchone()[0]
+    finally:
+        conn.close()
+
+
+def _detail_calls(calls: list, suffix: str) -> int:
+    return sum(1 for r in calls if r.url.path.endswith(suffix))
+
+
+def test_airing_ttl_rules():
+    assert airing_ttl({"status": "Returning Series"}) == TTL_AIRING
+    assert airing_ttl({"status": "In Production"}) == TTL_AIRING
+    assert airing_ttl({"status": "Planned"}) == TTL_AIRING
+    assert airing_ttl({"status": "Pilot"}) == TTL_AIRING
+    assert airing_ttl({"status": "Ended", "next_episode_to_air": {"id": 1}}) == TTL_AIRING
+    assert airing_ttl({"status": "Ended", "next_episode_to_air": None}) == TTL_DETAILS
+    assert airing_ttl({"status": "Canceled"}) == TTL_DETAILS
+    assert airing_ttl({}) == TTL_DETAILS
+
+
+def test_season_ttl_rules():
+    today = date(2026, 12, 8)
+    old = {"air_date": "2020-01-01"}
+    assert season_ttl({"episodes": [old, old]}, today) == TTL_DETAILS
+    # future episode
+    assert season_ttl({"episodes": [old, {"air_date": "2027-01-05"}]}, today) == TTL_AIRING
+    # undated episode
+    assert season_ttl({"episodes": [old, {"air_date": None}]}, today) == TTL_AIRING
+    assert season_ttl({"episodes": [old, {}]}, today) == TTL_AIRING
+    # aired within the last 14 days (and on the boundary)
+    recent = (today - timedelta(days=14)).isoformat()
+    assert season_ttl({"episodes": [old, {"air_date": recent}]}, today) == TTL_AIRING
+    older = (today - timedelta(days=15)).isoformat()
+    assert season_ttl({"episodes": [old, {"air_date": older}]}, today) == TTL_DETAILS
+    # announced season with no episodes yet
+    assert season_ttl({"episodes": []}, today) == TTL_AIRING
+
+
+def test_returning_series_13h_old_refetches(tmp_path: Path):
+    import asyncio
+
+    details = {"id": 500, "name": "Airing", "status": "Returning Series"}
+    client, calls, db_path = _airing_client(
+        tmp_path, {"/tv/500": details, "/tv/500/external_ids": {"imdb_id": "tt500"}}
+    )
+
+    async def run():
+        await client.title_typed(500, "tv")
+        assert _detail_calls(calls, "/tv/500") == 1
+        assert _stored_ttl(db_path, "tv/500") == TTL_AIRING
+        # The IMDb id never changes: external_ids keeps the long TTL.
+        assert _stored_ttl(db_path, "tv/500/external_ids") == TTL_DETAILS
+        _age_row(db_path, "tv/500", 13)
+        _age_row(db_path, "tv/500/external_ids", 13)
+        await client.title_typed(500, "tv")
+        assert _detail_calls(calls, "/tv/500") == 2
+        assert _detail_calls(calls, "/tv/500/external_ids") == 1
+        await client._client.aclose()
+
+    asyncio.run(run())
+
+
+def test_ended_series_13h_old_is_cache_hit(tmp_path: Path):
+    import asyncio
+
+    details = {"id": 501, "name": "Done", "status": "Ended", "next_episode_to_air": None}
+    client, calls, db_path = _airing_client(
+        tmp_path, {"/tv/501": details, "/tv/501/external_ids": {"imdb_id": "tt501"}}
+    )
+
+    async def run():
+        await client.title_typed(501, "tv")
+        assert _stored_ttl(db_path, "tv/501") == TTL_DETAILS
+        _age_row(db_path, "tv/501", 13)
+        await client.title_typed(501, "tv")
+        assert _detail_calls(calls, "/tv/501") == 1
+        await client._client.aclose()
+
+    asyncio.run(run())
+
+
+def test_preexisting_7day_row_for_airing_show_treated_as_12h(tmp_path: Path):
+    """A row cached with the 7-day TTL before this change shortens at once."""
+    import asyncio
+
+    details = {"id": 502, "name": "Airing", "status": "Returning Series"}
+    client, calls, db_path = _airing_client(
+        tmp_path, {"/tv/502": details, "/tv/502/external_ids": {"imdb_id": "tt502"}}
+    )
+
+    async def run():
+        await client.title_typed(502, "tv")
+        # Pretend it was written by the old code: stored ttl = 7 days.
+        _age_row(db_path, "tv/502", 11, ttl=TTL_DETAILS)
+        await client.title_typed(502, "tv")
+        assert _detail_calls(calls, "/tv/502") == 1  # 11 h: still fresh
+        _age_row(db_path, "tv/502", 13, ttl=TTL_DETAILS)
+        await client.title_typed(502, "tv")
+        assert _detail_calls(calls, "/tv/502") == 2  # 13 h: refetched
+        assert _stored_ttl(db_path, "tv/502") == TTL_AIRING
+        await client._client.aclose()
+
+    asyncio.run(run())
+
+
+def test_movie_details_keep_long_ttl(tmp_path: Path):
+    """Movies are unchanged, even if the payload has a tv-like status."""
+    import asyncio
+
+    details = {"id": 503, "title": "Film", "status": "In Production", "imdb_id": "tt503"}
+    client, calls, db_path = _airing_client(tmp_path, {"/movie/503": details})
+
+    async def run():
+        await client.title_typed(503, "movie")
+        assert _stored_ttl(db_path, "movie/503") == TTL_DETAILS
+        _age_row(db_path, "movie/503", 13)
+        await client.title_typed(503, "movie")
+        assert _detail_calls(calls, "/movie/503") == 1
+        await client._client.aclose()
+
+    asyncio.run(run())
+
+
+def test_season_with_future_episode_uses_12h(tmp_path: Path):
+    import asyncio
+
+    future = (date.today() + timedelta(days=30)).isoformat()
+    season = {"episodes": [{"episode_number": 1, "air_date": "2001-05-08"},
+                           {"episode_number": 2, "air_date": future}]}
+    client, calls, db_path = _airing_client(tmp_path, {"/tv/600/season/2": season})
+
+    async def run():
+        await client.season_episodes(600, 2)
+        assert _stored_ttl(db_path, "tv/600/season/2") == TTL_AIRING
+        _age_row(db_path, "tv/600/season/2", 11)
+        await client.season_episodes(600, 2)
+        assert len(calls) == 1
+        _age_row(db_path, "tv/600/season/2", 13)
+        await client.season_episodes(600, 2)
+        assert len(calls) == 2
+        await client._client.aclose()
+
+    asyncio.run(run())
+
+
+def test_all_past_season_uses_7_days(tmp_path: Path):
+    import asyncio
+
+    season = {"episodes": [{"episode_number": 1, "air_date": "2001-05-08"},
+                           {"episode_number": 2, "air_date": "2001-05-15"}]}
+    client, calls, db_path = _airing_client(tmp_path, {"/tv/601/season/1": season})
+
+    async def run():
+        await client.season_episodes(601, 1)
+        assert _stored_ttl(db_path, "tv/601/season/1") == TTL_DETAILS
+        _age_row(db_path, "tv/601/season/1", 13)
+        await client.season_episodes(601, 1)
+        assert len(calls) == 1
+        _age_row(db_path, "tv/601/season/1", 7 * 24 + 1)
+        await client.season_episodes(601, 1)
+        assert len(calls) == 2
+        await client._client.aclose()
+
+    asyncio.run(run())
+
+
+def test_expired_airing_row_offline_raises_and_logs(tmp_path: Path, caplog):
+    """Offline with an expired row: the fetch still raises (no stale serve),
+    and the failure is logged."""
+    import asyncio
+    import logging
+
+    db_path = tmp_path / "offline.db"
+    init_db(db_path)
+    state = {"online": True}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if not state["online"]:
+            raise httpx.ConnectError("offline", request=request)
+        return httpx.Response(200, json={"id": 504, "status": "Returning Series", "imdb_id": "tt504"})
+
+    http_client = httpx.AsyncClient(
+        base_url="https://api.themoviedb.org/3", transport=httpx.MockTransport(handler)
+    )
+    client = TmdbClient(token=MOCK_TOKEN, db_path=db_path, client=http_client)
+
+    async def run():
+        await client.title_typed(504, "tv")
+        _age_row(db_path, "tv/504", 13)
+        state["online"] = False
+        with caplog.at_level(logging.WARNING, logger="app.tmdb"):
+            with pytest.raises(httpx.ConnectError):
+                await client.title_typed(504, "tv")
+        assert any("tv/504" in r.getMessage() for r in caplog.records)
+        await http_client.aclose()
+
+    asyncio.run(run())
