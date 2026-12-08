@@ -3,7 +3,7 @@
 Lightweight native Windows media app to replace Kodi.
 Design: PLAN.md  ·  Detailed log: STATE.md  ·  Latest handoff: HANDOFF.md  ·  This file: phase checklist.
 
-**All build phases done. Current release: v0.2.6 (2026-12-07, built by CI). Next: update the second PC to v0.2.6 through the in-app updater, then work through docs/review-2026-12-07-v0.2.6.md.**
+**All build phases done. Current release: v0.2.6 (2026-12-07, built by CI). Next: v0.3.0, planned in PLAN.md S17 (per-item design: docs/plan-v0.3.0.md). First step: the v0.2.6 resource baseline on the HTPC.**
 
 ## Phases
 
@@ -124,24 +124,54 @@ Design: PLAN.md  ·  Detailed log: STATE.md  ·  Latest handoff: HANDOFF.md  · 
 - [x] Headless browser test for the quit flow, no backend needed
       (desktop/tests/smoke_quit.py)
 
+## v0.3.0 (planned 2026-12-07; PLAN.md S17, docs/plan-v0.3.0.md)
+
+Before round 1:
+- [ ] 23 Resource baseline on v0.2.6 (HTPC: idle, browsing, playing, downloading)
+
+Round 1, foundations:
+- [ ] 6 Progress tracking in the backend + mpv command lock
+- [ ] 17 Drive push off the event loop
+- [ ] 3 Leave Now Playing when an episode ends by itself
+- [ ] 8 Clean shutdown on every path + stuck-download reset + quit warning
+- [ ] 18 One sync at a time
+- [ ] 7 Downloads get a season
+- [ ] 15 Unique download file names
+- [ ] 20 Lighter download progress writes
+- [ ] 16 Failed downloads say why
+
+Round 2, settings + playback flow:
+- [ ] 21 Browser tests run in build-test.bat
+- [ ] 12 Settings screen in categories
+- [ ] 14 Keyboard focus in the source list
+- [ ] 2 Source cache (30 min, strictly per title)
+- [ ] 9 Torbox "not cached" expires
+- [ ] 13 Feedback while a source starts playing
+- [ ] 1 One-click Play + Play button settings
+- [ ] 4 Audio/subtitle languages, original audio for non-English titles
+- [ ] 5 Air dates on episode cards
+- [ ] 19 12 h TMDB cache for shows still airing
+
+Round 3:
+- [ ] 10 Faster Home load (measured)
+- [ ] 22 Sync "Remove from Continue Watching"
+- [ ] 11 HDR check on the HTPC
+- [ ] 23 Resource check on the 0.3.0 release candidate (release gate)
+
 ## Open
 
 - [ ] Clean-machine installer run (needs the user - see STATE.md handoff)
 - [ ] Test v0.2.1 downloads end-to-end + failed-downloads UI (HANDOFF.md)
 - [ ] Update the second PC to v0.2.6 with the in-app updater; confirm it
       installs cleanly and the power button quits
-- [ ] On the second PC: dismiss the Trakt dot (persists after restart), and
-      check the first Drive sync fills Continue Watching (fresh install)
 - [ ] Publish the Google OAuth consent screen (Testing -> In production) to
       stop the 7-day sign-in expiry
 - [ ] Bump the pinned mpv build when shinchiro prunes it (CI fails loudly)
 - [ ] Known: intermittent ctypes access violation when seeking during playback
       (mpv.py; likely the missing mpv command lock, docs/review-2026-12-05.md §1.2)
-- [ ] The window's X button / Alt+F4 still close without saving or syncing
-      (docs/review-2026-12-07-v0.2.6.md §1.1)
-- [ ] Work through docs/review-2026-12-07-v0.2.6.md, then
-      docs/review-2026-12-05-v0.2.5.md and docs/review-2026-12-05.md
-      (suggested order at the end of each)
+- [ ] Review items not taken into v0.3.0 (docs/review-*.md), e.g. the port
+      check trusting anything on :8790, Drive PATCH instead of delete +
+      create, reading every remote doc every 5 minutes
 
 ## Legend
 

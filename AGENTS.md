@@ -10,6 +10,8 @@ mpv playback, watch tracking with a local SQLite source of truth synced
 across machines via Google Drive (Trakt is a one-time history import).
 
 Full design: PLAN.md. Detailed log: STATE.md. Latest handoff: HANDOFF.md.
+Current work: v0.3.0, planned in PLAN.md S17; per-item design in
+docs/plan-v0.3.0.md (follow its round order).
 Improvement backlog: docs/review-2026-12-07-v0.2.6.md first (review of the
 v0.2.6 quit work), then docs/review-2026-12-05-v0.2.5.md (v0.2.4-v0.2.5),
 then docs/review-2026-12-05.md (v0.2.3), then

@@ -718,8 +718,19 @@ Full design: PLAN.md. This file tracks multi-session progress.
   docs/review-2026-12-07-v0.2.6.md (the X button still hard-kills, stuck
   downloads after a quit, the backend's graceful shutdown never runs,
   silent background sync errors). fix/quit-button and release/v0.2.6
-  deleted after merging; GitHub has only main. The dev PC's main checkout was brought to
-  origin/main by scripts\sync-main.bat after PR #13 and rebuilt.
+  deleted after merging; GitHub has only main. The dev PC's main checkout
+  was brought to origin/main by scripts\sync-main.bat after PR #13 and
+  rebuilt.
+- (2026-12-07) v0.3.0 planned with the user ("press Play and it just
+  works"): 23 items in three test rounds plus a release gate. Summary and
+  decisions: PLAN.md S17; per-item design: docs/plan-v0.3.0.md. After the
+  v0.2.6 wrap-up the user confirmed on the HTPC that dismissing the Trakt dot
+  sticks and the first Drive sync fills Continue Watching (both checks
+  deferred since v0.2.4 are closed). Found while planning: when an episode
+  ends by itself, mpv's window closes but the process stays alive (--idle),
+  so Now Playing never leaves; the source list doesn't take keyboard focus
+  (the detail page's handlers keep it and swallow arrows/Enter); downloads
+  with the same torrent file name append into one file.
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 
@@ -883,6 +894,13 @@ Resolved since the prior handoff:
   permission: app commands need no capability, and the frontend keeps one
   way into the shell (tauriInvoke). The quit sync is a full POST /sync,
   capped at 15 s so an offline PC still quits.
+- (2026-12-07) v0.3.0 decisions (details in PLAN.md S17.2): one-click Play
+  with a fallback choice (source list or next source, up to 3); 30-minute
+  source cache keyed strictly by (tmdb_id, type, season, episode);
+  original-language audio for non-English titles with subtitles only when
+  the audio isn't English; progress tracking in the backend, watched at 90%;
+  Settings in five categories, kept per PC; Home lookups capped at 4
+  concurrent for low-end hardware.
 
 ## Already tried / didn't work
 - Delegating P0a to opencode: it wrote all files and passed 3 tests, but wedged
