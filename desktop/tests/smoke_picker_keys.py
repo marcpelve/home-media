@@ -109,7 +109,7 @@ def main():
             page.wait_for_timeout(50)
         n = len(be.source_calls())
         check("loading: Enter makes no second /sources call", n == 1, str(be.source_calls()))
-        be.release("sources")
+        be.release("sources", page)
         page.close()
 
         # Movie: the focus map's Play (no real focus) gets focus back too.

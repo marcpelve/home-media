@@ -62,7 +62,15 @@ class FakeBackend:
     def resolved_hashes(self):
         return [c[2].get("hash") for c in self.posts("/sources/resolve")]
 
-    def release(self, kind=None):
+    def release(self, kind=None, page=None):
+        """Answer held requests (of one kind, or all). With *page*, first
+        wait (up to 5 s) until one is held: the browser may not have sent it
+        yet, and route handlers only run while Playwright is waiting."""
+        if page is not None:
+            for _ in range(100):
+                if any(kind is None or k == kind for k, _r, _p in self.held):
+                    break
+                page.wait_for_timeout(50)
         keep = []
         for k, r, payload in self.held:
             if kind is None or k == kind:

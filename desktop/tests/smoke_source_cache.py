@@ -25,7 +25,7 @@ SETTINGS = {"play_button": "list", "play_fallback": "list"}
 
 
 def list_text(page):
-    page.wait_for_selector(".src-row, .picker-empty", timeout=5000)
+    page.wait_for_selector(".src-row, .picker-empty", timeout=8000)
     return page.inner_text(".src-list")
 
 
@@ -94,7 +94,7 @@ def main():
         page.wait_for_selector(".overlay")
         page.wait_for_timeout(200)
         be.hold.discard("sources")
-        be.release("sources")               # E1 (late) and E2 both answer
+        be.release("sources", page)               # E1 (late) and E2 both answer
         t = list_text(page)
         check("late answer: list shows E2 only", "tv-79744-1-2" in t and "tv-79744-1-1" not in t,
               t[:80])
