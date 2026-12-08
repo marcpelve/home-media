@@ -870,7 +870,10 @@ async function playLocal(t, ep) {
     await api("/play", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ file_path: ep.file_path, start_seconds: start }),
+      // The title fields let the backend track progress (and pick languages
+      // in round 2) for whatever plays.
+      body: JSON.stringify({ file_path: ep.file_path, start_seconds: start,
+                             title_id: t.tmdb_id, type: t.type, season, episode }),
     });
     cacheSet(detailKey(t.tmdb_id, t.type), { ...t, id: t.tmdb_id, _type: t.type });
     navPush("nowplaying", { id: t.tmdb_id, type: t.type, source: { quality: "Local" }, season, episode });
@@ -2059,7 +2062,8 @@ async function pickSource(d, source, seasonSel, episodeSel, mode) {
     await api("/play", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ url: resolved.download_url, file_path: label, start_seconds: start }),
+      body: JSON.stringify({ url: resolved.download_url, file_path: label, start_seconds: start,
+                             title_id: d.id, type: d._type, season, episode }),
     });
     navPush("nowplaying", { id: d.id, type: d._type, source, season, episode });
     return true;
@@ -2198,44 +2202,55 @@ function renderNowPlaying(d, source, season, episode) {
   wrap.appendChild(controls);
   app.appendChild(wrap);
 
+  // The backend's playback watcher saves progress (every 10 s, on pause, at
+  // the end and on quit) and notices when the file ends; this screen only
+  // shows where playback is. It used to do the saving itself, which stopped
+  // whenever another screen was opened.
   quitBtn.addEventListener("click", async () => {
     stopPlayPoll();
     nowPlaying = null;
     try {
-      await api("/play/progress", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title_id: d.id, type: d._type, season, episode }) });
-    } catch (e) { /* best-effort save */ }
-    await api("/play/quit", { method: "POST" });
+      await api("/play/quit", { method: "POST" }); // saves, then stops mpv
+    } catch (e) {
+      console.error("[nowplaying] stop failed:", e);
+    }
     navBack();
   });
 
-  let lastSavedPos = 0;
-  let seenPlaying = false;
+  function showPlayError(msg) {
+    // A file that never started (mpv went idle after a failed load). Say so
+    // instead of silently going back, and wait for the user.
+    stopPlayPoll();
+    nowPlaying = null;
+    bar.remove();
+    times.remove();
+    wrap.insertBefore(el("p", "np-error", msg), controls);
+    quitBtn.textContent = "Back";
+    quitBtn.className = "btn";
+    quitBtn.focus();
+  }
+
   playPollTimer = setInterval(async () => {
     try {
       const p = await api("/play/position");
-      if (!p.playing) {
-        // mpv was closed with its own keys (q, or closing the window). Save
-        // where it got to (the backend keeps the last position it read) and
-        // leave the Now Playing screen, like pressing Stop.
-        if (seenPlaying) {
-          stopPlayPoll();
-          nowPlaying = null;
-          await api("/play/progress", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title_id: d.id, type: d._type, season, episode }) }).catch(() => {});
-          navBack();
-        }
+      if (p.error) { showPlayError(p.error); return; }
+      if (!p.playing || p.ended) {
+        // Finished by itself, or mpv was closed with its own keys (q, or
+        // its window's X): the backend already saved. Leave like Stop.
+        stopPlayPoll();
+        nowPlaying = null;
+        navBack();
         return;
       }
-      seenPlaying = true;
       cur.textContent = fmtTime(p.time_pos);
       dur.textContent = fmtTime(p.duration);
-      if (p.duration) fill.style.width = Math.min(100, (p.time_pos / p.duration) * 100) + "%";
-      // Autosave roughly every 10s so a crash or quit does not lose progress
-      // (Stop also saves; this covers the gap between saves).
-      if (p.time_pos - lastSavedPos >= 10) {
-        lastSavedPos = p.time_pos;
-        api("/play/progress", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title_id: d.id, type: d._type, season, episode }) }).catch(() => {});
+      if (p.duration && p.time_pos != null) {
+        fill.style.width = Math.min(100, (p.time_pos / p.duration) * 100) + "%";
       }
-    } catch (e) { /* ignore transient poll errors */ }
+    } catch (e) {
+      // A transient poll error (backend busy); the next tick retries.
+      console.warn("[nowplaying] position poll failed:", e);
+    }
   }, 2000);
 }
 
