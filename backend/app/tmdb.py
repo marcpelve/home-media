@@ -9,17 +9,23 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 import urllib.parse
+from datetime import date, timedelta
 from pathlib import Path
+from typing import Callable
 
 import httpx
 import sqlite3
+
+log = logging.getLogger("app.tmdb")
 
 # TTL choices (seconds):
 #   home/trending  1 day  – changes daily at most
 #   genres         30 days – effectively static
 #   title details  7 days – rare edits (new seasons, cast changes)
+#   airing shows   12 h   – see TTL_AIRING
 #   reviews        1 day  – new reviews appear daily
 #   posters        6 months – image paths are immutable per TMDB
 TTL_HOME = 86_400
@@ -27,6 +33,53 @@ TTL_GENRES = 30 * 86_400
 TTL_DETAILS = 7 * 86_400
 TTL_REVIEWS = 86_400
 TTL_POSTER = 180 * 86_400
+# A show that is still airing changes on a schedule: a new episode appears,
+# next_episode_to_air moves on, a "TBA" air date gets filled in. With the
+# 7-day TTL, up-next and the episode cards' "Airs ..." labels could lag a new
+# episode by a week. 12 h means a refresh at most twice a day per show, which
+# is still gentle on TMDB's rate limits. Ended shows and finished seasons
+# keep TTL_DETAILS.
+TTL_AIRING = 12 * 3600
+# A season whose newest episode aired this recently can still get edits
+# (titles, overviews, stills, corrected dates), so it stays on TTL_AIRING.
+AIRING_RECENT_DAYS = 14
+AIRING_STATUSES = frozenset({"Returning Series", "In Production", "Planned", "Pilot"})
+
+
+def _parse_date(value) -> date | None:
+    """TMDB date string (YYYY-MM-DD) -> date; None for null/empty/garbage."""
+    if not value or not isinstance(value, str):
+        return None
+    try:
+        return date.fromisoformat(value[:10])
+    except ValueError:
+        return None
+
+
+def airing_ttl(details: dict) -> int:
+    """TTL for a tv details payload: TTL_AIRING while the show is airing."""
+    if details.get("next_episode_to_air"):
+        return TTL_AIRING
+    if details.get("status") in AIRING_STATUSES:
+        return TTL_AIRING
+    return TTL_DETAILS
+
+
+def season_ttl(season: dict, today: date | None = None) -> int:
+    """TTL for a tv season payload: TTL_AIRING while any episode is unaired,
+    undated, or aired within the last AIRING_RECENT_DAYS days."""
+    episodes = season.get("episodes") or []
+    if not episodes:
+        # A season TMDB lists before its episodes exist is about to air.
+        return TTL_AIRING
+    today = today or date.today()
+    recent = today - timedelta(days=AIRING_RECENT_DAYS)
+    for ep in episodes:
+        aired = _parse_date(ep.get("air_date"))
+        if aired is None or aired >= recent:
+            return TTL_AIRING
+    return TTL_DETAILS
+
 
 POSTER_SIZES = ["w92", "w154", "w185", "w342", "w500", "w780", "original"]
 
@@ -137,8 +190,19 @@ class TmdbClient:
 
     # -- cache helpers -------------------------------------------------------
 
-    def _cache_get(self, path: str, ttl: int) -> dict | None:
-        """Return cached payload if fresh, else None."""
+    def _cache_get(
+        self,
+        path: str,
+        ttl: int,
+        ttl_for: Callable[[dict], int] | None = None,
+    ) -> dict | None:
+        """Return cached payload if fresh, else None.
+
+        Freshness uses the ttl stored with the row. With ttl_for, the payload's
+        own ttl is applied too (the smaller wins), so rows cached under a
+        longer TTL before ttl_for existed shorten straight away - no
+        migration needed.
+        """
         conn = sqlite3.connect(self._db_path)
         try:
             row = conn.execute(
@@ -148,9 +212,13 @@ class TmdbClient:
             if row is None:
                 return None
             payload, created_at, stored_ttl = row
-            if time.time() - created_at > stored_ttl:
+            age = time.time() - created_at
+            if age > stored_ttl:
                 return None
-            return json.loads(payload)
+            data = json.loads(payload)
+            if ttl_for is not None and age > ttl_for(data):
+                return None
+            return data
         finally:
             conn.close()
 
@@ -168,13 +236,23 @@ class TmdbClient:
 
     # -- core fetch ----------------------------------------------------------
 
-    async def _fetch(self, path: str, ttl: int, params: dict | None = None) -> dict:
-        """Fetch a TMDB path with cache + de-duplication."""
+    async def _fetch(
+        self,
+        path: str,
+        ttl: int,
+        params: dict | None = None,
+        ttl_for: Callable[[dict], int] | None = None,
+    ) -> dict:
+        """Fetch a TMDB path with cache + de-duplication.
+
+        ttl_for, if given, picks the TTL from the payload itself (stored on
+        write, applied on read alongside the stored one); ttl is the default.
+        """
         # Cache key must include params: same path with different query
         # strings (e.g. search) must not collide, else the first result wins.
         cache_key = path if not params else f"{path}?{urllib.parse.urlencode(sorted(params.items()))}"
         # Check cache first
-        cached = self._cache_get(cache_key, ttl)
+        cached = self._cache_get(cache_key, ttl, ttl_for)
         if cached is not None:
             return cached
 
@@ -186,19 +264,30 @@ class TmdbClient:
         async with lock:
             # Re-check cache after acquiring lock (another coroutine may have
             # populated it while we waited).
-            cached = self._cache_get(cache_key, ttl)
+            cached = self._cache_get(cache_key, ttl, ttl_for)
             if cached is not None:
                 return cached
 
             client = self._client
-            resp = await client.get(
-                path,
-                params=params,
-                headers={"Authorization": f"Bearer {self._effective_key()}"},
-            )
-            resp.raise_for_status()
+            try:
+                resp = await client.get(
+                    path,
+                    params=params,
+                    headers={"Authorization": f"Bearer {self._effective_key()}"},
+                )
+                resp.raise_for_status()
+            except httpx.HTTPStatusError as e:
+                # 404 is routine (title() probes movie before tv); log only
+                # real failures. Still raise: an expired row is not served
+                # stale (a possible later improvement).
+                if e.response.status_code != 404:
+                    log.warning("TMDB %s failed: HTTP %s", path, e.response.status_code)
+                raise
+            except httpx.HTTPError as e:
+                log.warning("TMDB %s failed: %s", path, type(e).__name__)
+                raise
             data = resp.json()
-            self._cache_set(cache_key, data, ttl)
+            self._cache_set(cache_key, data, ttl_for(data) if ttl_for else ttl)
             return data
 
     # -- public API methods --------------------------------------------------
@@ -281,8 +370,12 @@ class TmdbClient:
         not reliably populated for tv (it comes back absent), so the id is
         pulled from the dedicated external_ids endpoint, which is reliable.
         """
-        data = await self._fetch(f"{prefix}/{tmdb_id}", TTL_DETAILS)
+        # Only tv shows air on a schedule; movies keep TTL_DETAILS.
+        ttl_for = airing_ttl if prefix == "tv" else None
+        data = await self._fetch(f"{prefix}/{tmdb_id}", TTL_DETAILS, ttl_for=ttl_for)
         if not data.get("imdb_id"):
+            # external_ids keeps TTL_DETAILS even for airing shows: the IMDb
+            # id never changes.
             ext = await self._fetch(f"{prefix}/{tmdb_id}/external_ids", TTL_DETAILS)
             data["imdb_id"] = ext.get("imdb_id")
         return data
@@ -328,7 +421,9 @@ class TmdbClient:
 
     async def season_episodes(self, tmdb_id: int, season: int) -> dict:
         """Episodes for a season; each carries still_path, name, overview."""
-        return await self._fetch(f"tv/{tmdb_id}/season/{season}", TTL_DETAILS)
+        return await self._fetch(
+            f"tv/{tmdb_id}/season/{season}", TTL_DETAILS, ttl_for=season_ttl
+        )
 
     # -- poster helpers -------------------------------------------------------
 
