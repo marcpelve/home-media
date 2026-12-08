@@ -231,3 +231,21 @@ app.include_router(settings_router)
 @app.get("/health")
 def health():
     return {"status": "ok", "app": "home-media"}
+
+
+@app.post("/shutdown")
+def shutdown():
+    """Stop the server gracefully (the shell calls this before it exits).
+
+    Loopback only, and the origin middleware rejects browser pages from
+    elsewhere. Setting should_exit makes uvicorn finish in-flight requests
+    and run the lifespan's shutdown (save, flush pushes, stop mpv). Without
+    a server handle (tests, a dev uvicorn started from the command line)
+    there's nothing to stop here.
+    """
+    server = getattr(app.state, "server", None)
+    if server is None:
+        return {"stopping": False}
+    log.info("shutdown requested")
+    server.should_exit = True
+    return {"stopping": True}
