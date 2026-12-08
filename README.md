@@ -70,6 +70,11 @@ and secret once under "Drive credentials"). After that:
 - **Disconnect** forgets the sign-in on this PC only. Nothing in Drive is
   deleted, and the credentials and the HomeMedia folder are kept, so
   connecting again is one click.
+- **Quitting with the power button** (top bar, Sync and quit) saves your
+  position, stops mpv and syncs before the app closes. If Drive doesn't
+  answer within 15 seconds, the app closes anyway, and the next sync from
+  this PC sends what was left. Closing the window with its X button doesn't
+  sync yet; use the power button when you're about to switch PCs.
 - Sign-ins that die about every 7 days mean the Google OAuth consent screen is
   still in **Testing**. Publish it (Google Cloud Console -> APIs & Services ->
   OAuth consent screen -> Publish app); verification isn't needed for
@@ -104,11 +109,14 @@ The installed app writes two logs to `%LOCALAPPDATA%\HomeMedia\logs\`:
 - `shell.log`: what the app window did at launch. It says whether it reused
   something already on port 8790 or started the bundled backend, if the
   backend executable was missing (antivirus quarantine), and if the backend
-  exited in its first 30 seconds.
+  exited in its first 30 seconds. On quit it logs `quit requested` and
+  `stopped backend`.
 - `backend.log`: the backend (rotating, 2 MB x 4). It records the data paths,
   the mpv path and whether it was found, each mpv start (its monitor and
   playback mode), the Drive sign-in state, startup errors with full
-  tracebacks, and refused browser requests.
+  tracebacks, and refused browser requests. Each sync started from the app
+  logs one line: `sync (quit): pushed=1 pulled=0 error=None` from the power
+  button, `sync (manual): ...` from Sync now.
 
 If the window opens but nothing loads ("Backend didn't start"), read
 `shell.log` first, then `backend.log`.

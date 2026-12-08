@@ -10,8 +10,9 @@ mpv playback, watch tracking with a local SQLite source of truth synced
 across machines via Google Drive (Trakt is a one-time history import).
 
 Full design: PLAN.md. Detailed log: STATE.md. Latest handoff: HANDOFF.md.
-Improvement backlog: docs/review-2026-12-05-v0.2.5.md first (review of the
-v0.2.4-v0.2.5 work), then docs/review-2026-12-05.md (v0.2.3), then
+Improvement backlog: docs/review-2026-12-07-v0.2.6.md first (review of the
+v0.2.6 quit work), then docs/review-2026-12-05-v0.2.5.md (v0.2.4-v0.2.5),
+then docs/review-2026-12-05.md (v0.2.3), then
 docs/review-2026-11-28.md (its progress note says what's done; refs are to
 commit 6e27745, so re-check them). Each has a suggested order at the end.
 Playback design and the Kodi comparison: docs/playback-smoothness.md.
@@ -78,6 +79,8 @@ Playback design and the Kodi comparison: docs/playback-smoothness.md.
    missed a Now Playing bug that stopped all progress saving (see
    docs/review-2026-12-05.md §5.1). Add or extend a headless browser test
    (desktop/tests/) for UI changes and run it before handing over a build.
+   smoke_quit.py shows the cheap kind: fake the backend with page.route and
+   stub `window.__TAURI_INTERNALS__.invoke`, so no backend is needed.
 6. Commits are under the user's name (Marc Pelve), with no AI co-author or
    session lines. PRs opened through Claude's GitHub access get a "Generated
    by Claude Code" footer appended; the user deletes it in the browser.
@@ -135,6 +138,14 @@ Playback design and the Kodi comparison: docs/playback-smoothness.md.
 - A card's Enter is handled in a document capture listener (main.js, context
   menu section): a tap activates on key release, a 1.4 s hold opens the menu.
   New card types get a menu by setting `card._ctxMenu`.
+- The frontend has no `window.__TAURI__` (withGlobalTauri is off). Reach the
+  shell only through `tauriInvoke` (main.js) and `#[tauri::command]`s
+  registered in lib.rs's `generate_handler!`; app commands need no
+  capability. WebView2 ignores `window.close()`: quit through `quit_app`.
+- The shell's `stop_backend` is a hard kill (TerminateProcess): the
+  backend's lifespan shutdown doesn't run. Anything that must happen before
+  exit (save, sync) has to be done through the API first, as the power
+  button does.
 
 ## Edit-scope rules
 - One task = one git worktree. Never edit in the primary checkout

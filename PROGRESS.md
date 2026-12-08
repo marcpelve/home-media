@@ -3,7 +3,7 @@
 Lightweight native Windows media app to replace Kodi.
 Design: PLAN.md  ·  Detailed log: STATE.md  ·  Latest handoff: HANDOFF.md  ·  This file: phase checklist.
 
-**All build phases done. Current release: v0.2.5 (2026-12-05, built by CI). Next: update the second PC to v0.2.5 through the in-app updater (the first update made from a version with the updater fix), then work through docs/review-2026-12-05-v0.2.5.md.**
+**All build phases done. Current release: v0.2.6 (2026-12-07, built by CI). Next: update the second PC to v0.2.6 through the in-app updater, then work through docs/review-2026-12-07-v0.2.6.md.**
 
 ## Phases
 
@@ -43,6 +43,9 @@ Design: PLAN.md  ·  Detailed log: STATE.md  ·  Latest handoff: HANDOFF.md  · 
 - [x] v0.2.5 (2026-12-05) - context menu on cards (right-click, Menu key,
       hold Enter 1.4 s); unmark watched; Mark watched up to here; Remove from
       Continue Watching (PRs #9, #10)
+- [x] v0.2.6 (2026-12-07) - the power button (Sync and quit) works: it
+      saves progress, stops mpv, syncs to Drive and closes the app; syncs
+      started from the app are logged to backend.log (PRs #13, #14)
 
 ## Cloud-storage sync (PLAN.md S16) - complete
 
@@ -113,12 +116,20 @@ Design: PLAN.md  ·  Detailed log: STATE.md  ·  Latest handoff: HANDOFF.md  · 
 - [x] Dev-PC scripts in the repo: scripts/build-test.bat (test a branch),
       scripts/sync-main.bat (parity + cleanup after a release)
 
+## Quit (v0.2.6)
+
+- [x] Power button: confirm, save progress, stop mpv, sync (15 s cap), quit
+      through the quit_app shell command (PR #13)
+- [x] backend.log records `sync (quit|manual): pushed=N pulled=N error=...`
+- [x] Headless browser test for the quit flow, no backend needed
+      (desktop/tests/smoke_quit.py)
+
 ## Open
 
 - [ ] Clean-machine installer run (needs the user - see STATE.md handoff)
 - [ ] Test v0.2.1 downloads end-to-end + failed-downloads UI (HANDOFF.md)
-- [ ] Update the second PC to v0.2.5 with the in-app updater (from 0.2.4,
-      the first update with the updater fix); confirm it installs cleanly
+- [ ] Update the second PC to v0.2.6 with the in-app updater; confirm it
+      installs cleanly and the power button quits
 - [ ] On the second PC: dismiss the Trakt dot (persists after restart), and
       check the first Drive sync fills Continue Watching (fresh install)
 - [ ] Publish the Google OAuth consent screen (Testing -> In production) to
@@ -126,8 +137,11 @@ Design: PLAN.md  ·  Detailed log: STATE.md  ·  Latest handoff: HANDOFF.md  · 
 - [ ] Bump the pinned mpv build when shinchiro prunes it (CI fails loudly)
 - [ ] Known: intermittent ctypes access violation when seeking during playback
       (mpv.py; likely the missing mpv command lock, docs/review-2026-12-05.md §1.2)
-- [ ] Work through docs/review-2026-12-05-v0.2.5.md, then
-      docs/review-2026-12-05.md (suggested order at the end of each)
+- [ ] The window's X button / Alt+F4 still close without saving or syncing
+      (docs/review-2026-12-07-v0.2.6.md §1.1)
+- [ ] Work through docs/review-2026-12-07-v0.2.6.md, then
+      docs/review-2026-12-05-v0.2.5.md and docs/review-2026-12-05.md
+      (suggested order at the end of each)
 
 ## Legend
 

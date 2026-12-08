@@ -6,7 +6,7 @@ download, mpv playback, Trakt tracking with a local source-of-truth fallback.
 Targets: 2 Windows machines.
 
 Status: BUILT. P0-P7 done and the S16 cloud-sync migration is complete;
-released through v0.2.5 (2026-12-05). Live progress: STATE.md / HANDOFF.md /
+released through v0.2.6 (2026-12-07). Live progress: STATE.md / HANDOFF.md /
 PROGRESS.md.
 Sections below are the original design; "As built" notes mark where the
 implementation differs.
@@ -66,7 +66,11 @@ implementation differs.
 
 Components:
 - Tauri shell (Rust) - native window, UI, process management (spawns backend
-  as a sidecar .exe, spawns mpv).
+  as a sidecar .exe, spawns mpv). (As built: mpv is spawned by the backend,
+  not the shell. The shell's commands are check_for_update, install_update,
+  app_get_version, open_url and, since v0.2.6, quit_app: the power button
+  saves progress, stops mpv and syncs through the API, then quit_app stops
+  the backend and exits. The window's X stops the backend without a sync.)
 - FastAPI backend (Python) - the brain: metadata, scrape, resolve, download
   manager, watch tracking, Trakt sync, mpv IPC.
 - SQLite - local source of truth (see S7).
@@ -362,6 +366,10 @@ mpv.py, and `trakt_dot_dismissed` ("1" or ""). Added in v0.2.4-v0.2.5:
   position for a movie, episodes, a season or a show.
 - GET /watch/progress/{id}/watched: a show's watched episodes by season.
 - POST /watch/hide {title_id, type}: remove from Continue Watching.
+Added in v0.2.6:
+- POST /sync takes an optional `reason` query parameter ("quit" from the
+  power button; anything else is logged as "manual") and logs its result
+  to backend.log.
 The original sketch:
 
   GET  /api/titles/{type}/trending
