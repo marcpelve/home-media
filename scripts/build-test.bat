@@ -22,6 +22,18 @@ if "%BRANCH%"=="" (
   pause
   exit /b 1
 )
+rem This file must not run from inside %WT%: step 1 checks a new commit out
+rem there, which replaces this file while cmd is still reading it (cmd reads a
+rem batch file a piece at a time), so it carries on mid-line in the new
+rem version - it once opened the log in Notepad and printed BUILD OK without
+rem building anything.
+for %%d in ("%~dp0..") do set "SELF_ROOT=%%~fd"
+if /i "%SELF_ROOT%"=="%WT%" (
+  echo ERROR: run this from the main checkout, not from the test worktree:
+  echo   %REPO%\scripts\build-test.bat %BRANCH%
+  pause
+  exit /b 1
+)
 set "PY=%REPO%\backend\.venv\Scripts\python.exe"
 set "LOG=%TEMP%\home-media-build-test.log"
 if "%MPV_SOURCE%"=="" set "MPV_SOURCE=C:\ai\mpv\mpv.exe"

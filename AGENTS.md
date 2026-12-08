@@ -77,7 +77,9 @@ Playback design and the Kodi comparison: docs/playback-smoothness.md.
    the backtick key, then e.g. `set d3d11-flip no`).
 2. Push code to a branch, with no PR yet. The user builds it on the dev PC
    with `scripts\build-test.bat <branch>` (separate, reusable worktree; runs
-   the backend tests first). build-tauri.bat only builds the main checkout.
+   the backend and browser tests first). Run it from the main checkout,
+   never from C:\ai\repos\home-media-test: the checkout in step 1 would
+   replace the running script (it now refuses). build-tauri.bat only builds the main checkout.
 3. The user tests the build on the dev PC. Close Home Media and any dev
    uvicorn first.
 4. Open the PR only after the user confirms, with the results in it.
