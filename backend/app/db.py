@@ -116,7 +116,8 @@ CREATE TABLE IF NOT EXISTS settings (
 );
 
 -- Titles removed from Continue Watching by hand. A title comes back once
--- it has watch activity newer than hidden_at. Local to this device.
+-- it has watch activity newer than hidden_at. Synced via the title doc's
+-- hidden_at (sync.build_title_doc / _merge_hidden).
 CREATE TABLE IF NOT EXISTS continue_hidden (
     title_id   INTEGER NOT NULL,
     type       TEXT    NOT NULL,

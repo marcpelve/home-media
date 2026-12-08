@@ -419,8 +419,10 @@ class HideRequest(BaseModel):
 def hide(req: HideRequest, request: Request):
     """Remove a title from Continue Watching until it is watched again.
 
-    Local to this device (not synced): it only hides the card, it changes
-    no watch progress."""
+    It only hides the card and changes no watch progress. Synced (v0.3.0
+    item 22): the title's doc carries hidden_at, so a push is scheduled like
+    any other change here, which also puts it among the keys leave_sync
+    pushes when the app closes."""
     if req.type not in TYPES:
         raise HTTPException(status_code=400, detail="type must be movie or tv")
     conn = sqlite3.connect(request.app.state.db_path)
@@ -434,6 +436,7 @@ def hide(req: HideRequest, request: Request):
         conn.commit()
     finally:
         conn.close()
+    _schedule_push(request, request.app.state.db_path, req.title_id, req.type)
     return {"hidden": True}
 
 
