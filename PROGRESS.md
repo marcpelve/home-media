@@ -164,7 +164,13 @@ Round 3 (PR: v0.3.0/round-3; tested on the dev PC 2026-12-08):
 - [x] 22 Sync "Remove from Continue Watching"
 - [x] 11 HDR: checked on the dev PC; the app now switches the display to HDR
       for HDR videos and back afterwards, like Kodi (Settings > Playback > HDR)
-- [ ] 23 Resource check on the 0.3.0 release candidate (investigate anything over the thresholds)
+- [x] 23 Resource check on the 0.3.0 release candidate: passed (memory -5% to
+      +7%, CPU -0.9 to +1.6 points; docs/perf-baseline.md)
+Later (not 0.3.0):
+- [ ] measure.ps1: record download speed next to CPU, so item 20's effect can
+      be compared (the 0.3.0 run used more CPU, at an unknown speed)
+- [ ] HDR: switch before the first frame (load paused, switch, then play), so
+      the 1-2 s of black while the display changes mode isn't mid-film
 
 ## Open
 
