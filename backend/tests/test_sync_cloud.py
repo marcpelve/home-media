@@ -662,7 +662,7 @@ def test_continue_watching_lists_synced_progress_on_fresh_db(tmp_path):
         async def title(self, tmdb_id):  # untyped, movie-first: must not be used
             return {"title": "Susanna tutta panna", "_type": "movie"}
 
-        async def title_typed(self, tmdb_id, media_type):
+        async def title_typed(self, tmdb_id, media_type, need_imdb=True):
             return {"name": "The Rookie", "_type": media_type}
 
     with TestClient(app) as client:
