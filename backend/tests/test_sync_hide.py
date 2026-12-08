@@ -70,7 +70,7 @@ def _hidden(db):
 
 
 class _MockTMDB:
-    async def title_typed(self, tmdb_id, media_type):
+    async def title_typed(self, tmdb_id, media_type, need_imdb=True):
         # A show with episodes left, so tv 30 would be a card unless hidden.
         return {"name": "Show", "_type": media_type,
                 "seasons": [{"season_number": 1, "episode_count": 10}],
