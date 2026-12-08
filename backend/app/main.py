@@ -92,6 +92,7 @@ async def lifespan(app: FastAPI):
     app.state.downloads = DownloadManager(
         db_path=_config.db_path, dest_dir=_config.download_dir
     )
+    app.state.downloads.reset_interrupted()
     # Local DB path for routers that persist (e.g. watch progress).
     app.state.db_path = _config.db_path
     # Download + poster dirs for the /config router (readout + clear cache).

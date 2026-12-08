@@ -115,12 +115,14 @@ def build_library(db_path: str) -> dict:
         # keyed by (tmdb_id, type) -- a movie and a show can share an id.
         files: dict[tuple, list[dict]] = {}
         for r in conn.execute(
-            "SELECT title_id, type, episode, file_path FROM downloads WHERE status='done'"
+            "SELECT title_id, type, season, episode, file_path FROM downloads "
+            "WHERE status='done'"
         ):
             fp = r["file_path"]
             if fp and Path(fp).exists():
                 files.setdefault((r["title_id"], r["type"]), []).append(
-                    {"episode": r["episode"], "file_path": fp}
+                    {"season": r["season"], "episode": r["episode"],
+                     "file_path": fp}
                 )
         # Watch progress grouped by (tmdb_id, type).
         progress: dict[tuple, list] = {}
@@ -147,16 +149,23 @@ def build_library(db_path: str) -> dict:
         local_files = files[key]
         title_progress = progress.get(key, [])
 
-        # Per-episode list (TV): one entry per local file, with best-effort
-        # watch state matched by episode number.
+        # Per-episode list (TV): one entry per local file, with watch state
+        # matched by (season, episode): episode numbers repeat every season.
+        # A file whose season is unknown (downloaded before seasons were
+        # stored) falls back to the episode number alone.
         episodes = []
-        for f in local_files:
+        for f in sorted(local_files, key=lambda f: (
+                f["season"] is None, f["season"] or 0, f["episode"] or 0)):
             ep_num = f["episode"]
+            season = f["season"]
             match = next(
-                (pr for pr in title_progress if pr["episode"] == ep_num),
+                (pr for pr in title_progress
+                 if pr["episode"] == ep_num
+                 and (season is None or pr["season"] == season)),
                 None,
             )
             episodes.append({
+                "season": season,
                 "episode": ep_num,
                 "file_path": f["file_path"],
                 "completed": bool(match["completed"]) if match else False,
@@ -195,16 +204,32 @@ def local_file_for(
     db_path: str, tmdb_id: int, season: int | None = None, episode: int | None = None,
     media_type: str | None = None,
 ) -> str | None:
-    """Resolve the local file_path for a title (movie) or episode (TV)."""
+    """Resolve the local file_path for a title (movie) or episode (TV).
+
+    Episodes match on (season, episode). A download whose season is unknown
+    (stored before seasons were) only counts when it is the only file for
+    that episode number, so S2E1 never plays S1E1's file.
+    """
     conn = get_db(db_path)
     try:
         media_type = resolve_type(conn, tmdb_id, media_type, season, episode)
         if episode is not None:
-            row = conn.execute(
-                "SELECT file_path FROM downloads "
-                "WHERE status='done' AND title_id=? AND type=? AND episode=?",
-                (tmdb_id, media_type, episode),
-            ).fetchone()
+            row = None
+            if season is not None:
+                row = conn.execute(
+                    "SELECT file_path FROM downloads WHERE status='done' "
+                    "AND title_id=? AND type=? AND season=? AND episode=?",
+                    (tmdb_id, media_type, season, episode),
+                ).fetchone()
+            if row is None:
+                rows = conn.execute(
+                    "SELECT file_path, season FROM downloads WHERE status='done' "
+                    "AND title_id=? AND type=? AND episode=?",
+                    (tmdb_id, media_type, episode),
+                ).fetchall()
+                if season is not None:
+                    rows = [r for r in rows if r["season"] is None]
+                row = rows[0] if len(rows) == 1 else None
         else:
             row = conn.execute(
                 "SELECT file_path FROM downloads "
