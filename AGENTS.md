@@ -166,6 +166,12 @@ Playback design and the Kodi comparison: docs/playback-smoothness.md.
 - Languages are set over IPC on every /play (`set_track_prefs`), not as
   launch options: an option the bundled mpv rejects at launch stops mpv
   from starting.
+- HDR switching (`app/hdr.py`) changes a real Windows setting. It only
+  undoes what it did (a marker in the settings table, cleared on restore
+  and at the next launch). Tests must never reach a real display:
+  tests/conftest.py gives the app a switcher with no display API.
+- Backend and browser tests run on Windows too (build-test.bat): no
+  Linux-only assumptions (os.name, zoneinfo without tzdata, timing).
 
 ## Edit-scope rules
 - One task = one git worktree. Never edit in the primary checkout

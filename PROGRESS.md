@@ -3,7 +3,7 @@
 Lightweight native Windows media app to replace Kodi.
 Design: PLAN.md  ·  Detailed log: STATE.md  ·  Latest handoff: HANDOFF.md  ·  This file: phase checklist.
 
-**All build phases done. Current release: v0.2.6 (2026-12-07, built by CI). Next: v0.3.0, planned in PLAN.md S17 (per-item design: docs/plan-v0.3.0.md). Rounds 1 and 2 done (2026-12-08); next: round 3.**
+**All build phases done. Current release: v0.2.6 (2026-12-07, built by CI). Next: v0.3.0, planned in PLAN.md S17 (per-item design: docs/plan-v0.3.0.md). Rounds 1-3 done (2026-12-08); next: the release candidate and its resource check (23).**
 
 ## Phases
 
@@ -159,10 +159,11 @@ Round 2, settings + playback flow (PR: v0.3.0/round-2; tested on the dev PC 2026
       Left/Right move between cards, Up/Down within one; language lists work
       like the season selector; long paths wrap
 
-Round 3:
-- [ ] 10 Faster Home load (measured)
-- [ ] 22 Sync "Remove from Continue Watching"
-- [ ] 11 HDR check on the HTPC
+Round 3 (PR: v0.3.0/round-3; tested on the dev PC 2026-12-08):
+- [x] 10 Faster Home load (measured: cold 2.4x as fast, warm faster too)
+- [x] 22 Sync "Remove from Continue Watching"
+- [x] 11 HDR: checked on the dev PC; the app now switches the display to HDR
+      for HDR videos and back afterwards, like Kodi (Settings > Playback > HDR)
 - [ ] 23 Resource check on the 0.3.0 release candidate (investigate anything over the thresholds)
 
 ## Open

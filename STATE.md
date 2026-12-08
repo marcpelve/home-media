@@ -782,6 +782,25 @@ Full design: PLAN.md. This file tracks multi-session progress.
   test are in the branch (Download in menus, Cancel/Refresh keys, card
   navigation in Settings, language dropdowns like the season selector,
   wrapping paths). 446 backend tests, 10 browser tests.
+- (2026-12-08) v0.3.0 round 3 (branch v0.3.0/round-3). Continue Watching
+  looks titles up 4 at a time without the IMDb request; measured on a copy
+  of the user's DB (scripts/measure_home.py, 49 titles, 9 cards): cold
+  2,403 ms -> 1,016 ms, warm 111 -> 59 ms, half the requests (results in
+  docs/perf-baseline.md). "Remove from Continue Watching" syncs: the
+  title doc carries hidden_at (DOC_VERSION stays 1), /watch/hide schedules
+  a push; tested between the PCs. HDR: with Windows HDR on, mpv's HDR is
+  right (PQ/BT.2020, HDR10+ and Dolby Vision fine); with it off mpv
+  tone-maps to SDR, and mpv can't switch Windows HDR. Switching HDR while
+  a file played made mpv follow by itself, so the app now does it like
+  Kodi (app/hdr.py): for a pq/hlg video it turns Windows HDR on for mpv's
+  display (Win11 24H2 SET_HDR_STATE, else SET_ADVANCED_COLOR_STATE) and
+  off when playback ends, only if it turned it on, and undoes a crash's
+  switch at launch. Tested on the dev PC: on for the HDR10+/DV file, back
+  to SDR on close, nothing for an SDR file. scripts/hdr_check.py reads
+  and toggles a display. The first build to run the browser tests on
+  Windows found two Linux-only tests (zoneinfo without tzdata; a check
+  racing the status box -> source list handover); both fixed. 501 backend
+  tests, 10 browser tests.
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 
@@ -965,6 +984,11 @@ Resolved since the prior handoff:
 - (2026-12-08) Settings keys: Up/Down within a card, Left/Right between
   cards (the user's choice after testing; stepping through every control
   with Left/Right meant walking the whole card to reach the next one).
+- (2026-12-08) HDR: the app switches Windows HDR on for HDR videos and off
+  afterwards (the user wants Kodi's behaviour; Windows HDR stays off for
+  the desktop). It never switches off an HDR it didn't switch on. The
+  switch happens once the first frame plays (about 2 s in), which costs
+  about a second of dropped frames while the display changes mode.
 
 ## Already tried / didn't work
 - Delegating P0a to opencode: it wrote all files and passed 3 tests, but wedged
@@ -1025,6 +1049,11 @@ Resolved since the prior handoff:
   running script, cmd carried on mid-line in the new version, opened the
   log in Notepad and printed BUILD OK without building. It now refuses;
   run it from the main checkout.
+- (2026-12-08) Assuming tests never run on Windows: build-test.bat runs
+  them on the dev PC. An off-Windows assertion stopped the first HDR build
+  (so the user tested the previous build and saw no HDR lines), and
+  zoneinfo needs tzdata there. Tests must pass on Windows and Linux; the
+  conftest keeps the app's HDR switcher off real displays.
 
 ## Blockers / notes
 - Tauri CLI installed (npm -g @tauri-apps/cli, v2.12.4) and on PATH.
