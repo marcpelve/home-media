@@ -1269,7 +1269,8 @@ function episodeAirLabel(airDate, now = new Date()) {
 }
 
 // autoplay: press Play once rendered (a poster's "Play"); pick: open the
-// source list instead (a poster's "Choose source...").
+// source list instead (a poster's "Choose source..."), or "download" to
+// download the top source (a poster's "Download").
 function renderDetail(d, currentEp, autoplay, pick) {
   stopPlayPoll();
   app.innerHTML = "";
@@ -1376,6 +1377,10 @@ function renderDetail(d, currentEp, autoplay, pick) {
         {
           label: "Choose source\u2026",
           action: () => { setEp(n); startPlayback(d, btn, seasonSel, episodeSel, { list: true }); },
+        },
+        {
+          label: "Download",
+          action: () => { setEp(n); startPlayback(d, btn, seasonSel, episodeSel, { download: true }); },
         },
         { separator: true },
         {
@@ -1705,6 +1710,7 @@ function renderDetail(d, currentEp, autoplay, pick) {
   document.body.classList.add("full-hero");
   showBackdrop(d);
   if (autoplay) btn.click();
+  else if (pick === "download") startPlayback(d, btn, seasonSel, episodeSel, { download: true });
   else if (pick) srcBtn.click();
 }
 
@@ -2047,15 +2053,17 @@ document.addEventListener("contextmenu", (e) => {
 async function posterMenuItems(item, inContinue) {
   const type = item.type === "tv" ? "tv" : "movie";
   const open = (autoplay, pick) => navPush("detail", {
-    id: item.id, type, season: item.season, episode: item.episode, autoplay, pick: !!pick,
+    id: item.id, type, season: item.season, episode: item.episode, autoplay, pick: pick || false,
   });
   const choose = { label: "Choose source\u2026", action: () => open(false, true) };
+  const download = { label: "Download", action: () => open(false, "download") };
   const items = [];
   if (type === "movie") {
     const watched = await movieWatched(item.id);
     items.push(
       { label: "Play", action: () => open(true) },
       choose,
+      download,
       { label: "Open details", action: () => open(false) },
       { separator: true },
       {
@@ -2066,7 +2074,7 @@ async function posterMenuItems(item, inContinue) {
   } else {
     const [d, wm] = await Promise.all([titleDetails(item.id, "tv"), fetchWatchedMap(item.id)]);
     if (inContinue && item.season != null && item.episode != null) {
-      items.push({ label: `Play S${item.season} E${item.episode}`, action: () => open(true) }, choose);
+      items.push({ label: `Play S${item.season} E${item.episode}`, action: () => open(true) }, choose, download);
     }
     const done = showAllWatched(d, wm);
     items.push(
@@ -2270,13 +2278,19 @@ function onPickerKey(e, handles) {
     (s === handles.modeToggle ? handles.activeSeg() : s).focus({ preventScroll: false });
   };
   const i = stops.findIndex((s) => s === a || s.contains(a));
+  // Cancel and Refresh sit side by side at the bottom: Left/Right move
+  // between them, Up from either goes to the last row.
+  const bottom = a === handles.close || a === handles.refresh;
   if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
     if (i === 0) { handles.setMode(e.key === "ArrowLeft" ? "play" : "download"); goTo(handles.modeToggle); }
+    else if (a === handles.close && e.key === "ArrowRight" && handles.refresh && !handles.refresh.disabled) goTo(handles.refresh);
+    else if (a === handles.refresh && e.key === "ArrowLeft") goTo(handles.close);
     return;
   }
   if (i === -1) { goTo(stops[0]); return; }
-  if (e.key === "ArrowDown" || e.key === "Tab") goTo(stops[Math.min(i + 1, stops.length - 1)]);
-  else if (e.key === "ArrowUp") goTo(stops[Math.max(i - 1, 0)]);
+  if (e.key === "Tab") goTo(stops[Math.min(i + 1, stops.length - 1)]);
+  else if (e.key === "ArrowDown") { if (!bottom) goTo(stops[Math.min(i + 1, stops.length - 1)]); }
+  else if (e.key === "ArrowUp") goTo(stops[Math.max(stops.indexOf(handles.close) > -1 && bottom ? stops.indexOf(handles.close) - 1 : i - 1, 0)]);
 }
 
 // errors: optional Map of row index -> reason, shown inline (one-click
@@ -2547,13 +2561,19 @@ function setPlayBusy(btn, busy) {
 
 // Every Play entry point (Play button, episode card/Enter/menu, a poster's
 // Play via autoplay) lands here. opts.list always opens the list (Sources,
-// "Choose source...").
+// "Choose source..."); opts.download downloads the top source the same way
+// one-click Play plays it (a card menu's "Download"), whatever the Play
+// button setting.
 async function startPlayback(d, btn, seasonSel, episodeSel, opts = {}) {
   if (btn.disabled) return; // one play or list at a time
   const opener = overlayOpener();
   setPlayBusy(btn, true);
   // Synchronous once loaded, so the overlay shows in the same tick.
   const prefs = playPrefsLoaded ? playPrefs : await ensurePlayPrefs();
+  if (opts.download) {
+    await playTopSource(d, btn, seasonSel, episodeSel, prefs, opener, "download");
+    return;
+  }
   if (opts.list || prefs.play_button === "list") {
     // Open the modal up front so the user sees it working; the list fills
     // in once sources come back.
@@ -2568,15 +2588,18 @@ async function startPlayback(d, btn, seasonSel, episodeSel, opts = {}) {
 // play the top one, showing the steps in a small status overlay. Escape
 // cancels until the player is starting. On failure: the list with the
 // error, or (fallback "next") the next sources first.
-async function playTopSource(d, btn, seasonSel, episodeSel, prefs, opener) {
+// mode "download" (a menu's Download) runs the same steps with
+// pickSourceDownload, and a failure opens the list set to DL.
+async function playTopSource(d, btn, seasonSel, episodeSel, prefs, opener, mode = "play") {
   const season = seasonSel ? Number(seasonSel.value) : null;
   const episode = episodeSel ? Number(episodeSel.value) : null;
   const t = sourceTarget(d, season, episode);
-  const st = openPlayStatus(d, btn, seasonSel, episodeSel, opener);
+  const st = openPlayStatus(d, btn, seasonSel, episodeSel, opener, mode);
   st.step("Finding sources\u2026");
   const toList = (fill) => {
     st.handOff();
     const handles = openSourcePickerLoading(d, btn, seasonSel, episodeSel, opener);
+    if (mode === "download" && handles.setMode) handles.setMode("download");
     fill(handles);
   };
   let sources;
@@ -2597,9 +2620,12 @@ async function playTopSource(d, btn, seasonSel, episodeSel, prefs, opener) {
   for (let i = 0; i < tries; i++) {
     st.setTry(i > 0 ? `Trying source ${i + 1} of ${tries}\u2026` : "");
     const attempt = st.newAttempt();
-    const res = await pickSource(d, sources[i], season, episode, "play", st.reporter(attempt),
-                                 attempt.controller.signal);
-    if (res.ok) { st.finish(); return; }
+    const res = mode === "download"
+      ? await pickSourceDownload(d, sources[i], season, episode, st.reporter(attempt),
+                                 attempt.controller.signal)
+      : await pickSource(d, sources[i], season, episode, "play", st.reporter(attempt),
+                         attempt.controller.signal);
+    if (res.ok) { if (mode === "download") st.cancelled(); else st.finish(); return; }
     if (res.cancelled || st.closed) return;
     errors.set(i, res.error);
   }
@@ -2608,7 +2634,7 @@ async function playTopSource(d, btn, seasonSel, episodeSel, prefs, opener) {
 
 // The small overlay one-click Play shows while it works. It owns the
 // keyboard like the list does (Escape/Back or its Cancel button cancel).
-function openPlayStatus(d, btn, seasonSel, episodeSel, opener) {
+function openPlayStatus(d, btn, seasonSel, episodeSel, opener, mode = "play") {
   const overlay = el("div", "overlay play-status-overlay");
   const box = el("div", "play-status");
   box.setAttribute("role", "status");
@@ -2616,7 +2642,8 @@ function openPlayStatus(d, btn, seasonSel, episodeSel, opener) {
   const text = el("div", "ps-text");
   const epLabel = (d._type === "tv" && seasonSel && episodeSel)
     ? ` S${seasonSel.value} E${episodeSel.value}` : "";
-  text.appendChild(el("div", "ps-title", `Play ${d.title || d.name || ""}${epLabel}`));
+  text.appendChild(el("div", "ps-title",
+    `${mode === "download" ? "Download" : "Play"} ${d.title || d.name || ""}${epLabel}`));
   const tryLine = el("div", "ps-try");
   const stepLine = el("div", "ps-step");
   text.appendChild(tryLine);
@@ -2630,13 +2657,17 @@ function openPlayStatus(d, btn, seasonSel, episodeSel, opener) {
   const remove = () => { st.closed = true; overlay.remove(); };
   // Escape / Back / Cancel. No cancel once the player is starting (a late
   // /play would open mpv anyway).
-  st.cancel = () => {
-    if (st.closed || (st.attempt && st.attempt.locked)) return;
-    if (st.attempt) st.attempt.controller.abort();
+  // Close and give the page back (cancelled, or a download was added).
+  st.cancelled = () => {
     remove();
     setPlayBusy(btn, false);
     btn.textContent = playLabelFor(d, seasonSel, episodeSel);
     restoreOverlayFocus(opener);
+  };
+  st.cancel = () => {
+    if (st.closed || (st.attempt && st.attempt.locked)) return;
+    if (st.attempt) st.attempt.controller.abort();
+    st.cancelled();
   };
   // The list takes over (it restores the buttons and focus when it closes).
   st.handOff = () => remove();
@@ -3126,10 +3157,12 @@ function stepSettingsPane(from, delta) {
 }
 
 // Keys inside Settings. Rail: Up/Down switch category, Right/Enter go into
-// the pane, Backspace goes back. Pane: Up/Down (and Right) step through
-// controls, Left/Backspace/Escape return to the rail. In a text field only
-// Up/Down/Escape are taken; the rest edit the text. Every key handled here
-// stops before the global handler, which drives the card focus map.
+// the pane, Backspace goes back. Pane: Up/Down and Right/Left step through
+// controls (Left from the first one returns to the rail), Backspace/Escape
+// return to the rail. In a text field only Up/Down/Escape are taken; the
+// rest edit the text. An open dropdown handles its own keys. Every key
+// handled here stops before the global handler, which drives the card focus
+// map.
 function settingsKeydown(e) {
   const t = e.target;
   const k = e.key;
@@ -3161,13 +3194,15 @@ function settingsKeydown(e) {
     if (k === "ArrowLeft") { take(); return; }
     return;
   }
-  if (t.tagName === "SELECT" && (k === "ArrowLeft" || k === "ArrowRight")) {
-    take(); stepSelect(t, k === "ArrowRight" ? 1 : -1); return;
+  if (k === "ArrowDown" || k === "ArrowRight") { take(); stepSettingsPane(t, 1); return; }
+  if (k === "ArrowUp" || k === "ArrowLeft") {
+    take();
+    const list = settingsPaneControls();
+    if (k === "ArrowLeft" && list.indexOf(t) <= 0) focusSettingsRail();
+    else stepSettingsPane(t, -1);
+    return;
   }
-  if (k === "ArrowUp" || k === "ArrowDown" || k === "ArrowRight") {
-    take(); stepSettingsPane(t, k === "ArrowUp" ? -1 : 1); return;
-  }
-  if (k === "ArrowLeft" || k === "Backspace" || k === "Escape") { take(); focusSettingsRail(); return; }
+  if (k === "Backspace" || k === "Escape") { take(); focusSettingsRail(); return; }
   if (k === "Enter" || k === " ") { e.stopPropagation(); return; } // the button's own click
 }
 
@@ -3196,6 +3231,78 @@ function choiceButtons(options, current, onChange) {
   wrap.dataset.value = current;
   paint(current);
   return wrap;
+}
+
+// A dropdown that looks and works like the season selector: a button you
+// enter with Enter/Space; only while its list is open do Up/Down move, Enter
+// picks, Escape/Backspace close. onPick(value) saves; false keeps the old
+// value.
+function settingsDropdown(id, label, options, current, onPick) {
+  const field = el("div", "set-field");
+  field.appendChild(el("span", "set-label", label));
+  const wrap = el("div", "set-dropdown");
+  const btn = el("button", "season-btn", "");
+  btn.id = id;
+  btn.setAttribute("aria-haspopup", "listbox");
+  btn.setAttribute("aria-expanded", "false");
+  const list = el("div", "season-list");
+  list.setAttribute("role", "listbox");
+  list.tabIndex = -1;
+  const items = options.map((o) => {
+    const it = el("div", "season-item", o.label);
+    it.dataset.value = o.value;
+    it.setAttribute("role", "option");
+    list.appendChild(it);
+    return it;
+  });
+  let value = current;
+  const labelOf = (v) => (options.find((o) => o.value === v) || options[0]).label;
+  btn.textContent = labelOf(value);
+  const setActive = (idx) => items.forEach((it, i) => it.classList.toggle("active", i === idx));
+  const open = () => {
+    list.classList.add("open");
+    btn.setAttribute("aria-expanded", "true");
+    setActive(Math.max(0, items.findIndex((it) => it.dataset.value === value)));
+    list.focus();
+  };
+  const close = () => {
+    list.classList.remove("open");
+    btn.setAttribute("aria-expanded", "false");
+    btn.focus();
+  };
+  const pick = async (v) => {
+    close();
+    if (v === value) return;
+    const old = value;
+    value = v;
+    btn.textContent = labelOf(v);
+    if (await onPick(v) === false) { value = old; btn.textContent = labelOf(old); }
+  };
+  btn.addEventListener("click", () => (list.classList.contains("open") ? close() : open()));
+  list.addEventListener("keydown", (e) => {
+    e.stopPropagation(); // the list owns every key while open
+    const k = e.key;
+    let idx = items.findIndex((it) => it.classList.contains("active"));
+    if (k === "ArrowDown") { e.preventDefault(); idx = Math.min(idx + 1, items.length - 1); }
+    else if (k === "ArrowUp") { e.preventDefault(); idx = Math.max(idx - 1, 0); }
+    else if (k === "Enter" || k === " " || k === "Spacebar") { e.preventDefault(); pick(items[idx].dataset.value); return; }
+    else if (k === "Escape" || k === "Backspace") { e.preventDefault(); close(); return; }
+    else { e.preventDefault(); return; }
+    setActive(idx);
+    items[idx].scrollIntoView({ block: "nearest" });
+  });
+  items.forEach((it) => it.addEventListener("click", () => pick(it.dataset.value)));
+  // A click elsewhere closes it, like the season list.
+  document.addEventListener("click", (e) => {
+    if (list.classList.contains("open") && !wrap.contains(e.target)) {
+      list.classList.remove("open");
+      btn.setAttribute("aria-expanded", "false");
+    }
+  });
+  wrap.appendChild(btn);
+  wrap.appendChild(list);
+  field.appendChild(wrap);
+  return field;
 }
 
 /* Settings > Playback: what the Play button does (v0.3.0 item 1). */
@@ -3260,23 +3367,10 @@ async function loadLanguagePanel() {
     try { await putSettings(body); msg.textContent = "Saved. Applies from the next video you play."; return true; }
     catch (e) { msg.textContent = "Couldn't save: " + e.message; return false; }
   };
+  const options = langs.map((l) => ({ value: l.code, label: l.name }));
   const select = (id, label, key) => {
-    const row = el("label", "set-field");
-    row.appendChild(el("span", "set-label", label));
-    const sel = document.createElement("select");
-    sel.id = id;
-    for (const l of langs) {
-      const o = document.createElement("option");
-      o.value = l.code; o.textContent = l.name;
-      sel.appendChild(o);
-    }
-    sel.value = s[key] || "en";
-    let saved = sel.value;
-    sel.addEventListener("change", async () => {
-      if (await save({ [key]: sel.value })) saved = sel.value; else sel.value = saved;
-    });
-    row.appendChild(sel);
-    panel.appendChild(row);
+    panel.appendChild(settingsDropdown(id, label, options, s[key] || "en",
+      (v) => save({ [key]: v })));
   };
   select("lang-audio", "Audio language", "audio_lang");
   select("lang-sub", "Subtitle language", "sub_lang");

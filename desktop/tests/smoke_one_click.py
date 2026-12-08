@@ -10,7 +10,9 @@ What it checks:
   picks up a changed setting;
 - no sources: the list says so; Escape in the status box cancels;
 - "Sources", the episode menu's and the poster menus' "Choose source..."
-  open the list (with Download), and their labels sit after Play.
+  open the list (with Download), and their labels sit after Play;
+- a menu's "Download" downloads the top source the same way (a failure
+  opens the list set to DL, with the error).
 
 Fully faked (hm_fakes.py): no backend, DB or keys needed.
 
@@ -184,6 +186,38 @@ def main():
         check("episode menu: list for E2, with DL",
               "Episode 2" in sub and page.query_selector(".mode-seg:has-text('DL')") is not None, sub)
         check("episode menu: nothing resolved", not be.resolved_hashes())
+        page.close()
+
+        # Download from the episode menu: the top source, like one-click Play.
+        be, page, dialogs = start(browser, typ="tv", tmdb_id=79744)
+        page.click(".ep-card[data-ep='2']", button="right")
+        page.wait_for_selector(".ctx-item")
+        lb = labels(page)
+        check("episode menu: Download after Choose source...",
+              lb[:3] == ["Play E2", CHOOSE, "Download"], str(lb))
+        page.click(".ctx-item:has-text('Download')")
+        page.wait_for_timeout(1500)
+        dl = [c[2].get("hash") for c in be.posts("/downloads")]
+        check("Download: adds the top source of E2", dl == ["tv-79744-1-2-h0"], str(dl))
+        check("Download: nothing played", not be.posts("/play"))
+        check("Download: list never shown", not page.evaluate("window.__sawPicker"))
+        check("Download: status box gone, Play usable again",
+              page.query_selector(".overlay") is None
+              and not page.evaluate("document.querySelector('.play-btn').disabled"))
+        check("Download: no dialogs", not dialogs, str(dialogs))
+        page.close()
+
+        # A failing top source opens the list set to DL, with the error.
+        be = FakeBackend(settings={})
+        be.fail_hashes = {"movie-100-None-None-h0": "Torbox error for source 1"}
+        page = open_page(browser, be)
+        page.evaluate("""async () => { const it = (await posterMenuItems({id: 100, type: 'movie'}, false))
+                          .find(i => i.label === 'Download'); it.action(); }""")
+        page.wait_for_selector(".src-row .src-error", timeout=8000)
+        mode = page.inner_text(".mode-seg.active")
+        check("poster Download fails: list in DL mode with the error",
+              mode == "DL" and "Torbox error for source 1" in page.inner_text(".src-row .src-error"), mode)
+        check("poster Download fails: nothing added", not be.posts("/downloads"))
         page.close()
 
         # Poster menus: movie card and a show in Continue Watching.

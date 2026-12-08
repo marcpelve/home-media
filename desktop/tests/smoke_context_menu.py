@@ -181,7 +181,7 @@ with sync_playwright() as p:
     box = rookie.bounding_box()
     rookie.click(button="right", position={"x": 20, "y": 30})
     labels = menu_labels(pg)
-    check("show card menu", labels == ["Play S8 E10", "Choose source\u2026", "Open details",
+    check("show card menu", labels == ["Play S8 E10", "Choose source\u2026", "Download", "Open details",
                                        "Mark show watched", "Remove from Continue Watching"], labels)
     check("no episode items on show card", not any("episode" in l.lower() for l in labels))
     mb = pg.locator(".ctx-menu").bounding_box()
@@ -203,13 +203,14 @@ with sync_playwright() as p:
     check("no menu before 2 s", pg.locator(".ctx-menu").count() == 0)
     pg.wait_for_timeout(1700)
     labels = menu_labels(pg)
-    check("movie card menu via Enter hold", labels == ["Play", "Choose source\u2026", "Open details",
+    check("movie card menu via Enter hold", labels == ["Play", "Choose source\u2026", "Download", "Open details",
                                                         "Mark watched", "Remove from Continue Watching"], labels)
     pg.keyboard.up("Enter")
     pg.wait_for_timeout(200)
     check("menu stays open after releasing Enter", pg.locator(".ctx-menu").count() == 1)
     check("release didn't navigate", pg.locator(".detail").count() == 0)
-    # Mark watched from the menu (keyboard: down three times, Enter).
+    # Mark watched from the menu (keyboard: down four times, Enter).
+    pg.keyboard.press("ArrowDown")
     pg.keyboard.press("ArrowDown")
     pg.keyboard.press("ArrowDown")
     pg.keyboard.press("ArrowDown")
@@ -256,7 +257,7 @@ with sync_playwright() as p:
     # Right-click E12: up to here.
     pg.locator(".ep-card[data-ep='12']").click(button="right")
     labels = menu_labels(pg)
-    check("episode menu", labels == ["Play E12", "Choose source\u2026", "Mark episode watched",
+    check("episode menu", labels == ["Play E12", "Choose source\u2026", "Download", "Mark episode watched",
                                      "Mark watched up to here", "Mark season watched"], labels)
     # Hovering other cards with the menu open must not move the selection.
     sel_before = pg.evaluate("document.querySelector('.ep-card.selected').dataset.ep")
@@ -267,7 +268,7 @@ with sync_playwright() as p:
     # Unmark E5 from its menu.
     pg.locator(".ep-card[data-ep='5']").click(button="right")
     labels = menu_labels(pg)
-    check("E5 menu says Unmark", labels[2] == "Unmark episode watched", labels)
+    check("E5 menu says Unmark", labels[3] == "Unmark episode watched", labels)
     click_item(pg, "Unmark episode watched")
     pg.wait_for_timeout(500)
     check("E5 unticked", 5 not in checked() and 4 in checked(), checked())

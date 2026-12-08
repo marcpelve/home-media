@@ -55,6 +55,30 @@ def main():
               str(be.source_calls()))
         page.close()
 
+        # Cancel and Refresh sit side by side: Right/Left move between them,
+        # Up from either goes back to the last row.
+        be = FakeBackend(settings=SETTINGS)
+        page = open_page(browser, be)
+        open_detail(page, 79744, "tv")
+        page.focus(".play-btn")
+        page.keyboard.press("Enter")
+        page.wait_for_selector(".src-row")
+        page.wait_for_timeout(100)
+        for _ in range(6):
+            page.keyboard.press("ArrowDown")
+        txt = lambda: page.evaluate("document.activeElement.textContent.trim()")
+        check("bottom: Down reaches Cancel and stops there", txt() == "Cancel", txt())
+        page.keyboard.press("ArrowRight")
+        check("bottom: Right from Cancel goes to Refresh", txt() == "Refresh", txt())
+        page.keyboard.press("ArrowLeft")
+        check("bottom: Left from Refresh goes back to Cancel", txt() == "Cancel", txt())
+        page.keyboard.press("ArrowRight")
+        page.keyboard.press("ArrowUp")
+        last = page.evaluate("() => { const r = [...document.querySelectorAll('.src-row')]; "
+                             "return document.activeElement === r[r.length - 1]; }")
+        check("bottom: Up from Refresh goes to the last row", last, active(page))
+        page.close()
+
         # Show: Escape closes the list and Play has focus again.
         be = FakeBackend(settings=SETTINGS)
         page = open_page(browser, be)

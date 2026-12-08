@@ -3,9 +3,10 @@ update bubble (item 24).
 
 What it checks: Settings opens on a rail of five categories and loads only
 the open category's routes (Storage shares one /config); Up/Down on the rail
-switch category, Right goes into the pane, Up/Down step through its
-controls, Left/Backspace return to the rail and Backspace on the rail goes
-back; typing "s" in a text field stays in the field; a top-bar dot's "Open
+switch category, Right goes into the pane, Up/Down and Right/Left step
+through its controls (Left from the first returns to the rail), Backspace
+returns to the rail and Backspace on the rail goes back; the language lists
+open with Enter like the season selector; typing "s" in a text field stays in the field; a top-bar dot's "Open
 Settings" lands on the right category with the panel highlighted; problem
 dots flag their category on the rail; the last category is reopened. The
 Play button panel (item 1) and the Language panel (item 4) save the right
@@ -258,19 +259,46 @@ def main():
               controls[:2] == ["lang-audio", "lang-sub"] and len(controls) == 4, controls)
         page.keyboard.press("ArrowRight")
         check("Right enters at Audio language", focused(page) == "lang-audio", focused(page))
+        check("the list looks like the season selector",
+              page.evaluate("document.querySelector('#lang-audio').classList.contains('season-btn')"))
         page.keyboard.press("ArrowRight")
-        page.wait_for_timeout(300)
-        check("Right on a list picks the next language", page._puts[-1:] == [{"audio_lang": "es"}], page._puts)
+        check("Right moves on, it doesn't change the language",
+              focused(page) == "lang-sub" and not page._puts[-1:] == [{"audio_lang": "es"}], focused(page))
+        page.keyboard.press("ArrowLeft")
+        check("Left steps back one control", focused(page) == "lang-audio", focused(page))
+        page.keyboard.press("Enter")
+        check("Enter opens the list", page.evaluate(
+            "document.querySelector('#lang-audio + .season-list').classList.contains('open')"))
         page.keyboard.press("ArrowDown")
-        page.keyboard.press("ArrowRight")
-        page.keyboard.press("ArrowRight")
+        page.keyboard.press("Enter")
         page.wait_for_timeout(300)
-        check("Subtitle language saves", page._puts[-2:] == [{"sub_lang": "es"}, {"sub_lang": "ja"}], page._puts)
+        check("Down + Enter picks the next language", page._puts[-1:] == [{"audio_lang": "es"}], page._puts)
+        check("the button shows it, focus back on it",
+              page.inner_text("#lang-audio") == "Spanish" and focused(page) == "lang-audio",
+              (page.inner_text("#lang-audio"), focused(page)))
+        page.keyboard.press("ArrowDown")
+        page.keyboard.press("Enter")
+        page.keyboard.press("ArrowDown")
+        page.keyboard.press("ArrowDown")
+        page.keyboard.press("Escape")
+        check("Escape closes without saving", page._puts[-1:] == [{"audio_lang": "es"}]
+              and focused(page) == "lang-sub", page._puts)
+        page.keyboard.press("Enter")
+        page.keyboard.press("ArrowDown")
+        page.keyboard.press("ArrowDown")
+        page.keyboard.press("Enter")
+        page.wait_for_timeout(300)
+        check("Subtitle language saves", page._puts[-1:] == [{"sub_lang": "ja"}], page._puts)
         page.keyboard.press("ArrowDown")
         page.keyboard.press("ArrowDown")
         page.keyboard.press("Enter")
         page.wait_for_timeout(300)
         check("Original audio Off saves ''", page._puts[-1:] == [{"prefer_original_audio": ""}], page._puts)
+        page.keyboard.press("ArrowLeft")
+        page.keyboard.press("ArrowLeft")
+        page.keyboard.press("ArrowLeft")
+        page.keyboard.press("ArrowLeft")
+        check("Left from the first control reaches the rail", focused(page) == "cat:language", focused(page))
         check("no page errors (panels)", not page._errors, page._errors)
         page.close()
 

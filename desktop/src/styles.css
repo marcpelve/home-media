@@ -491,16 +491,11 @@ select.focused { outline: 2px solid #fff; outline-offset: 2px; }
 .settings .btn:focus-visible { outline: none; box-shadow: 0 0 0 3px #fff; }
 .set-label { display: block; font-size: 13px; color: var(--muted); margin: 14px 0 6px; }
 .set-field { display: block; }
-.set-field select {
-  width: 100%;
-  background: #14141c;
-  color: var(--text);
-  border: 1px solid #2c2c36;
-  border-radius: 8px;
-  padding: 8px 10px;
-  font: inherit;
-}
-.set-field select.focused, .set-field select:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+/* Settings dropdowns reuse the season selector's look (.season-btn/-list). */
+.set-dropdown { position: relative; display: inline-block; }
+.set-dropdown .season-btn { margin-right: 0; min-width: 180px; justify-content: space-between; }
+.set-dropdown .season-btn.focused { box-shadow: 0 0 0 2px var(--accent); }
+.set-dropdown .season-list { min-width: 100%; }
 .trakt-panel {
   border: 1px solid #2a2a35;
   border-radius: 12px;
@@ -516,6 +511,8 @@ select.focused { outline: 2px solid #fff; outline-offset: 2px; }
 .mode-list { display: flex; flex-direction: column; gap: 8px; }
 .mode-list .btn { margin-top: 0; text-align: left; }
 .trakt-panel p { margin: 8px 0; }
+/* Long folder paths wrap inside the card instead of running out of it. */
+.trakt-panel p, .trakt-panel code { overflow-wrap: anywhere; }
 .user-code {
   font-size: 30px;
   font-weight: 800;
