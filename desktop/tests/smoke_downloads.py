@@ -84,6 +84,10 @@ def new_page(browser, calls):
     page.route("http://127.0.0.1:8790/**", route)
     page.goto(FRONTEND)
     page.wait_for_function("typeof navPush === 'function'")
+    # Wait for boot() to render Home: navigating before that lets boot's
+    # renderHome replace the screen the test opened (a rare timeout).
+    page.wait_for_selector("#app .cat-tabs")
+    page.wait_for_timeout(200)
     return page
 
 
@@ -113,7 +117,8 @@ def main():
         ok = page.evaluate(
             "pickSourceDownload({id: 7, _type: 'tv', name: 'Show'}, {hash: 'abc'}, 2, 3)")
         posts = [json.loads(c[2]) for c in calls if c[0] == "POST" and c[1] == "/downloads"]
-        check("download started", ok is True and len(posts) == 1, str(ok))
+        # pickSourceDownload returns {ok, error, cancelled} (v0.3.0 item 13).
+        check("download started", (ok or {}).get("ok") is True and len(posts) == 1, str(ok))
         body = posts[0] if posts else {}
         check("download request sends the season",
               body.get("season") == 2 and body.get("episode") == 3, str(body))

@@ -421,6 +421,10 @@ body.full-hero main { padding-top: 8px; }
 .card.focused { transform: scale(1.06); box-shadow: 0 0 0 3px #fff; }
 .btn.focused { box-shadow: 0 0 0 3px #fff; filter: brightness(1.15); }
 .src-row.focused { background: var(--accent); color: #fff; }
+/* The source list moves real focus (it owns the keyboard while open). */
+.src-row:focus { outline: none; background: var(--accent); border-color: var(--accent); color: #fff; }
+.src-row:focus .src-meta { color: #f0f0f6; }
+.overlay .btn:focus, .mode-seg:focus { outline: none; box-shadow: 0 0 0 3px #fff; filter: brightness(1.15); }
 select.focused { outline: 2px solid #fff; outline-offset: 2px; }
 
 .kbd-hint {
@@ -566,6 +570,28 @@ select.focused { outline: 2px solid #fff; outline-offset: 2px; }
   box-shadow: 0 20px 60px rgba(0, 0, 0, 0.6);
 }
 .picker h2 { font-size: 20px; margin: 0 0 6px; }
+.picker-foot { display: flex; gap: 8px; }
+/* One-click Play's status box (item 1): small, over a lighter dim. */
+.overlay.play-status-overlay { background: rgba(0, 0, 0, 0.45); }
+.play-status {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-width: min(420px, 92vw);
+  max-width: 92vw;
+  background: var(--panel);
+  border: 1px solid #2a2a35;
+  border-radius: 14px;
+  padding: 18px 20px;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.6);
+}
+.play-status .spinner { flex: 0 0 auto; }
+.play-status .ps-text { flex: 1; display: flex; flex-direction: column; gap: 4px; }
+.ps-title { font-weight: 700; }
+.ps-try:empty { display: none; }
+.ps-try, .ps-step { color: var(--muted); font-size: 14px; }
+.play-status .btn { margin-top: 0; }
+.picker-foot .btn { flex: 1; }
 .picker .muted { font-size: 14px; margin-bottom: 8px; }
 .via {
   display: flex;
@@ -612,6 +638,13 @@ select.focused { outline: 2px solid #fff; outline-offset: 2px; }
   transition: background 0.12s ease, border-color 0.12s ease;
 }
 .src-row:hover { background: #20202a; border-color: var(--accent); }
+/* A pick in progress (item 13): the picked row shows its step, the others
+   ignore clicks and Enter until it finishes or fails. */
+.src-row.disabled { opacity: 0.45; cursor: default; pointer-events: none; }
+.src-busy { display: flex; align-items: center; gap: 10px; font-size: 13px; }
+.src-busy .spinner { width: 16px; height: 16px; border-width: 2px; flex: 0 0 auto; }
+.src-error { color: #ff8a80; font-size: 13px; font-weight: 600; }
+.src-row:focus .src-error { color: #fff; }
 .src-row-top { display: flex; align-items: center; gap: 8px; }
 .src-tags { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex: 1; }
 .src-meta { color: var(--muted); font-size: 13px; }

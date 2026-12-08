@@ -71,7 +71,10 @@ CREATE TABLE IF NOT EXISTS debrid_state (
     cached       INTEGER NOT NULL DEFAULT 0,
     torbox_added INTEGER NOT NULL DEFAULT 0,
     added_at     TEXT,
-    note         TEXT
+    note         TEXT,
+    -- When Torbox was last asked (UTC). A "not cached" answer expires
+    -- (torbox.NOT_CACHED_TTL_H); NULL counts as stale.
+    checked_at   TEXT
 );
 
 CREATE TABLE IF NOT EXISTS downloads (
@@ -325,6 +328,15 @@ def _migrate_download_columns(conn: sqlite3.Connection) -> None:
             )
 
 
+def _migrate_debrid_checked_at(conn: sqlite3.Connection) -> None:
+    """Add debrid_state.checked_at if absent. Idempotent; rows are not
+    rewritten (a NULL checked_at reads as stale, so legacy "not cached"
+    rows get re-checked once)."""
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(debrid_state)")}
+    if "checked_at" not in cols:
+        conn.execute("ALTER TABLE debrid_state ADD COLUMN checked_at TEXT")
+
+
 def init_db(db_path: str | Path) -> None:
     """Create the data directory (if needed) and all tables (if not present)."""
     path = Path(db_path)
@@ -338,6 +350,7 @@ def init_db(db_path: str | Path) -> None:
         _migrate_default_device(conn)
         _migrate_type_identity(conn)
         _migrate_download_columns(conn)
+        _migrate_debrid_checked_at(conn)
         conn.commit()
     finally:
         conn.close()
