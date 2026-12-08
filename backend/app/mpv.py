@@ -4,9 +4,12 @@ Spawns mpv with --input-ipc-server pointing at a Windows pipe name, and talks
 to it with newline-delimited JSON: send {"command": [...], "request_id": N},
 receive {"request_id": N, "error": "success", ...}.
 
-Commands are request/response and are issued one at a time by the caller, so
-all pipe I/O is serialized in the calling thread (concurrent sync read+write on
-one named-pipe handle is not allowed on Windows). Reads use overlapped I/O so
+Commands are request/response and must go one at a time: MpvClient holds a
+lock around each command (and around start/stop), because the /play routes
+run in FastAPI's thread pool and the playback watcher (app/playback.py) polls
+from its own thread. Without it two commands could interleave on the pipe and
+take each other's replies (concurrent sync read+write on one named-pipe
+handle is not allowed on Windows either). Reads use overlapped I/O so
 each read has a timeout: mpv's IPC is single-threaded and can be busy for a
 while (file load, seek), and it also interleaves unsolicited event lines
 (start-file, file-loaded, ...) with replies, so a reply can arrive a read late.
@@ -267,6 +270,9 @@ class MpvClient:
         self._running = False
         self._next_id = 0
         self._events: deque = deque()
+        # RLock: stop() and ensure_running() call command()/start() while
+        # already holding it.
+        self._lock = threading.RLock()
         # Last position read while a file was playing. When mpv is closed
         # with its own keys (in exclusive fullscreen the app is hidden behind
         # it), it can't be asked any more, and this is what gets saved.
@@ -274,15 +280,16 @@ class MpvClient:
 
     def start(self, spawn: bool = True, screen: int | None = None,
               mode: str | None = None) -> None:
-        if self._running:
-            return
-        self._screen = screen
-        if mode is not None:
-            self._mode = mode if mode in PLAYBACK_MODES else DEFAULT_MODE
-        if spawn:
-            self._spawn_process()
-        self._transport.connect()
-        self._running = True
+        with self._lock:
+            if self._running:
+                return
+            self._screen = screen
+            if mode is not None:
+                self._mode = mode if mode in PLAYBACK_MODES else DEFAULT_MODE
+            if spawn:
+                self._spawn_process()
+            self._transport.connect()
+            self._running = True
 
     def ensure_running(self, screen: int | None = None,
                        mode: str | None = None) -> None:
@@ -294,16 +301,17 @@ class MpvClient:
         """
         if mode is not None and mode not in PLAYBACK_MODES:
             mode = DEFAULT_MODE
-        if self._running and self.is_alive():
-            same_screen = screen is None or screen == self._screen
-            same_mode = mode is None or mode == self._mode
-            if same_screen and same_mode:
-                return
-            log.info("restarting mpv: screen %s -> %s, mode %s -> %s",
-                     self._screen, screen, self._mode, mode)
-        self.stop()
-        self.start(screen=screen if screen is not None else self._screen,
-                   mode=mode)
+        with self._lock:
+            if self._running and self.is_alive():
+                same_screen = screen is None or screen == self._screen
+                same_mode = mode is None or mode == self._mode
+                if same_screen and same_mode:
+                    return
+                log.info("restarting mpv: screen %s -> %s, mode %s -> %s",
+                         self._screen, screen, self._mode, mode)
+            self.stop()
+            self.start(screen=screen if screen is not None else self._screen,
+                       mode=mode)
 
     @property
     def mode(self) -> str:
@@ -329,19 +337,20 @@ class MpvClient:
         return self._running
 
     def stop(self) -> None:
-        self._running = False
-        if self._proc is not None:
-            try:
-                self.command(["quit"], timeout=5)
-            except Exception:
-                pass
-        self._transport.close()
-        if self._proc is not None:
-            try:
-                self._proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                self._proc.kill()
-            self._proc = None
+        with self._lock:
+            self._running = False
+            if self._proc is not None:
+                try:
+                    self.command(["quit"], timeout=5)
+                except Exception:
+                    pass
+            self._transport.close()
+            if self._proc is not None:
+                try:
+                    self._proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    self._proc.kill()
+                self._proc = None
 
     @property
     def mpv_path(self) -> str:
@@ -362,18 +371,19 @@ class MpvClient:
                  self._proc.pid, self._screen, self._mode, self._mpv_path)
 
     def command(self, cmd: list, timeout: float = 10.0) -> dict:
-        self._next_id += 1
-        rid = self._next_id
-        data = (json.dumps({"command": cmd, "request_id": rid}) + "\n").encode()
-        self._transport.write(data)
-        while True:
-            line = self._transport.read_line(timeout)
-            if line is None:
-                raise MpvError(f"mpv command timed out: {cmd}")
-            msg = json.loads(line)
-            if msg.get("request_id") == rid:
-                return msg
-            self._events.append(msg)
+        with self._lock:
+            self._next_id += 1
+            rid = self._next_id
+            data = (json.dumps({"command": cmd, "request_id": rid}) + "\n").encode()
+            self._transport.write(data)
+            while True:
+                line = self._transport.read_line(timeout)
+                if line is None:
+                    raise MpvError(f"mpv command timed out: {cmd}")
+                msg = json.loads(line)
+                if msg.get("request_id") == rid:
+                    return msg
+                self._events.append(msg)
 
     def play(self, url_or_path: str) -> None:
         self.last_position = None
@@ -413,16 +423,37 @@ class MpvClient:
             except MpvError:
                 return None
 
-        pos = {
-            "time_pos": _p("time-pos"),
-            "duration": _p("duration"),
-            "pause": _p("pause"),
-        }
+        # One lock for the three reads so they describe the same moment.
+        with self._lock:
+            pos = {
+                "time_pos": _p("time-pos"),
+                "duration": _p("duration"),
+                "pause": _p("pause"),
+            }
         if pos["time_pos"] is not None:
             self.last_position = dict(pos)
         return pos
 
+    def read_state(self) -> dict:
+        """Position plus idle state and the events seen since the last call.
+
+        Used by the playback watcher. mpv only hands over events while a
+        command waits for its reply (they are buffered in _events), so a
+        regular poll is how end-file reaches the app. idle-active is true
+        after a file ends (mpv runs with --idle, so the process stays alive
+        with its window closed) and before anything has loaded.
+        """
+        with self._lock:
+            pos = self.read_position()
+            try:
+                idle = bool(self.get_property("idle-active"))
+            except MpvError:
+                idle = None
+            events = self.drain_events()
+        return {**pos, "idle": idle, "events": events}
+
     def drain_events(self) -> list[dict]:
-        out = list(self._events)
-        self._events.clear()
+        with self._lock:
+            out = list(self._events)
+            self._events.clear()
         return out

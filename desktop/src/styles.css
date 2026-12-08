@@ -394,6 +394,8 @@ body.full-hero main { padding-top: 8px; }
 .btn-row .btn { margin-top: 0; }
 
 .muted { color: var(--muted); }
+/* Now Playing: a file that never started playing. */
+.np-error { color: #e0a13a; margin: 12px 0; }
 
 .boot {
   min-height: 60vh;

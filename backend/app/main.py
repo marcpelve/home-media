@@ -24,6 +24,7 @@ from app.tmdb import TmdbClient
 from app.torbox import TorboxClient
 from app.downloads import DownloadManager
 from app.mpv import MpvClient
+from app.playback import PlaybackWatcher
 from app.trakt import TraktClient
 from app.routers.tmdb import router as tmdb_router
 from app.routers.sources import router as sources_router
@@ -99,6 +100,12 @@ async def lifespan(app: FastAPI):
     app.state.poster_dir = _config.poster_dir
     # mpv is spawned lazily on the first /play; stopped on shutdown.
     app.state.mpv = MpvClient(mpv_path=_config.mpv_path)
+    # Saves watch progress while mpv plays (started per play by /play). The
+    # pusher is created further down, so it is looked up when needed.
+    app.state.watcher = PlaybackWatcher(
+        app.state.mpv, _config.db_path,
+        get_pusher=lambda: getattr(app.state, "pusher", None),
+    )
     # Logged up front: a missing mpv otherwise only shows up as a failed
     # /play much later (it was never bundled before v0.2.2).
     mpv_path = app.state.mpv.mpv_path
@@ -153,7 +160,10 @@ async def lifespan(app: FastAPI):
         ):
             yield
     finally:
-        # Flush pending pushes before cancelling tasks so no progress is lost.
+        # Save the playing title first (its push joins the pending ones),
+        # then flush pending pushes before cancelling tasks so no progress
+        # is lost. end() reads mpv over the pipe, so off the event loop.
+        await asyncio.to_thread(app.state.watcher.end, True)
         await app.state.pusher.flush()
         cloud_task.cancel()
     app.state.mpv.stop()
