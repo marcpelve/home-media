@@ -1,6 +1,7 @@
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Child, Command};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{App, Manager, WindowEvent};
@@ -54,15 +55,64 @@ async fn install_update(app: tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// Kill the backend this app started (no-op for a reused one), and wait for
+/// Set while a close from the window's X is in progress: the frontend is
+/// running its save + sync + quit. A second close exits straight away, so a
+/// stuck frontend can never trap the window.
+struct Closing(AtomicBool);
+
+/// How long the backend gets to shut down by itself before it's killed.
+const GRACEFUL_STOP: Duration = Duration::from_secs(5);
+
+/// Ask the backend to shut down by itself (POST /shutdown). A plain
+/// TcpStream request, so no HTTP client crate is needed for one call.
+fn request_backend_shutdown() -> bool {
+    let addr = "127.0.0.1:8790".parse().unwrap();
+    let Ok(mut stream) = std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(500))
+    else {
+        return false;
+    };
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+    stream
+        .write_all(
+            b"POST /shutdown HTTP/1.1\r\nHost: 127.0.0.1:8790\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )
+        .is_ok()
+}
+
+/// Stop the backend this app started (no-op for a reused one), and wait for
 /// it to exit so its files are released.
+///
+/// It's asked to shut down first, so its lifespan saves the playing title,
+/// flushes Drive pushes and stops mpv; a hard kill (TerminateProcess) skips
+/// all of that and leaves mpv running. After GRACEFUL_STOP it's killed.
 fn stop_backend(app: &tauri::AppHandle) {
-    if let Some(state) = app.try_state::<Mutex<Option<Child>>>() {
-        if let Some(mut child) = state.lock().unwrap().take() {
-            let _ = child.kill();
-            let _ = child.wait();
-            shell_log("stopped backend");
+    let Some(state) = app.try_state::<Mutex<Option<Child>>>() else {
+        return;
+    };
+    let Some(mut child) = state.lock().unwrap().take() else {
+        return;
+    };
+    if request_backend_shutdown() {
+        let deadline = std::time::Instant::now() + GRACEFUL_STOP;
+        while std::time::Instant::now() < deadline {
+            if let Ok(Some(_)) = child.try_wait() {
+                shell_log("stopped backend (graceful)");
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
         }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    shell_log("stopped backend (killed)");
+}
+
+/// The frontend cancelled a close from the window's X (the user answered
+/// No to the active-downloads question): the next X asks again.
+#[tauri::command]
+fn cancel_close(app: tauri::AppHandle) {
+    if let Some(flag) = app.try_state::<Closing>() {
+        flag.0.store(false, Ordering::SeqCst);
     }
 }
 
@@ -144,8 +194,9 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .invoke_handler(tauri::generate_handler![check_for_update, install_update, app_get_version, open_url, quit_app])
+        .invoke_handler(tauri::generate_handler![check_for_update, install_update, app_get_version, open_url, quit_app, cancel_close])
         .setup(|app: &mut App| {
+            app.manage(Closing(AtomicBool::new(false)));
             // If a backend is already serving on :8790 (a previous instance
             // whose sidecar did not clean up), reuse it. Spawning a second
             // sidecar would fail to bind the port and crash, leaving the
@@ -249,8 +300,37 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { .. } = event {
-                stop_backend(window.app_handle());
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let app = window.app_handle();
+                let closing = app.try_state::<Closing>();
+                let already = closing
+                    .as_ref()
+                    .map(|c| c.0.swap(true, Ordering::SeqCst))
+                    .unwrap_or(true);
+                if already {
+                    // Second close while quitting: don't wait any longer.
+                    shell_log("close requested again: quitting now");
+                    stop_backend(app);
+                    app.exit(0);
+                    return;
+                }
+                // Hand the close to the frontend, so the X saves progress,
+                // stops mpv and syncs like the power button; it then calls
+                // quit_app. If the page isn't loaded far enough to have
+                // __quitFromShell, quit_app is invoked directly.
+                api.prevent_close();
+                shell_log("close requested: handing over to the frontend");
+                let js = "window.__quitFromShell ? window.__quitFromShell() \
+                          : window.__TAURI_INTERNALS__.invoke('quit_app')";
+                let sent = app
+                    .get_webview_window(window.label())
+                    .map(|w| w.eval(js).is_ok())
+                    .unwrap_or(false);
+                if !sent {
+                    shell_log("couldn't reach the frontend: quitting now");
+                    stop_backend(app);
+                    app.exit(0);
+                }
             }
         })
         .run(tauri::generate_context!())

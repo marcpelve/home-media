@@ -1,0 +1,241 @@
+"""Playback watcher: saves watch progress from the backend while mpv plays.
+
+Started by POST /play when the request names the title (routers/play.py).
+Progress used to be saved only by the Now Playing screen's poll, which every
+other screen stops, so browsing during playback stopped all saving, and an
+episode that finished by itself never left Now Playing (mpv runs with --idle,
+so its process outlives the file and looked "still playing").
+
+One PlaybackWatcher lives on app.state. Each play starts a session with its
+own daemon thread that polls mpv every POLL_S seconds through
+MpvClient.read_state() (mpv only hands events over while a command waits for
+a reply, so a poll is how end-file arrives). It saves:
+- every SAVE_EVERY_S seconds of movement,
+- when playback pauses,
+- when the file ends (end-file eof, or mpv goes idle after playing),
+- when mpv's process exits (closed with q or the window's X),
+- when the session is ended by a new play or by /play/quit.
+Watched = COMPLETE_FRACTION of the duration, as before. The Now Playing
+screen only reads state() through /play/position; it no longer saves.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from dataclasses import dataclass
+from typing import Callable
+
+from app import watch
+from app.mpv import MpvClient, MpvError
+from app.sync import push_key_for
+
+log = logging.getLogger("app.playback")
+
+POLL_S = 2.0
+SAVE_EVERY_S = 10.0
+COMPLETE_FRACTION = 0.90
+# A file that never starts playing: mpv goes back to idle after a failed
+# load. Before giving up on a silent load (no end-file error seen), wait this
+# long, since slow remote streams can take a while to open.
+LOAD_GIVE_UP_S = 45.0
+
+
+@dataclass(frozen=True)
+class PlaybackSession:
+    title_id: int
+    type: str | None = None
+    season: int | None = None
+    episode: int | None = None
+
+
+class PlaybackWatcher:
+    def __init__(
+        self,
+        client: MpvClient,
+        db_path,
+        get_pusher: Callable[[], object | None] = lambda: None,
+        poll_s: float = POLL_S,
+        save_every_s: float = SAVE_EVERY_S,
+        load_give_up_s: float = LOAD_GIVE_UP_S,
+    ) -> None:
+        self._client = client
+        self._db_path = db_path
+        self._get_pusher = get_pusher
+        self._poll_s = poll_s
+        self._save_every_s = save_every_s
+        self._load_give_up_s = load_give_up_s
+        self._lock = threading.RLock()
+        self._session: PlaybackSession | None = None
+        self._thread: threading.Thread | None = None
+        self._stop_evt: threading.Event | None = None
+        self._state: dict = self._blank_state()
+        self._seen_playing = False
+        self._last_pos: dict | None = None   # last {time_pos, duration}
+        self._last_saved_pos: float | None = None
+        self._paused = False
+        self._started_at = 0.0
+
+    @staticmethod
+    def _blank_state() -> dict:
+        return {"playing": False, "ended": False, "error": None,
+                "time_pos": None, "duration": None, "pause": None}
+
+    # -- public ----------------------------------------------------------
+
+    @property
+    def active(self) -> bool:
+        with self._lock:
+            return self._session is not None
+
+    def state(self) -> dict:
+        """What Now Playing shows. Never touches the mpv pipe."""
+        with self._lock:
+            return dict(self._state)
+
+    def start(self, session: PlaybackSession) -> None:
+        """Begin watching *session*; ends (and saves) any running one first.
+
+        Call it after the new file has been handed to mpv: the previous
+        session must be ended *before* loadfile (see end()), or its final
+        save would read the new file's position.
+        """
+        self.end(save=True)
+        with self._lock:
+            self._session = session
+            self._state = self._blank_state()
+            self._state["playing"] = True
+            self._seen_playing = False
+            self._last_pos = None
+            self._last_saved_pos = None
+            self._paused = False
+            self._started_at = time.monotonic()
+            stop_evt = threading.Event()
+            self._stop_evt = stop_evt
+            self._thread = threading.Thread(
+                target=self._run, args=(session, stop_evt),
+                name="playback-watcher", daemon=True)
+            self._thread.start()
+        log.info("watching %s", _describe(session))
+
+    def end(self, save: bool = True) -> None:
+        """Stop watching; with *save*, store the last position first."""
+        with self._lock:
+            session = self._session
+            if session is None:
+                return
+            if save:
+                self._read_once(session)  # freshest position, if mpv is up
+                self._save(session, final=True)
+            self._finish(session, playing=False)
+
+    # -- internals -------------------------------------------------------
+
+    def _run(self, session: PlaybackSession, stop_evt: threading.Event) -> None:
+        while not stop_evt.wait(self._poll_s):
+            try:
+                with self._lock:
+                    if self._session is not session:
+                        return
+                    self._tick(session)
+            except Exception:  # never let the thread die silently
+                log.exception("playback watcher error for %s", _describe(session))
+
+    def _read_once(self, session: PlaybackSession) -> dict | None:
+        """Read mpv state into self._state; None when mpv can't be asked."""
+        if not self._client.is_alive():
+            return None
+        try:
+            st = self._client.read_state()
+        except MpvError:
+            return None
+        tp, dur = st.get("time_pos"), st.get("duration")
+        if tp is not None:
+            self._seen_playing = True
+            self._last_pos = {"time_pos": tp, "duration": dur}
+            self._state.update(time_pos=tp, duration=dur, pause=st.get("pause"))
+        return st
+
+    def _tick(self, session: PlaybackSession) -> None:
+        st = self._read_once(session)
+        if st is None:
+            # mpv's process is gone (closed with q or its window's X): save
+            # what was last seen and leave Now Playing.
+            if not self._client.is_alive():
+                self._save(session, final=True)
+                self._finish(session, playing=False)
+            return
+        events = st.get("events") or []
+        end_reasons = [e.get("reason") for e in events if e.get("event") == "end-file"]
+        if self._seen_playing and ("eof" in end_reasons or st.get("idle")):
+            self._save(session, final=True)
+            self._finish(session, playing=False, ended=True)
+            return
+        if not self._seen_playing:
+            failed = "error" in end_reasons
+            slow = (st.get("idle") and
+                    time.monotonic() - self._started_at > self._load_give_up_s)
+            if failed or slow:
+                log.warning("couldn't play %s (%s)", _describe(session),
+                            "load error" if failed else "never started")
+                self._finish(session, playing=False, ended=True,
+                             error="Couldn't play this file")
+            return
+        paused = bool(st.get("pause"))
+        if paused and not self._paused:
+            self._save(session)
+        self._paused = paused
+        tp = (self._last_pos or {}).get("time_pos")
+        if tp is not None and (self._last_saved_pos is None
+                               or abs(tp - self._last_saved_pos) >= self._save_every_s):
+            self._save(session)
+
+    def _save(self, session: PlaybackSession, final: bool = False) -> None:
+        pos = self._last_pos
+        if not pos or pos.get("time_pos") is None:
+            return  # nothing played: don't overwrite a saved resume point
+        position_ms = int(pos["time_pos"] * 1000)
+        duration_ms = int((pos.get("duration") or 0) * 1000)
+        # Unknown duration (a stalled stream): never mark watched.
+        completed = duration_ms > 0 and position_ms >= COMPLETE_FRACTION * duration_ms
+        try:
+            row = watch.upsert_progress(
+                self._db_path, session.title_id, position_ms, duration_ms,
+                completed=completed, season=session.season,
+                episode=session.episode, media_type=session.type,
+            )
+        except Exception as e:
+            log.warning("saving progress for %s failed: %s", _describe(session), e)
+            return
+        self._last_saved_pos = pos["time_pos"]
+        log.debug("saved %s pos=%.0fs/%.0fs", _describe(session),
+                  pos["time_pos"], pos.get("duration") or 0)
+        if final:
+            log.info("session end %s at %.0fs/%.0fs%s", _describe(session),
+                     pos["time_pos"], pos.get("duration") or 0,
+                     " (watched)" if completed else "")
+        pusher = self._get_pusher()
+        if pusher is not None:
+            try:
+                key = push_key_for(self._db_path, session.title_id, row.get("type"))
+                if key:
+                    pusher.schedule(key)
+            except Exception as e:
+                log.warning("scheduling the push for %s failed: %s",
+                            _describe(session), e)
+
+    def _finish(self, session: PlaybackSession, playing: bool,
+                ended: bool = False, error: str | None = None) -> None:
+        if self._session is not session:
+            return
+        self._session = None
+        if self._stop_evt is not None:
+            self._stop_evt.set()
+        self._state.update(playing=playing, ended=ended, error=error)
+
+
+def _describe(s: PlaybackSession) -> str:
+    if s.episode is not None:
+        return f"{s.type or '?'}:{s.title_id} S{s.season}E{s.episode}"
+    return f"{s.type or '?'}:{s.title_id}"

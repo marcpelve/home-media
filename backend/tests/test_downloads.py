@@ -1,112 +1,487 @@
-"""DownloadManager: in-progress dedupe and title/episode removal.
+"""DownloadManager: dedupe, seasons, file naming, resume, progress writes,
+failure reasons, the startup reset, and the downloads season migration.
 
 Exercises the DB-direct + background-task code path with a mocked HTTP client
 (no network, no real debrid).
 """
 
 import asyncio
+import errno
 import sqlite3
 from pathlib import Path
 
 import httpx
+import pytest
 
+from app import downloads as dl_mod
 from app.db import init_db
-from app.downloads import DownloadManager
+from app.downloads import DownloadManager, _error_text
+from app.library import build_library, local_file_for
 
 
-def _seed_title(db_path: Path, tmdb_id: int = 1) -> None:
-    """Insert a title row so the downloads FK has a parent to point at."""
+def _seed_title(db_path: Path, tmdb_id: int = 1, type_: str = "tv",
+                title: str = "T", year: int | None = 2020) -> None:
+    """Insert a title row so names and the downloads FK have a parent."""
     conn = sqlite3.connect(db_path)
     conn.execute(
-        "INSERT INTO titles (tmdb_id, type, title, year) "
-        "VALUES (?, 'tv', 'T', 2020)",
-        (tmdb_id,),
+        "INSERT INTO titles (tmdb_id, type, title, year) VALUES (?, ?, ?, ?)",
+        (tmdb_id, type_, title, year),
     )
     conn.commit()
     conn.close()
 
 
-def test_download_start_dedupes_in_progress(tmp_path: Path):
-    db_path = tmp_path / "dl.db"
-    init_db(db_path)
-    _seed_title(db_path)
-    dest_dir = tmp_path / "downloads"
-    http_client = httpx.AsyncClient(
-        transport=httpx.MockTransport(lambda r: httpx.Response(200, content=b"body"))
-    )
-    mgr = DownloadManager(db_path=db_path, dest_dir=dest_dir, client=http_client)
+def _rows(db_path: Path) -> list[dict]:
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    try:
+        return [dict(r) for r in conn.execute("SELECT * FROM downloads ORDER BY id")]
+    finally:
+        conn.close()
 
-    async def run():
+
+def _client(handler) -> httpx.AsyncClient:
+    return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+
+def _run(mgr: DownloadManager, client: httpx.AsyncClient, body):
+    async def go():
         async with mgr:
-            # No await between starts, so the first row is still 'queued'.
-            id1 = mgr.start("h1", "https://cdn.example.com/a.mkv",
-                            title_id=1, episode=1, size_bytes=4, filename="a.mkv")
-            id2 = mgr.start("h1", "https://cdn.example.com/a.mkv",
-                            title_id=1, episode=1, size_bytes=4, filename="a.mkv")
-            id3 = mgr.start("h2", "https://cdn.example.com/b.mkv",
-                            title_id=1, episode=2, size_bytes=4, filename="b.mkv")
-            return id1, id2, id3
+            result = body(mgr)
+            if asyncio.iscoroutine(result):
+                result = await result
+            await mgr.wait_all()
+            return result
+    try:
+        return asyncio.run(go())
+    finally:
+        asyncio.run(client.aclose())
 
-    id1, id2, id3 = asyncio.run(run())
-    asyncio.run(http_client.aclose())
-    assert id1 == id2, "an in-progress download for the same (title, episode) is deduped"
+
+@pytest.fixture
+def db(tmp_path: Path) -> Path:
+    p = tmp_path / "dl.db"
+    init_db(p)
+    return p
+
+
+# -- dedupe and removal -----------------------------------------------------
+
+def test_download_start_dedupes_in_progress(db: Path, tmp_path: Path):
+    _seed_title(db)
+    client = _client(lambda r: httpx.Response(200, content=b"body"))
+    mgr = DownloadManager(db_path=db, dest_dir=tmp_path / "downloads", client=client)
+
+    def body(m):
+        # No await between starts, so the first row is still 'queued'.
+        id1 = m.start("h1", "https://cdn/a.mkv", title_id=1, season=1, episode=1,
+                      size_bytes=4, filename="a.mkv")
+        id2 = m.start("h1", "https://cdn/a.mkv", title_id=1, season=1, episode=1,
+                      size_bytes=4, filename="a.mkv")
+        id3 = m.start("h2", "https://cdn/b.mkv", title_id=1, season=1, episode=2,
+                      size_bytes=4, filename="b.mkv")
+        return id1, id2, id3
+
+    id1, id2, id3 = _run(mgr, client, body)
+    assert id1 == id2, "an in-progress download for the same episode is deduped"
     assert id3 != id1, "a different episode gets its own row"
 
 
-def test_download_remove_for_episode(tmp_path: Path):
-    db_path = tmp_path / "dl.db"
-    init_db(db_path)
-    _seed_title(db_path)
-    dest_dir = tmp_path / "downloads"
-    body = b"test file content"
-    http_client = httpx.AsyncClient(
-        transport=httpx.MockTransport(lambda r: httpx.Response(200, content=body))
-    )
-    mgr = DownloadManager(db_path=db_path, dest_dir=dest_dir, client=http_client)
+def test_download_remove_for_episode_unknown_season(db: Path, tmp_path: Path):
+    _seed_title(db)
+    content = b"test file content"
+    client = _client(lambda r: httpx.Response(200, content=content))
+    dest = tmp_path / "downloads"
+    mgr = DownloadManager(db_path=db, dest_dir=dest, client=client)
 
-    async def run():
-        async with mgr:
-            mgr.start("h1", "https://cdn.example.com/a.mkv",
-                      title_id=1, episode=1, size_bytes=len(body), filename="a.mkv")
-            mgr.start("h2", "https://cdn.example.com/b.mkv",
-                      title_id=1, episode=2, size_bytes=len(body), filename="b.mkv")
-            await mgr.wait_all()
-            removed = mgr.remove_for_episode(1, 1)
-            return removed, mgr.list()
+    async def body(m):
+        m.start("h1", "https://cdn/a.mkv", title_id=1, episode=1,
+                size_bytes=len(content), filename="a.mkv")
+        m.start("h2", "https://cdn/b.mkv", title_id=1, episode=2,
+                size_bytes=len(content), filename="b.mkv")
+        await m.wait_all()
+        return m.remove_for_episode(1, 1), m.list()
 
-    removed, rows = asyncio.run(run())
-    asyncio.run(http_client.aclose())
+    removed, rows = _run(mgr, client, body)
     assert removed == 1
-    assert all(r["episode"] != 1 for r in rows), "episode 1 row is gone"
-    assert any(r["episode"] == 2 for r in rows), "episode 2 row remains"
-    assert not (dest_dir / "a.mkv").exists(), "episode 1 file deleted"
-    assert (dest_dir / "b.mkv").exists(), "episode 2 file kept"
+    assert [r["episode"] for r in rows] == [2]
+    assert not (dest / "T" / "T E01.mkv").exists(), "episode 1 file deleted"
+    assert (dest / "T" / "T E02.mkv").exists(), "episode 2 file kept"
 
 
-def test_download_remove_for_title(tmp_path: Path):
-    db_path = tmp_path / "dl.db"
-    init_db(db_path)
-    _seed_title(db_path)
-    dest_dir = tmp_path / "downloads"
-    body = b"test file content"
-    http_client = httpx.AsyncClient(
-        transport=httpx.MockTransport(lambda r: httpx.Response(200, content=body))
-    )
-    mgr = DownloadManager(db_path=db_path, dest_dir=dest_dir, client=http_client)
+def test_download_remove_for_title(db: Path, tmp_path: Path):
+    _seed_title(db)
+    content = b"test file content"
+    client = _client(lambda r: httpx.Response(200, content=content))
+    dest = tmp_path / "downloads"
+    mgr = DownloadManager(db_path=db, dest_dir=dest, client=client)
 
-    async def run():
-        async with mgr:
-            mgr.start("h1", "https://cdn.example.com/a.mkv",
-                      title_id=1, episode=1, size_bytes=len(body), filename="a.mkv")
-            mgr.start("h2", "https://cdn.example.com/b.mkv",
-                      title_id=1, episode=2, size_bytes=len(body), filename="b.mkv")
-            await mgr.wait_all()
-            removed = mgr.remove_for_title(1)
-            return removed, mgr.list()
+    async def body(m):
+        m.start("h1", "https://cdn/a.mkv", title_id=1, season=1, episode=1,
+                size_bytes=len(content), filename="a.mkv")
+        m.start("h2", "https://cdn/b.mkv", title_id=1, season=1, episode=2,
+                size_bytes=len(content), filename="b.mkv")
+        await m.wait_all()
+        paths = [r["file_path"] for r in m.list()]
+        return m.remove_for_title(1), m.list(), paths
 
-    removed, rows = asyncio.run(run())
-    asyncio.run(http_client.aclose())
+    removed, rows, paths = _run(mgr, client, body)
     assert removed == 2
-    assert rows == [], "both rows for the title are gone"
-    assert not (dest_dir / "a.mkv").exists()
-    assert not (dest_dir / "b.mkv").exists()
+    assert rows == []
+    assert not any(Path(p).exists() for p in paths)
+
+
+# -- seasons ----------------------------------------------------------------
+
+def test_seasons_download_and_play_independently(db: Path, tmp_path: Path):
+    _seed_title(db, title="The Show")
+    dest = tmp_path / "downloads"
+    client = _client(lambda r: httpx.Response(200, content=r.url.path.encode()))
+    mgr = DownloadManager(db_path=db, dest_dir=dest, client=client)
+    ids = _run(mgr, client, lambda m: (
+        m.start("h1", "https://cdn/s1e1.mkv", title_id=1, media_type="tv",
+                season=1, episode=1, filename="Episode 01.mkv"),
+        m.start("h2", "https://cdn/s2e1.mkv", title_id=1, media_type="tv",
+                season=2, episode=1, filename="Episode 01.mkv"),
+    ))
+    assert ids[0] != ids[1], "S2E1 is not deduped against S1E1"
+    s1 = dest / "The Show" / "Season 01" / "The Show S01E01.mkv"
+    s2 = dest / "The Show" / "Season 02" / "The Show S02E01.mkv"
+    assert s1.read_bytes() == b"/s1e1.mkv"
+    assert s2.read_bytes() == b"/s2e1.mkv"
+    assert local_file_for(str(db), 1, season=1, episode=1, media_type="tv") == str(s1)
+    assert local_file_for(str(db), 1, season=2, episode=1, media_type="tv") == str(s2)
+
+    client = _client(lambda r: httpx.Response(200))
+    mgr = DownloadManager(db_path=db, dest_dir=dest, client=client)
+    removed = _run(mgr, client, lambda m: m.remove_for_episode(1, 1, 2))
+    assert removed == 1
+    assert s1.exists() and not s2.exists(), "deleting S2E1 keeps S1E1"
+    assert [(r["season"], r["episode"]) for r in _rows(db)] == [(1, 1)]
+
+
+def test_local_file_for_unknown_season_only_when_unambiguous(db: Path, tmp_path: Path):
+    f1 = tmp_path / "a.mkv"; f1.write_bytes(b"a")
+    f2 = tmp_path / "b.mkv"; f2.write_bytes(b"b")
+    conn = sqlite3.connect(db)
+    conn.execute("INSERT INTO downloads (title_id, type, season, episode, hash, "
+                 "file_path, status) VALUES (1, 'tv', NULL, 3, 'h', ?, 'done')",
+                 (str(f1),))
+    conn.commit(); conn.close()
+    # Only one file for E3: a season-specific lookup may use it.
+    assert local_file_for(str(db), 1, season=2, episode=3, media_type="tv") == str(f1)
+    conn = sqlite3.connect(db)
+    conn.execute("INSERT INTO downloads (title_id, type, season, episode, hash, "
+                 "file_path, status) VALUES (1, 'tv', NULL, 3, 'h2', ?, 'done')",
+                 (str(f2),))
+    conn.commit(); conn.close()
+    # Two unknown-season files for E3: ambiguous, so no file.
+    assert local_file_for(str(db), 1, season=2, episode=3, media_type="tv") is None
+
+
+def test_build_library_matches_season_and_episode(db: Path, tmp_path: Path):
+    _seed_title(db)
+    f1 = tmp_path / "s1e1.mkv"; f1.write_bytes(b"1")
+    f2 = tmp_path / "s2e1.mkv"; f2.write_bytes(b"2")
+    conn = sqlite3.connect(db)
+    for season, fp in ((2, f2), (1, f1)):
+        conn.execute("INSERT INTO downloads (title_id, type, season, episode, hash, "
+                     "file_path, status) VALUES (1, 'tv', ?, 1, 'h', ?, 'done')",
+                     (season, str(fp)))
+    conn.execute("INSERT INTO watch_progress (title_id, type, season, episode, "
+                 "position_ms, duration_ms, completed) VALUES (1, 'tv', 1, 1, 0, 100, 1)")
+    conn.execute("INSERT INTO watch_progress (title_id, type, season, episode, "
+                 "position_ms, duration_ms, completed) VALUES (1, 'tv', 2, 1, 40, 100, 0)")
+    conn.commit(); conn.close()
+    eps = build_library(str(db))["titles"][0]["episodes"]
+    assert [(e["season"], e["episode"]) for e in eps] == [(1, 1), (2, 1)]
+    assert eps[0]["completed"] is True and eps[0]["position_ms"] == 0
+    assert eps[1]["completed"] is False and eps[1]["position_ms"] == 40
+
+
+# -- file names -------------------------------------------------------------
+
+def test_movie_and_show_names(db: Path, tmp_path: Path):
+    _seed_title(db, tmdb_id=5, type_="movie", title='Who: Are "We"?', year=2021)
+    _seed_title(db, tmdb_id=6, type_="tv", title="Show", year=None)
+    client = _client(lambda r: httpx.Response(200, content=b"x"))
+    dest = tmp_path / "downloads"
+    mgr = DownloadManager(db_path=db, dest_dir=dest, client=client)
+    _run(mgr, client, lambda m: (
+        m.start("h1", "https://cdn/x", title_id=5, media_type="movie",
+                filename="Release.Name.2021.1080p.mkv"),
+        m.start("h2", "https://cdn/y", title_id=6, media_type="tv", season=3,
+                episode=12, filename="dir/ep.mp4"),
+    ))
+    assert (dest / "Who Are We (2021)" / "Who Are We (2021).mkv").exists()
+    assert (dest / "Show" / "Season 03" / "Show S03E12.mp4").exists()
+
+
+def test_same_leaf_name_for_two_titles_gives_two_files(db: Path, tmp_path: Path):
+    _seed_title(db, tmdb_id=1, title="Alpha")
+    _seed_title(db, tmdb_id=2, title="Beta")
+    client = _client(lambda r: httpx.Response(200, content=r.url.path.encode()))
+    dest = tmp_path / "downloads"
+    mgr = DownloadManager(db_path=db, dest_dir=dest, client=client)
+    _run(mgr, client, lambda m: (
+        m.start("h1", "https://cdn/alpha", title_id=1, media_type="tv", season=1,
+                episode=1, filename="Episode 01.mkv"),
+        m.start("h2", "https://cdn/beta", title_id=2, media_type="tv", season=1,
+                episode=1, filename="Episode 01.mkv"),
+    ))
+    rows = _rows(db)
+    assert {r["status"] for r in rows} == {"done"}
+    assert len({r["file_path"] for r in rows}) == 2
+    got = {Path(r["file_path"]).read_bytes() for r in rows}
+    assert got == {b"/alpha", b"/beta"}, "neither file was appended into the other"
+
+
+def test_no_title_row_falls_back_to_hash_prefix(db: Path, tmp_path: Path):
+    client = _client(lambda r: httpx.Response(200, content=b"x"))
+    dest = tmp_path / "downloads"
+    mgr = DownloadManager(db_path=db, dest_dir=dest, client=client)
+    _run(mgr, client, lambda m: m.start("abcdef1234", "https://cdn/f", filename="f.mkv"))
+    assert (dest / "abcdef12-f.mkv").exists()
+
+
+# -- resume -----------------------------------------------------------------
+
+def _prior_failed(db: Path, dest: Path, hash: str) -> None:
+    conn = sqlite3.connect(db)
+    conn.execute("INSERT INTO downloads (title_id, type, season, episode, hash, "
+                 "file_path, status, error) VALUES (1, 'tv', 1, 1, ?, ?, 'failed', 'x')",
+                 (hash, str(dest)))
+    conn.commit(); conn.close()
+
+
+def test_same_hash_retry_resumes(db: Path, tmp_path: Path):
+    _seed_title(db)
+    dest_dir = tmp_path / "downloads"
+    target = dest_dir / "T" / "Season 01" / "T S01E01.mkv"
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"hello")
+    _prior_failed(db, target, "h1")
+    ranges = []
+
+    def handler(r):
+        ranges.append(r.headers.get("range"))
+        return httpx.Response(206, content=b"world",
+                              headers={"content-range": "bytes 5-9/10"})
+
+    client = _client(handler)
+    mgr = DownloadManager(db_path=db, dest_dir=dest_dir, client=client)
+    _run(mgr, client, lambda m: m.start("h1", "https://cdn/f", title_id=1,
+                                        media_type="tv", season=1, episode=1,
+                                        size_bytes=10, filename="f.mkv"))
+    assert ranges == ["bytes=5-"]
+    assert target.read_bytes() == b"helloworld"
+    rows = _rows(db)
+    assert len(rows) == 1, "the superseded failed row is gone"
+    assert rows[0]["status"] == "done" and rows[0]["error"] is None
+
+
+def test_different_hash_does_not_resume(db: Path, tmp_path: Path):
+    _seed_title(db)
+    dest_dir = tmp_path / "downloads"
+    target = dest_dir / "T" / "Season 01" / "T S01E01.mkv"
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"other release bytes")
+    _prior_failed(db, target, "old-hash")
+    ranges = []
+
+    def handler(r):
+        ranges.append(r.headers.get("range"))
+        return httpx.Response(200, content=b"fresh")
+
+    client = _client(handler)
+    mgr = DownloadManager(db_path=db, dest_dir=dest_dir, client=client)
+    _run(mgr, client, lambda m: m.start("new-hash", "https://cdn/f", title_id=1,
+                                        media_type="tv", season=1, episode=1,
+                                        filename="f.mkv"))
+    assert ranges == [None]
+    assert target.read_bytes() == b"fresh"
+
+
+def test_remove_keeps_a_file_another_row_uses(db: Path, tmp_path: Path):
+    f = tmp_path / "shared.mkv"; f.write_bytes(b"x")
+    conn = sqlite3.connect(db)
+    for status in ("failed", "done"):
+        conn.execute("INSERT INTO downloads (title_id, type, episode, hash, "
+                     "file_path, status) VALUES (1, 'tv', 1, 'h', ?, ?)",
+                     (str(f), status))
+    conn.commit(); conn.close()
+    mgr = DownloadManager(db_path=db, dest_dir=tmp_path)
+    assert mgr.remove(1) is True
+    assert f.exists(), "the done row's file survives removing the failed row"
+
+
+# -- progress writes ----------------------------------------------------------
+
+def test_large_download_writes_progress_rarely(db: Path, tmp_path: Path, monkeypatch):
+    content = b"x" * (50 * 1024 * 1024)
+    client = _client(lambda r: httpx.Response(200, content=content))
+    mgr = DownloadManager(db_path=db, dest_dir=tmp_path / "downloads", client=client)
+    calls = []
+    real = mgr._db_update
+    monkeypatch.setattr(mgr, "_db_update",
+                        lambda dl_id, **f: (calls.append(f), real(dl_id, **f))[1])
+    _run(mgr, client, lambda m: m.start("h", "https://cdn/f",
+                                        size_bytes=len(content), filename="f.mkv"))
+    rows = _rows(db)
+    assert rows[0]["status"] == "done" and rows[0]["progress"] == 1.0
+    assert len(calls) <= 12, f"{len(calls)} DB writes for one download"
+
+
+def test_list_shows_live_progress(db: Path, tmp_path: Path):
+    gate = asyncio.Event
+    state = {}
+
+    async def stream():
+        yield b"a" * (2 * 1024 * 1024)
+        state["half"].set()
+        await state["go"].wait()
+        yield b"b" * (2 * 1024 * 1024)
+
+    async def handler(r):
+        return httpx.Response(200, content=stream())
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    mgr = DownloadManager(db_path=db, dest_dir=tmp_path / "downloads", client=client)
+
+    async def body(m):
+        state["half"], state["go"] = gate(), gate()
+        m.start("h", "https://cdn/f", size_bytes=4 * 1024 * 1024, filename="f.mkv")
+        await state["half"].wait()
+        await asyncio.sleep(0.05)
+        mid = m.list()[0]["progress"]
+        state["go"].set()
+        return mid
+
+    mid = _run(mgr, client, body)
+    assert 0.4 < mid < 0.6, mid
+
+
+# -- failure reasons ------------------------------------------------------------
+
+def test_http_error_is_stored(db: Path, tmp_path: Path):
+    client = _client(lambda r: httpx.Response(403))
+    mgr = DownloadManager(db_path=db, dest_dir=tmp_path / "downloads", client=client)
+    _run(mgr, client, lambda m: m.start("h", "https://cdn/f", filename="f.mkv"))
+    row = _rows(db)[0]
+    assert row["status"] == "failed"
+    assert row["error"] == "HTTP 403 from the download server"
+
+
+def test_timeout_is_stored(db: Path, tmp_path: Path):
+    def handler(r):
+        raise httpx.ReadTimeout("slow", request=r)
+    client = _client(handler)
+    mgr = DownloadManager(db_path=db, dest_dir=tmp_path / "downloads", client=client)
+    _run(mgr, client, lambda m: m.start("h", "https://cdn/f", filename="f.mkv"))
+    assert _rows(db)[0]["error"] == "Connection timed out"
+
+
+def test_error_texts():
+    assert _error_text(OSError(errno.ENOSPC, "No space left")) == "Disk full"
+    assert _error_text(OSError(errno.EACCES, "Access denied")) == \
+        "Couldn't write the file: Access denied"
+    assert len(_error_text(RuntimeError("x" * 500))) == 200
+
+
+def test_cancelled_download_is_failed_with_reason(db: Path, tmp_path: Path):
+    async def stream():
+        yield b"a"
+        await asyncio.sleep(30)
+        yield b"b"
+
+    async def handler(r):
+        return httpx.Response(200, content=stream())
+
+    for how, reason in (("close", dl_mod.STOPPED_ON_CLOSE), ("cancel", "Cancelled")):
+        p = tmp_path / f"{how}.db"
+        init_db(p)
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        mgr = DownloadManager(db_path=p, dest_dir=tmp_path / how, client=client)
+
+        async def go():
+            async with mgr:
+                dl_id = mgr.start("h", "https://cdn/f", filename="f.mkv")
+                await asyncio.sleep(0.1)
+                if how == "cancel":
+                    mgr.cancel(dl_id)
+                    await mgr.wait_all()
+            # "close": leaving the context cancels the running task.
+
+        asyncio.run(go())
+        asyncio.run(client.aclose())
+        row = _rows(p)[0]
+        assert (row["status"], row["error"]) == ("failed", reason), how
+
+
+def test_reset_interrupted(db: Path, tmp_path: Path):
+    conn = sqlite3.connect(db)
+    for status in ("queued", "downloading", "done", "failed"):
+        conn.execute("INSERT INTO downloads (title_id, type, hash, status) "
+                     "VALUES (1, 'movie', 'h', ?)", (status,))
+    conn.commit(); conn.close()
+    n = DownloadManager(db_path=db, dest_dir=tmp_path).reset_interrupted()
+    assert n == 2
+    got = [(r["status"], r["error"]) for r in _rows(db)]
+    assert got == [("failed", dl_mod.STOPPED_ON_CLOSE)] * 2 + [("done", None), ("failed", None)]
+
+
+# -- migration --------------------------------------------------------------
+
+_LEGACY_DOWNLOADS = """
+CREATE TABLE downloads (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    title_id     INTEGER NOT NULL,
+    type         TEXT,
+    episode      INTEGER,
+    hash         TEXT NOT NULL,
+    file_path    TEXT,
+    size_bytes   INTEGER,
+    status       TEXT NOT NULL DEFAULT 'queued',
+    progress     REAL NOT NULL DEFAULT 0,
+    created_at   TEXT,
+    completed_at TEXT
+);
+CREATE TABLE watch_progress (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, title_id INTEGER NOT NULL, type TEXT,
+    season INTEGER, episode INTEGER, position_ms INTEGER NOT NULL DEFAULT 0,
+    duration_ms INTEGER NOT NULL DEFAULT 0, completed INTEGER NOT NULL DEFAULT 0,
+    completed_at TEXT, updated_at TEXT, device TEXT
+);
+"""
+
+
+def test_season_migration_backfills_and_backs_up(tmp_path: Path):
+    p = tmp_path / "legacy.db"
+    conn = sqlite3.connect(p)
+    conn.executescript(_LEGACY_DOWNLOADS)
+    conn.executemany(
+        "INSERT INTO downloads (title_id, type, episode, hash, file_path, status) "
+        "VALUES (?, ?, ?, 'h', ?, 'done')",
+        [(1, "tv", 5, r"C:\dl\Show.S02E05.1080p.mkv"),
+         (1, "tv", 6, r"C:\dl\Show - 06.mkv"),
+         (2, "movie", None, r"C:\dl\Film.2020.S01E01ish.mkv")],
+    )
+    conn.commit(); conn.close()
+
+    init_db(p)
+    assert (tmp_path / "legacy.db.pre-download-season.bak").exists()
+    rows = _rows(p)
+    assert [r["season"] for r in rows] == [2, None, None]
+    assert all("error" in r for r in rows)
+    init_db(p)  # idempotent
+    assert [r["season"] for r in _rows(p)] == [2, None, None]
+
+
+def test_fresh_db_has_columns_and_no_backup(tmp_path: Path):
+    p = tmp_path / "fresh.db"
+    init_db(p)
+    conn = sqlite3.connect(p)
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(downloads)")}
+    conn.close()
+    assert {"season", "error"} <= cols
+    assert not (tmp_path / "fresh.db.pre-download-season.bak").exists()

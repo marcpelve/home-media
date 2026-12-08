@@ -33,11 +33,24 @@ async def delete_library_title(request: Request, tmdb_id: int,
     return {"removed": removed}
 
 
+@router.delete("/{tmdb_id}/seasons/{season}/episodes/{episode}")
+async def delete_library_season_episode(request: Request, tmdb_id: int,
+                                        season: int, episode: int):
+    """Remove one episode of one season from the library (hard delete)."""
+    mgr = request.app.state.downloads
+    removed = mgr.remove_for_episode(tmdb_id, episode, season)
+    return {"removed": removed}
+
+
 @router.delete("/{tmdb_id}/episodes/{episode}")
 async def delete_library_episode(request: Request, tmdb_id: int, episode: int):
-    """Remove one episode from the library (hard delete)."""
+    """Remove an episode whose season is unknown (hard delete).
+
+    Only downloads stored before seasons were; it used to delete that
+    episode number in every season.
+    """
     mgr = request.app.state.downloads
-    removed = mgr.remove_for_episode(tmdb_id, episode)
+    removed = mgr.remove_for_episode(tmdb_id, episode, None)
     return {"removed": removed}
 
 

@@ -6,6 +6,11 @@ local watch_progress source of truth.
 
 These are sync endpoints: MpvClient methods block on the IPC pipe, and
 FastAPI runs sync endpoints in a worker thread.
+
+When /play names the title (title_id, type, season, episode), the backend's
+playback watcher (app/playback.py) saves progress and notices the end of the
+file; /play/position then reports the watcher's state, including "ended",
+without touching the pipe. /play/progress stays for older frontends.
 """
 
 from __future__ import annotations
@@ -16,6 +21,7 @@ from pydantic import BaseModel
 from app import watch
 from app.display import app_screen_index
 from app.mpv import MpvClient, MpvError
+from app.playback import COMPLETE_FRACTION, PlaybackSession, PlaybackWatcher
 from app.routers.settings import playback_mode
 from app.sync import push_key_for
 
@@ -26,6 +32,13 @@ class PlayRequest(BaseModel):
     url: str | None = None
     file_path: str | None = None
     start_seconds: float | None = None
+    # The title being played. Optional so an older frontend still plays (it
+    # just gets no backend tracking). Round 2's language choice reads these
+    # too.
+    title_id: int | None = None
+    type: str | None = None
+    season: int | None = None
+    episode: int | None = None
 
 
 class SeekRequest(BaseModel):
@@ -39,13 +52,12 @@ class ProgressRequest(BaseModel):
     episode: int | None = None
 
 
-# Auto-mark a title/episode watched once this fraction of the runtime has
-# elapsed - covers skipping end credits without a manual mark.
-COMPLETE_FRACTION = 0.90
-
-
 def _client(request: Request) -> MpvClient:
     return request.app.state.mpv
+
+
+def _watcher(request: Request) -> PlaybackWatcher | None:
+    return getattr(request.app.state, "watcher", None)
 
 
 def _target(req: PlayRequest) -> str:
@@ -66,6 +78,11 @@ def _safe_position(client: MpvClient) -> dict:
 def play(req: PlayRequest, request: Request):
     client = _client(request)
     target = _target(req)
+    watcher = _watcher(request)
+    # Save and close the previous session before loadfile replaces the
+    # file; afterwards its final save would read the new file's position.
+    if watcher is not None:
+        watcher.end(save=True)
     # Open on the monitor the app is on, not always the primary, in the
     # playback mode chosen in Settings.
     client.ensure_running(screen=app_screen_index(),
@@ -76,11 +93,20 @@ def play(req: PlayRequest, request: Request):
     if req.start_seconds and req.start_seconds > 0:
         client.wait_loaded()
         client.set_position(req.start_seconds)
+    watched = watcher is not None and req.title_id is not None
+    if watched:
+        watcher.start(PlaybackSession(req.title_id, req.type, req.season,
+                                      req.episode))
+    request.app.state.play_watched = watched
     return {"playing": target, "position": _safe_position(client)}
 
 
 @router.get("/position")
 def position(request: Request):
+    watcher = _watcher(request)
+    if watcher is not None and getattr(request.app.state, "play_watched", False):
+        # The watcher polls mpv itself; this read never touches the pipe.
+        return watcher.state()
     client = _client(request)
     if not client.is_alive():
         return {"playing": False}
@@ -151,5 +177,8 @@ def save_progress(req: ProgressRequest, request: Request):
 
 @router.post("/quit")
 def quit(request: Request):
+    watcher = _watcher(request)
+    if watcher is not None:
+        watcher.end(save=True)
     _client(request).stop()
     return {"stopped": True}

@@ -17,12 +17,13 @@ needed and nothing is written anywhere.
 Takes about 20 s (the hung-sync case waits out the 15 s timeout).
 Exit code 0 when every check passes.
 """
+import os
 import sys
 import time
 
 from playwright.sync_api import sync_playwright
 
-FRONTEND = "http://127.0.0.1:5173/index.html"
+FRONTEND = os.environ.get("HM_FRONTEND", "http://127.0.0.1:5173/index.html")
 results = []
 
 # Records invoke() calls in window.__invokes; quit_app also notes the time.
@@ -42,17 +43,26 @@ def check(name, ok, detail=""):
     print(("PASS " if ok else "FAIL ") + name + (f"  [{detail}]" if detail else ""))
 
 
-def run_case(browser, *, confirm, hang_sync=False):
+def run_case(browser, *, confirm, hang_sync=False, trigger="power", downloads=()):
+    """trigger: "power" clicks the button, "close" is the window's X (the
+    shell calls window.__quitFromShell). downloads: statuses listed by
+    /downloads."""
     calls = []
     hung = []
     page = browser.new_page()
     page.add_init_script(TAURI_STUB)
-    page.add_init_script(f"window.confirm = () => {'true' if confirm else 'false'};")
+    page.add_init_script(
+        "window.__confirms = [];"
+        f"window.confirm = (m) => {{ window.__confirms.push(m); return {'true' if confirm else 'false'}; }};")
 
     def route(r):
-        path = r.request.url.split("8790", 1)[1].split("?")[0]
+        full = r.request.url.split("8790", 1)[1]
+        path = full.split("?")[0]
         if r.request.method == "POST":
-            calls.append((path, time.monotonic()))
+            calls.append((path, time.monotonic(), full))
+        if path == "/downloads":
+            return r.fulfill(json={"downloads": [
+                {"id": i, "status": st} for i, st in enumerate(downloads)]})
         if path == "/sync" and r.request.method == "POST":
             if hang_sync:
                 hung.append(r)  # never answered: the frontend's timeout must fire
@@ -70,7 +80,10 @@ def run_case(browser, *, confirm, hang_sync=False):
     page.route("http://127.0.0.1:8790/**", route)
     page.goto(FRONTEND)
     page.wait_for_selector("#power")
-    page.click("#power")
+    if trigger == "close":
+        page.evaluate("() => window.__quitFromShell()")
+    else:
+        page.click("#power")
     page._hung = hung
     return page, calls
 
@@ -92,6 +105,11 @@ def main():
 
         # Confirm: stop mpv -> sync -> quit_app, in that order.
         page, calls = run_case(browser, confirm=True)
+        # The pulse starts after the quick /downloads check, not on click.
+        try:
+            page.wait_for_selector("#power.syncing", timeout=2000)
+        except Exception:
+            pass
         cls = page.get_attribute("#power", "class") or ""
         check("confirm: pulse while syncing", "syncing" in cls, cls)
         page.click("#power")  # second click while quitting
@@ -121,6 +139,42 @@ def main():
         check("hung sync: quits after the timeout", quit_ok)
         for r in page._hung:  # release it so closing the page is clean
             r.abort()
+        page.close()
+
+        # The window's X: no question, reason=close, same order.
+        page, calls = run_case(browser, confirm=True, trigger="close")
+        page.wait_for_function(
+            "window.__invokes.some(i => i.cmd === 'quit_app')", timeout=5000)
+        confirms = page.evaluate("window.__confirms")
+        check("close: no question asked", confirms == [], str(confirms))
+        syncs = [c[2] for c in calls if c[0] == "/sync"]
+        check("close: syncs with reason=close", syncs == ["/sync?reason=close"], str(syncs))
+        paths = [c[0] for c in calls]
+        check("close: mpv stopped before sync",
+              "/play/quit" in paths and paths.index("/play/quit") < paths.index("/sync"),
+              str(paths))
+        page.close()
+
+        # The X with a download running: asks, and No keeps the app open.
+        page, calls = run_case(browser, confirm=False, trigger="close",
+                               downloads=("downloading", "completed"))
+        page.wait_for_timeout(800)
+        confirms = page.evaluate("window.__confirms")
+        check("close + download: asks first",
+              confirms == ["1 download in progress will stop. Quit Home Media?"], str(confirms))
+        inv = page.evaluate("window.__invokes.map(i => i.cmd)")
+        check("close + download, No: stays open", "quit_app" not in inv, str(inv))
+        check("close + download, No: next X asks again (cancel_close)",
+              "cancel_close" in inv, str(inv))
+        page.close()
+
+        # The power button names the running downloads.
+        page, calls = run_case(browser, confirm=False,
+                               downloads=("queued", "downloading", "failed"))
+        page.wait_for_timeout(800)
+        confirms = page.evaluate("window.__confirms")
+        check("power + downloads: names them",
+              confirms == ["2 downloads in progress will stop. Quit Home Media?"], str(confirms))
         page.close()
 
         browser.close()

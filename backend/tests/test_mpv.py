@@ -237,3 +237,99 @@ def test_read_position_remembers_last_position_and_play_clears_it():
         assert client.last_position is None
     finally:
         client.stop()
+
+
+class SlowSharedTransport(InMemoryTransport):
+    """One shared reply stream, like the real pipe, with a little latency.
+
+    Without the client lock, two threads' commands interleave: one thread
+    reads the other's reply (buffered as an event) and the other waits for a
+    reply that never comes.
+    """
+
+    def write(self, data: bytes):
+        import time
+        time.sleep(0.005)
+        super().write(data)
+
+    def read_line(self, timeout: float):
+        import time
+        time.sleep(0.002)
+        return super().read_line(timeout)
+
+
+def test_concurrent_commands_get_their_own_replies():
+    """The watcher thread and the /play routes share one client (v0.3.0 item 6)."""
+    import threading
+
+    values = {f"p{i}": i for i in range(8)}
+
+    def responder(raw):
+        msg = json.loads(raw)
+        rid = msg["request_id"]
+        cmd = msg["command"]
+        if cmd[0] == "get_property":
+            return json.dumps({"request_id": rid, "data": values.get(cmd[1]),
+                               "error": "success"}).encode() + b"\n"
+        return json.dumps({"request_id": rid, "error": "success"}).encode() + b"\n"
+
+    client = MpvClient(transport=SlowSharedTransport(responder))
+    client.start(spawn=False)
+    results, errors = {}, []
+
+    def worker(name):
+        try:
+            for _ in range(5):
+                got = client.command(["get_property", name], timeout=1.0)["data"]
+                results.setdefault(name, []).append(got)
+        except Exception as e:  # a crossed reply shows up as a timeout
+            errors.append(repr(e))
+
+    threads = [threading.Thread(target=worker, args=(n,)) for n in values]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+    client.stop()
+    assert errors == []
+    for name, val in values.items():
+        assert results[name] == [val] * 5
+
+
+def test_read_state_reports_idle_and_drains_events():
+    events = [{"event": "end-file", "reason": "eof"}]
+    state = {"time-pos": None, "duration": 1300.0, "pause": False, "idle-active": True}
+
+    def responder(raw):
+        msg = json.loads(raw)
+        rid = msg["request_id"]
+        cmd = msg["command"]
+        out = b""
+        while events:  # an unsolicited event line arrives before the reply
+            out += json.dumps(events.pop(0)).encode() + b"\n"
+        if cmd[0] == "get_property":
+            val = state.get(cmd[1])
+            if val is None:
+                reply = {"request_id": rid, "error": "property unavailable"}
+            else:
+                reply = {"request_id": rid, "data": val, "error": "success"}
+        else:
+            reply = {"request_id": rid, "error": "success"}
+        return out + json.dumps(reply).encode() + b"\n"
+
+    class LineTransport(InMemoryTransport):
+        def write(self, data):
+            for line in self._responder(data).split(b"\n"):
+                if line:
+                    self._queue.put(line)
+
+    client = MpvClient(transport=LineTransport(responder))
+    client.start(spawn=False)
+    try:
+        st = client.read_state()
+        assert st["idle"] is True
+        assert st["time_pos"] is None and st["duration"] == 1300.0
+        assert {"event": "end-file", "reason": "eof"} in st["events"]
+        assert client.read_state()["events"] == []
+    finally:
+        client.stop()

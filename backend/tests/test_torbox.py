@@ -4,6 +4,7 @@ API calls)."""
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 from pathlib import Path
 
 import httpx
@@ -171,7 +172,9 @@ def test_download_writes_file(tmp_path: Path):
                       size_bytes=len(body), filename="file.mkv")
             await mgr.wait_all()
             rows = mgr.list()
-            dest = dest_dir / "file.mkv"
+            # No title row: named <hash prefix>-<file name>, never the bare
+            # torrent file name (two releases can share it).
+            dest = dest_dir / f"{HASH[:8]}-file.mkv"
             return rows, dest
 
     rows, dest = asyncio.run(run())
@@ -188,8 +191,15 @@ def test_download_resume(tmp_path: Path):
     init_db(db_path)
     dest_dir = tmp_path / "downloads"
     dest_dir.mkdir(parents=True)
-    dest = dest_dir / "file.mkv"
+    dest = dest_dir / f"{HASH[:8]}-file.mkv"
     dest.write_bytes(b"hello")  # 5 bytes already on disk
+    # A partial file is only resumed for a failed earlier attempt at the same
+    # file with the same torrent hash.
+    conn = sqlite3.connect(db_path)
+    conn.execute("INSERT INTO downloads (title_id, type, hash, file_path, status) "
+                 "VALUES (0, 'movie', ?, ?, 'failed')", (HASH, str(dest)))
+    conn.commit()
+    conn.close()
 
     seen_ranges: list[str | None] = []
 

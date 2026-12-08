@@ -102,3 +102,167 @@ def test_push_key_for(tmp_path):
     assert push_key_for(db, 603) == "movie:603"
     assert push_key_for(db, 1396) == "tv:1396"
     assert push_key_for(db, 999) is None
+
+
+class SlowBackend(CountingBackend):
+    """A backend whose writes take a while, like a real Drive push."""
+    def write_title(self, key, data):
+        import time
+        time.sleep(0.5)
+        return super().write_title(key, data)
+
+
+class FailingBackend(CountingBackend):
+    def write_title(self, key, data):
+        raise RuntimeError("drive said no")
+
+
+def test_pusher_fire_does_not_block_the_event_loop(tmp_path):
+    """While a slow push runs, other coroutines keep running (v0.3.0 item 17).
+
+    _fire used to do the Drive calls on the loop thread, freezing every API
+    request until the push finished.
+    """
+    db = tmp_path / "d.db"
+    init_db(db)
+    _add_title(db, 603, "movie", "The Matrix")
+    be = SlowBackend(tmp_path / "store")
+
+    async def run():
+        pusher = ProgressPusher(db, lambda: be, delay_s=0.01)
+        pusher.schedule("movie:603")
+        ticks = 0
+        loop = asyncio.get_running_loop()
+        start = loop.time()
+        # 0.4 s of 10 ms ticks while the 0.5 s push is in flight.
+        while loop.time() - start < 0.4:
+            await asyncio.sleep(0.01)
+            ticks += 1
+        await pusher.flush()  # waits for the in-flight push
+        return ticks
+
+    ticks = asyncio.run(run())
+    assert ticks >= 20, f"event loop was blocked ({ticks} ticks in 0.4 s)"
+    assert be.writes == 1
+
+
+def test_pusher_logs_a_failed_push(tmp_path, caplog):
+    """A failed push is logged, not silently dropped (AGENTS.md: don't
+    swallow errors on calls that save data)."""
+    import logging
+    db = tmp_path / "d.db"
+    init_db(db)
+    _add_title(db, 603, "movie", "The Matrix")
+    be = FailingBackend(tmp_path / "store")
+
+    async def run():
+        pusher = ProgressPusher(db, lambda: be, delay_s=0.01)
+        pusher.schedule("movie:603")
+        await asyncio.sleep(0.2)
+        pusher.schedule("movie:603")
+        return await pusher.flush()
+
+    with caplog.at_level(logging.WARNING, logger="app.sync"):
+        pushed = asyncio.run(run())
+    assert pushed == 0
+    assert "push movie:603 failed: drive said no" in caplog.text
+
+
+class FlakyBackend(CountingBackend):
+    """Fails while .down is True."""
+    down = True
+
+    def write_title(self, key, data):
+        if self.down:
+            raise RuntimeError("offline")
+        return super().write_title(key, data)
+
+
+def test_flush_retries_a_failed_push(tmp_path):
+    """A push that failed earlier is retried by the next flush, so leaving
+    the app still pushes everything changed on this PC."""
+    db = tmp_path / "d.db"
+    init_db(db)
+    _add_title(db, 603, "movie", "The Matrix")
+    be = FlakyBackend(tmp_path / "store")
+
+    async def run():
+        pusher = ProgressPusher(db, lambda: be, delay_s=0.01)
+        pusher.schedule("movie:603")
+        await asyncio.sleep(0.2)          # timer fires, push fails
+        assert pusher.unsynced == {"movie:603"}
+        be.down = False
+        pushed = await pusher.flush()     # nothing pending, but retried
+        return pushed, pusher.unsynced
+
+    pushed, left = asyncio.run(run())
+    assert pushed == 1 and left == set()
+    assert be.read_title("movie:603") is not None
+
+
+def test_flush_keeps_keys_while_drive_is_not_connected(tmp_path):
+    db = tmp_path / "d.db"
+    init_db(db)
+    _add_title(db, 603, "movie", "The Matrix")
+    be = CountingBackend(tmp_path / "store")
+    connected = {"on": False}
+
+    async def run():
+        pusher = ProgressPusher(
+            db, lambda: be if connected["on"] else None, delay_s=5.0)
+        pusher.schedule("movie:603")
+        first = await pusher.flush()
+        left = pusher.unsynced
+        connected["on"] = True
+        second = await pusher.flush()
+        return first, left, second
+
+    first, left, second = asyncio.run(run())
+    assert (first, left, second) == (0, {"movie:603"}, 1)
+
+
+def test_flush_pushes_several_titles(tmp_path):
+    db = tmp_path / "d.db"
+    init_db(db)
+    for i in (1, 2, 3):
+        _add_title(db, i, "movie", f"M{i}")
+    be = CountingBackend(tmp_path / "store")
+
+    async def run():
+        pusher = ProgressPusher(db, lambda: be, delay_s=5.0)
+        for i in (1, 2, 3):
+            pusher.schedule(f"movie:{i}")
+        return await pusher.flush()
+
+    assert asyncio.run(run()) == 3
+    assert be.writes == 3
+
+
+def test_leave_sync_waits_for_a_running_full_sync(tmp_path):
+    """Leaving waits for a full sync that's mid-write, then flushes."""
+    import threading
+    import time
+    from app import sync as sync_mod
+
+    order = []
+
+    class P:
+        unsynced: set = set()
+
+        async def flush(self):
+            order.append("flush")
+            return 0
+
+    def full_sync():
+        with sync_mod._full_sync_lock:
+            time.sleep(0.3)
+            order.append("full sync done")
+
+    t = threading.Thread(target=full_sync)
+    t.start()
+    time.sleep(0.05)
+    result = asyncio.run(sync_mod.leave_sync(P(), timeout=5.0))
+    t.join()
+    assert order == ["full sync done", "flush"]
+    assert result["pulled"] == 0 and result["error"] is None
+    assert not sync_mod._full_sync_lock.locked()

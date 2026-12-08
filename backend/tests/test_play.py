@@ -204,3 +204,79 @@ def test_progress_idle_after_eof_uses_last_position(tmp_path):
         app.state.db_path = db
         r = client.post("/play/progress", json={"title_id": 7, "type": "movie"})
         assert r.json()["completed"] == 1
+
+
+class WatchedFakeMpv(FakeMpv):
+    """FakeMpv that the playback watcher can poll; counts pipe reads."""
+
+    def __init__(self):
+        super().__init__()
+        self.reads = 0
+
+    def read_position(self):
+        self.reads += 1
+        return super().read_position()
+
+    def read_state(self):
+        self.reads += 1
+        return {**self._pos, "idle": False, "events": []}
+
+
+def _with_watcher(db):
+    from app.playback import PlaybackWatcher
+    fake = WatchedFakeMpv()
+    app.state.mpv = fake
+    app.state.db_path = db
+    # poll_s is huge: the thread never ticks during the test.
+    app.state.watcher = PlaybackWatcher(fake, db, poll_s=3600)
+    return fake
+
+
+def test_play_with_a_title_starts_a_watcher_session(tmp_path):
+    db = _progress_client(tmp_path)
+    with TestClient(app) as client:
+        _with_watcher(db)
+        r = client.post("/play", json={"url": "http://x/v.mkv", "title_id": 79744,
+                                       "type": "tv", "season": 8, "episode": 10})
+        assert r.status_code == 200
+        assert app.state.watcher.active
+        client.post("/play/quit")
+        assert not app.state.watcher.active
+
+
+def test_position_comes_from_the_watcher_without_reading_mpv(tmp_path):
+    db = _progress_client(tmp_path)
+    with TestClient(app) as client:
+        fake = _with_watcher(db)
+        client.post("/play", json={"url": "http://x/v.mkv", "title_id": 7,
+                                   "type": "movie"})
+        before = fake.reads
+        r = client.get("/play/position")
+        assert r.json()["playing"] is True and r.json()["ended"] is False
+        assert fake.reads == before
+        client.post("/play/quit")
+
+
+def test_quit_saves_through_the_watcher(tmp_path):
+    db = _progress_client(tmp_path)
+    with TestClient(app) as client:
+        fake = _with_watcher(db)
+        client.post("/play", json={"url": "http://x/v.mkv", "title_id": 7,
+                                   "type": "movie"})
+        fake._pos = {"time_pos": 1500.0, "duration": 6000.0, "pause": False}
+        client.post("/play/quit")
+        r = client.get("/watch/progress/7?type=movie")
+        assert r.json()["position_ms"] == 1500000
+        assert ("stop",) in fake.calls
+
+
+def test_play_without_a_title_keeps_the_old_position_route(tmp_path):
+    """An older frontend sends no title: no session, live reads as before."""
+    db = _progress_client(tmp_path)
+    with TestClient(app) as client:
+        fake = _with_watcher(db)
+        client.post("/play", json={"url": "http://x/v.mkv"})
+        assert not app.state.watcher.active
+        r = client.get("/play/position")
+        assert r.json()["playing"] is True and "ended" not in r.json()
+        assert fake.reads >= 1

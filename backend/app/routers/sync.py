@@ -1,7 +1,8 @@
 """Cloud sync routes: manual sync + status.
 
-POST /sync          -> pull cloud docs, push all local titles
-                       (?reason=quit from the power button; logged)
+POST /sync          -> pull cloud docs, push the local titles that are newer
+                       (?reason=quit|close: leaving the app; pushes only what
+                       changed on this PC, no pull; logged)
 GET  /sync/status   -> storage backend + pending count + last sync result
 """
 
@@ -14,7 +15,7 @@ import sqlite3
 from fastapi import APIRouter, Request
 
 from app.drive_auth import DRIVE_AUTH_ERROR_KEY, effective_backend, make_cloud_backend
-from app.sync import pending_push_count, sync_all_cloud
+from app.sync import BUSY, leave_sync, pending_push_count, run_full_sync
 
 router = APIRouter(prefix="/sync", tags=["sync"])
 log = logging.getLogger("app.sync")
@@ -36,7 +37,18 @@ def _settings(request: Request) -> dict:
 @router.post("")
 async def sync(request: Request, reason: str | None = None) -> dict:
     # Only known reasons reach the log: the value comes from a query string.
-    label = "quit" if reason == "quit" else "manual"
+    # "quit" is the power button, "close" the window's X (v0.3.0 item 8).
+    label = reason if reason in ("quit", "close") else "manual"
+    if label != "manual":
+        # Leaving the app pushes only what changed on this PC (see
+        # leave_sync): a full sync read every title from Drive first and made
+        # closing take several seconds.
+        result = await leave_sync(getattr(request.app.state, "pusher", None))
+        (log.warning if result.get("error") else log.info)(
+            "sync (%s): pushed=%s changed here, error=%s, %.1fs",
+            label, result["pushed"], result["error"], result["seconds"],
+        )
+        return result
     # make_cloud_backend returns None when Drive is unconnected or config
     # is incomplete; report "not configured" instead of erroring the route.
     backend = await asyncio.to_thread(make_cloud_backend, _db_path(request))
@@ -46,7 +58,10 @@ async def sync(request: Request, reason: str | None = None) -> dict:
         return {"pushed": 0, "pulled": 0, "error": reason_text}
     # to_thread: blocking sqlite (and, later, blocking Drive calls) off the
     # event loop.
-    result = await asyncio.to_thread(sync_all_cloud, backend, _db_path(request))
+    result = await asyncio.to_thread(run_full_sync, backend, _db_path(request), False)
+    if result.get("error") == BUSY:
+        log.info("sync (%s) skipped: %s", label, BUSY)
+        return result
     # Logged so a quit sync can be checked afterwards: the access log is
     # off, and the app is gone by the time anyone looks.
     (log.warning if result.get("error") else log.info)(

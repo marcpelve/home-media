@@ -483,19 +483,50 @@ function openSettingsFor(panelId) {
 }
 
 // ---- quit ----
-// The power button asks before quitting. Cancel: stay.
-// Confirm: save progress, stop mpv, run one cloud sync, then quit.
-// The shell hard-kills the backend on exit, so anything still waiting in
-// the 30 s push queue is lost unless this sync runs first.
-// Quitting goes through the shell's quit_app command: window.__TAURI__ is
-// undefined (withGlobalTauri is off), and WebView2 ignores window.close()
-// on the main window, so the old close path never closed anything.
+// The power button and the window's X both quit through here: save
+// progress, stop mpv, run one cloud sync, then the shell's quit_app (which
+// asks the backend to shut down gracefully). The shell sends the X here
+// through window.__quitFromShell instead of killing the backend.
+// The power button asks first; the X doesn't (closing is the answer)
+// unless downloads are running, which quitting would stop.
+// Quitting goes through quit_app because window.__TAURI__ is undefined
+// (withGlobalTauri is off) and WebView2 ignores window.close() on the main
+// window.
 const QUIT_SYNC_TIMEOUT_MS = 15000;
 let quitting = false;
 
-async function exitAndSync() {
+async function activeDownloadCount() {
+  try {
+    const r = await api("/downloads");
+    return (r.downloads || []).filter(
+      d => d.status === "queued" || d.status === "downloading").length;
+  } catch (err) {
+    console.warn("[quit] couldn't list downloads:", err);
+    return 0;
+  }
+}
+
+function quitQuestion(active) {
+  if (!active) return "Quit Home Media?";
+  const what = active === 1 ? "1 download" : `${active} downloads`;
+  return `${what} in progress will stop. Quit Home Media?`;
+}
+
+async function exitAndSync(opts) {
+  // A click passes its event; only a plain options object counts.
+  const { ask = true, reason = "quit" } =
+    opts && !(opts instanceof Event) ? opts : {};
   if (quitting) return;
-  if (!confirm("Quit Home Media?")) return;
+  const active = await activeDownloadCount();
+  if ((ask || active) && !confirm(quitQuestion(active))) {
+    // The X was answered No: tell the shell, so the next X asks again
+    // instead of quitting at once.
+    if (reason === "close") {
+      const p = tauriInvoke("cancel_close");
+      if (p) p.catch(err => console.error("[quit] cancel_close failed:", err));
+    }
+    return;
+  }
   quitting = true;
   const btn = document.getElementById("power");
   if (btn) { btn.classList.add("syncing"); btn.title = "Syncing..."; }
@@ -515,7 +546,8 @@ async function exitAndSync() {
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), QUIT_SYNC_TIMEOUT_MS);
     try {
-      const r = await api("/sync?reason=quit", { method: "POST", signal: ctl.signal });
+      const r = await api(`/sync?reason=${reason === "close" ? "close" : "quit"}`,
+        { method: "POST", signal: ctl.signal });
       if (r && r.error) console.warn("[quit] sync:", r.error);
     } catch (err) {
       console.error("[quit] sync failed:", err);
@@ -535,6 +567,9 @@ async function exitAndSync() {
     }
   }
 }
+
+// Called by the shell when the window's X (or Alt+F4) is pressed.
+window.__quitFromShell = () => exitAndSync({ ask: false, reason: "close" });
 
 function makeCard(item, { withProgress = false } = {}) {
   const card = el("div", "card");
@@ -838,7 +873,7 @@ async function openLibraryTitle(id, type) {
     const list = el("div", "ep-list");
     for (const ep of eps) {
       const rowEl = el("div", "ep-row");
-      rowEl.appendChild(el("span", "ep-label", t.type === "tv" ? `Episode ${ep.episode}` : "Movie"));
+      rowEl.appendChild(el("span", "ep-label", t.type === "tv" ? libEpLabel(ep) : "Movie"));
       rowEl.appendChild(el("span", "ep-status", ep.completed ? "Completed" : (ep.position_ms ? "In progress" : "Not started")));
       const playBtn = el("button", "btn", "Play");
       playBtn.addEventListener("click", () => playLocal(t, ep));
@@ -849,8 +884,9 @@ async function openLibraryTitle(id, type) {
       trash.innerHTML = TRASH_SVG;
       trash.addEventListener("click", (e) => {
         e.stopPropagation();
-        const label = t.title + (ep.episode != null ? ` E${ep.episode}` : "");
-        removeFromLibrary(t.tmdb_id, ep.episode != null ? ep.episode : null, label, t.type);
+        const label = t.title + (ep.episode != null ? " " + libEpLabel(ep) : "");
+        removeFromLibrary(t.tmdb_id, ep.episode != null ? ep.episode : null, label, t.type,
+          ep.season != null ? ep.season : null);
       });
       rowEl.appendChild(trash);
       list.appendChild(rowEl);
@@ -864,13 +900,19 @@ async function openLibraryTitle(id, type) {
 
 async function playLocal(t, ep) {
   try {
-    const season = t.type === "tv" && ep.episode != null ? 1 : null;
+    // The download row's season. Files downloaded before seasons were stored
+    // have none; those keep the old assumption of season 1.
+    const season = t.type === "tv" && ep.episode != null
+      ? (ep.season != null ? ep.season : 1) : null;
     const episode = ep.episode != null ? ep.episode : null;
     const start = await savedStartSeconds(t.tmdb_id, season, episode, t.type);
     await api("/play", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ file_path: ep.file_path, start_seconds: start }),
+      // The title fields let the backend track progress (and pick languages
+      // in round 2) for whatever plays.
+      body: JSON.stringify({ file_path: ep.file_path, start_seconds: start,
+                             title_id: t.tmdb_id, type: t.type, season, episode }),
     });
     cacheSet(detailKey(t.tmdb_id, t.type), { ...t, id: t.tmdb_id, _type: t.type });
     navPush("nowplaying", { id: t.tmdb_id, type: t.type, source: { quality: "Local" }, season, episode });
@@ -902,14 +944,24 @@ function toast(msg) {
   toastTimer = setTimeout(() => t.classList.remove("show"), 2200);
 }
 
-async function removeFromLibrary(titleId, episode, label, type) {
+// "S2 E5" for a library episode; "Episode 5" when its season is unknown
+// (downloaded before seasons were stored).
+function libEpLabel(ep) {
+  return ep.season != null ? `S${ep.season} E${ep.episode}` : `Episode ${ep.episode}`;
+}
+
+async function removeFromLibrary(titleId, episode, label, type, season) {
   const msg = episode != null
     ? `Remove "${label}" from your library? This deletes the downloaded file.`
     : `Remove "${label}" from your library? This deletes all of its downloaded files.`;
   if (!confirm(msg)) return;
   try {
+    // Episode numbers repeat every season: delete by (season, episode). The
+    // season-less route only matches files whose season is unknown.
     const path = episode != null
-      ? `/library/${titleId}/episodes/${episode}`
+      ? (season != null
+        ? `/library/${titleId}/seasons/${season}/episodes/${episode}`
+        : `/library/${titleId}/episodes/${episode}`)
       : `/library/${titleId}` + (type ? `?type=${type}` : "");
     await api(path, { method: "DELETE" });
     if (history.state && history.state.view === "librarytitle") {
@@ -963,8 +1015,7 @@ async function refreshDownloads(activeList, activeEmpty, failedList, failedHeade
   activeList.innerHTML = "";
   activeEmpty.style.display = active.length ? "none" : "";
   for (const d of active) {
-    const name = d.file_path ? String(d.file_path).split(/[\\/]/).pop()
-      : `Title #${d.title_id}${d.episode != null ? " E" + d.episode : ""}`;
+    const name = dlName(d);
     const pct = d.status === "downloading" ? Math.round((d.progress || 0) * 100) : 0;
     const item = el("div", "dl-item");
     const top = el("div", "dl-item-top");
@@ -1011,13 +1062,14 @@ async function refreshDownloads(activeList, activeEmpty, failedList, failedHeade
     failedHeader.appendChild(clearAll);
   }
   for (const d of failed) {
-    const name = d.file_path ? String(d.file_path).split(/[\\/]/).pop()
-      : `Title #${d.title_id}${d.episode != null ? " E" + d.episode : ""}`;
+    const name = dlName(d);
     const item = el("div", "dl-item dl-item-failed");
     const top = el("div", "dl-item-top");
     top.appendChild(el("span", "dl-name", name));
     top.appendChild(el("span", "dl-pct", "Failed"));
     item.appendChild(top);
+    // Why it failed (HTTP error, disk full, stopped when the app closed...).
+    if (d.error) item.appendChild(el("div", "muted dl-error", d.error));
     const foot = el("div", "dl-item-foot");
     foot.appendChild(el("span", "dl-size", d.size_bytes ? fmtBytes(d.size_bytes) : ""));
     const remove = el("button", "btn btn-ghost dl-cancel", "Remove");
@@ -1035,6 +1087,14 @@ async function refreshDownloads(activeList, activeEmpty, failedList, failedHeade
     item.appendChild(foot);
     failedList.appendChild(item);
   }
+}
+
+// A download's display name: its file name, else title id + episode.
+function dlName(d) {
+  if (d.file_path) return String(d.file_path).split(/[\\/]/).pop();
+  const ep = d.episode != null
+    ? (d.season != null ? ` S${d.season} E${d.episode}` : ` E${d.episode}`) : "";
+  return `Title #${d.title_id}${ep}`;
 }
 
 function updateDlBadge(n) {
@@ -2059,7 +2119,8 @@ async function pickSource(d, source, seasonSel, episodeSel, mode) {
     await api("/play", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ url: resolved.download_url, file_path: label, start_seconds: start }),
+      body: JSON.stringify({ url: resolved.download_url, file_path: label, start_seconds: start,
+                             title_id: d.id, type: d._type, season, episode }),
     });
     navPush("nowplaying", { id: d.id, type: d._type, source, season, episode });
     return true;
@@ -2075,7 +2136,7 @@ async function pickSource(d, source, seasonSel, episodeSel, mode) {
 // caller can close the picker), false on failure.
 async function pickSourceDownload(d, source, season, episode) {
   try {
-    const existing = await findDownload(d.id, episode, d._type);
+    const existing = await findDownload(d.id, season, episode, d._type);
     if (existing && existing.status === "done") { toast("Already in library"); return true; }
     if (existing && (existing.status === "queued" || existing.status === "downloading")) {
       toast("Already downloading");
@@ -2101,6 +2162,7 @@ async function pickSourceDownload(d, source, season, episode) {
         file_url: resolved.download_url,
         title_id: d.id,
         type: d._type,
+        season: d._type === "tv" ? season : null,
         episode: episode,
         size_bytes: target.size || null,
         filename: target.name || null,
@@ -2114,13 +2176,17 @@ async function pickSourceDownload(d, source, season, episode) {
   }
 }
 
-// Look up an existing download row for (title, episode) to dedupe before
-// starting a new one.
-async function findDownload(titleId, episode, type) {
-  const data = await api("/downloads").catch(() => null);
+// Look up an existing download row for (title, season, episode) to dedupe
+// before starting a new one. Season counts: S2E1 is not S1E1.
+async function findDownload(titleId, season, episode, type) {
+  const data = await api("/downloads").catch((e) => {
+    console.warn("[downloads] lookup failed", e);
+    return null;
+  });
   const list = (data && data.downloads) || [];
+  const same = (a, b) => (a == null ? b == null : a === b);
   return list.find((r) => r.title_id === titleId && (!type || !r.type || r.type === type) &&
-    (episode == null ? r.episode == null : r.episode === episode)) || null;
+    same(season, r.season) && same(episode, r.episode)) || null;
 }
 
 async function startPlayback(d, btn, seasonSel, episodeSel) {
@@ -2198,44 +2264,55 @@ function renderNowPlaying(d, source, season, episode) {
   wrap.appendChild(controls);
   app.appendChild(wrap);
 
+  // The backend's playback watcher saves progress (every 10 s, on pause, at
+  // the end and on quit) and notices when the file ends; this screen only
+  // shows where playback is. It used to do the saving itself, which stopped
+  // whenever another screen was opened.
   quitBtn.addEventListener("click", async () => {
     stopPlayPoll();
     nowPlaying = null;
     try {
-      await api("/play/progress", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title_id: d.id, type: d._type, season, episode }) });
-    } catch (e) { /* best-effort save */ }
-    await api("/play/quit", { method: "POST" });
+      await api("/play/quit", { method: "POST" }); // saves, then stops mpv
+    } catch (e) {
+      console.error("[nowplaying] stop failed:", e);
+    }
     navBack();
   });
 
-  let lastSavedPos = 0;
-  let seenPlaying = false;
+  function showPlayError(msg) {
+    // A file that never started (mpv went idle after a failed load). Say so
+    // instead of silently going back, and wait for the user.
+    stopPlayPoll();
+    nowPlaying = null;
+    bar.remove();
+    times.remove();
+    wrap.insertBefore(el("p", "np-error", msg), controls);
+    quitBtn.textContent = "Back";
+    quitBtn.className = "btn";
+    quitBtn.focus();
+  }
+
   playPollTimer = setInterval(async () => {
     try {
       const p = await api("/play/position");
-      if (!p.playing) {
-        // mpv was closed with its own keys (q, or closing the window). Save
-        // where it got to (the backend keeps the last position it read) and
-        // leave the Now Playing screen, like pressing Stop.
-        if (seenPlaying) {
-          stopPlayPoll();
-          nowPlaying = null;
-          await api("/play/progress", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title_id: d.id, type: d._type, season, episode }) }).catch(() => {});
-          navBack();
-        }
+      if (p.error) { showPlayError(p.error); return; }
+      if (!p.playing || p.ended) {
+        // Finished by itself, or mpv was closed with its own keys (q, or
+        // its window's X): the backend already saved. Leave like Stop.
+        stopPlayPoll();
+        nowPlaying = null;
+        navBack();
         return;
       }
-      seenPlaying = true;
       cur.textContent = fmtTime(p.time_pos);
       dur.textContent = fmtTime(p.duration);
-      if (p.duration) fill.style.width = Math.min(100, (p.time_pos / p.duration) * 100) + "%";
-      // Autosave roughly every 10s so a crash or quit does not lose progress
-      // (Stop also saves; this covers the gap between saves).
-      if (p.time_pos - lastSavedPos >= 10) {
-        lastSavedPos = p.time_pos;
-        api("/play/progress", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title_id: d.id, type: d._type, season, episode }) }).catch(() => {});
+      if (p.duration && p.time_pos != null) {
+        fill.style.width = Math.min(100, (p.time_pos / p.duration) * 100) + "%";
       }
-    } catch (e) { /* ignore transient poll errors */ }
+    } catch (e) {
+      // A transient poll error (backend busy); the next tick retries.
+      console.warn("[nowplaying] position poll failed:", e);
+    }
   }, 2000);
 }
 

@@ -19,11 +19,12 @@ from fastapi.responses import JSONResponse
 from app.config import load_config
 from app.db import init_db
 from app.drive_auth import make_cloud_backend
-from app.sync import ProgressPusher, pull, sync_all_cloud
+from app.sync import BUSY, ProgressPusher, pull, run_full_sync
 from app.tmdb import TmdbClient
 from app.torbox import TorboxClient
 from app.downloads import DownloadManager
 from app.mpv import MpvClient
+from app.playback import PlaybackWatcher
 from app.trakt import TraktClient
 from app.routers.tmdb import router as tmdb_router
 from app.routers.sources import router as sources_router
@@ -66,7 +67,11 @@ async def _cloud_sync_loop(app: FastAPI) -> None:
             )
             if backend is None:
                 continue
-            await asyncio.to_thread(sync_all_cloud, backend, app.state.db_path)
+            result = await asyncio.to_thread(
+                run_full_sync, backend, app.state.db_path, False)
+            if result.get("error") == BUSY:
+                # Sync now or a quit sync is running; the next tick catches up.
+                log.debug("cloud sync tick skipped: %s", BUSY)
         except Exception as e:
             # Must never escape: an exception here ends the task, and cloud
             # sync would silently stop for the rest of the session.
@@ -92,6 +97,7 @@ async def lifespan(app: FastAPI):
     app.state.downloads = DownloadManager(
         db_path=_config.db_path, dest_dir=_config.download_dir
     )
+    app.state.downloads.reset_interrupted()
     # Local DB path for routers that persist (e.g. watch progress).
     app.state.db_path = _config.db_path
     # Download + poster dirs for the /config router (readout + clear cache).
@@ -99,6 +105,12 @@ async def lifespan(app: FastAPI):
     app.state.poster_dir = _config.poster_dir
     # mpv is spawned lazily on the first /play; stopped on shutdown.
     app.state.mpv = MpvClient(mpv_path=_config.mpv_path)
+    # Saves watch progress while mpv plays (started per play by /play). The
+    # pusher is created further down, so it is looked up when needed.
+    app.state.watcher = PlaybackWatcher(
+        app.state.mpv, _config.db_path,
+        get_pusher=lambda: getattr(app.state, "pusher", None),
+    )
     # Logged up front: a missing mpv otherwise only shows up as a failed
     # /play much later (it was never bundled before v0.2.2).
     mpv_path = app.state.mpv.mpv_path
@@ -153,7 +165,10 @@ async def lifespan(app: FastAPI):
         ):
             yield
     finally:
-        # Flush pending pushes before cancelling tasks so no progress is lost.
+        # Save the playing title first (its push joins the pending ones),
+        # then flush pending pushes before cancelling tasks so no progress
+        # is lost. end() reads mpv over the pipe, so off the event loop.
+        await asyncio.to_thread(app.state.watcher.end, True)
         await app.state.pusher.flush()
         cloud_task.cancel()
     app.state.mpv.stop()
@@ -227,3 +242,21 @@ app.include_router(settings_router)
 @app.get("/health")
 def health():
     return {"status": "ok", "app": "home-media"}
+
+
+@app.post("/shutdown")
+def shutdown():
+    """Stop the server gracefully (the shell calls this before it exits).
+
+    Loopback only, and the origin middleware rejects browser pages from
+    elsewhere. Setting should_exit makes uvicorn finish in-flight requests
+    and run the lifespan's shutdown (save, flush pushes, stop mpv). Without
+    a server handle (tests, a dev uvicorn started from the command line)
+    there's nothing to stop here.
+    """
+    server = getattr(app.state, "server", None)
+    if server is None:
+        return {"stopping": False}
+    log.info("shutdown requested")
+    server.should_exit = True
+    return {"stopping": True}

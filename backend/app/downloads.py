@@ -3,11 +3,21 @@
 Tracks each download in the `downloads` table and resumes partial files via
 HTTP Range. Runs downloads as background asyncio tasks. The destination
 directory defaults to Config.download_dir (or ./downloads).
+
+Files are named per title and episode, not by the torrent's file name:
+  movies  <Title> (<Year>)/<Title> (<Year>).<ext>
+  shows   <Title>/Season NN/<Title> SNNEMM.<ext>
+Torrent file names repeat across releases ("Episode 01.mkv"), and a resume
+appends to whatever file is already at the destination, so a shared name
+used to merge two downloads into one corrupted file.
 """
 
 from __future__ import annotations
 
 import asyncio
+import errno
+import logging
+import re
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -17,6 +27,51 @@ import httpx
 
 from app.db import get_db
 from app.title_identity import resolve_type
+
+log = logging.getLogger("app.downloads")
+
+# Progress is kept in memory and written to the DB at most this often:
+# writing per chunk meant one commit per 64 KB (~320k for a 20 GB file), on
+# the event loop, stalling every other request while a download ran.
+PROGRESS_WRITE_INTERVAL_S = 1.0
+CHUNK_BYTES = 1 << 20
+ERROR_MAX_CHARS = 200
+STOPPED_ON_CLOSE = "Stopped when the app closed"
+
+# Windows rejects these in file names; trailing dots/spaces are dropped too.
+_ILLEGAL = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+_RESERVED = {"CON", "PRN", "AUX", "NUL",
+             *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+_NAME_MAX = 100
+
+
+def _clean_name(name: str | None) -> str:
+    """A title as a safe Windows file/folder name ('' if nothing is left)."""
+    if not name:
+        return ""
+    s = _ILLEGAL.sub("", name)
+    s = re.sub(r"\s+", " ", s).strip().rstrip(". ")
+    s = s[:_NAME_MAX].rstrip(". ")
+    if s.split(".")[0].upper() in _RESERVED:
+        s = "_" + s
+    return s
+
+
+def _error_text(exc: BaseException) -> str:
+    """A short, readable reason for the Failed list."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        msg = f"HTTP {exc.response.status_code} from the download server"
+    elif isinstance(exc, httpx.TimeoutException):
+        msg = "Connection timed out"
+    elif isinstance(exc, httpx.HTTPError):
+        msg = f"Couldn't reach the download server: {exc}"
+    elif isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
+        msg = "Disk full"
+    elif isinstance(exc, OSError):
+        msg = f"Couldn't write the file: {exc.strerror or exc}"
+    else:
+        msg = str(exc) or type(exc).__name__
+    return msg[:ERROR_MAX_CHARS]
 
 
 class DownloadManager:
@@ -34,6 +89,10 @@ class DownloadManager:
         self._owns_client = client is None
         self._tasks: dict[int, asyncio.Task] = {}
         self._speeds: dict[int, float] = {}
+        self._progress: dict[int, float] = {}
+        # Why a task was cancelled, set before t.cancel(); a cancel without
+        # one is the app shutting down.
+        self._cancel_reasons: dict[int, str] = {}
 
     async def __aenter__(self) -> "DownloadManager":
         if self._client is None:
@@ -45,8 +104,13 @@ class DownloadManager:
         await self.close()
 
     async def close(self) -> None:
-        for t in list(self._tasks.values()):
+        tasks = list(self._tasks.values())
+        for t in tasks:
             t.cancel()
+        # Let each cancelled task record why it stopped before the DB and
+        # the client go away.
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
         if self._owns_client and self._client is not None:
             await self._client.aclose()
             self._client = None
@@ -65,6 +129,70 @@ class DownloadManager:
         finally:
             conn.close()
 
+    def _fail(self, dl_id: int, reason: str) -> None:
+        log.warning("download %s failed: %s", dl_id, reason)
+        self._db_update(dl_id, status="failed", error=reason[:ERROR_MAX_CHARS])
+
+    def reset_interrupted(self) -> int:
+        """Mark downloads left queued/downloading by a previous run as failed.
+
+        Downloads run inside the backend, so quitting (or a crash) stops them,
+        and the rows stayed "downloading" forever: the dedupe in start()
+        then blocked that title/episode from ever downloading again. Called
+        once at startup, before anything can start a new download.
+        """
+        conn = get_db(self._db_path)
+        try:
+            n = conn.execute(
+                "UPDATE downloads SET status = 'failed', error = ? "
+                "WHERE status IN ('queued', 'downloading')",
+                (STOPPED_ON_CLOSE,),
+            ).rowcount
+            conn.commit()
+        finally:
+            conn.close()
+        if n:
+            log.info("marked %d interrupted download(s) as failed", n)
+        return n
+
+    # -- naming --------------------------------------------------------------
+
+    @staticmethod
+    def _leaf(filename: str | None, file_url: str) -> str:
+        if filename:
+            # Torrent file paths include directory components
+            # (e.g. "Show.S01/Show.S01E01.mkv") — keep only the leaf.
+            return Path(filename).name
+        name = Path(urlparse(file_url).path).name
+        return name or "download"
+
+    def _dest_for(self, conn, hash: str, leaf: str, title_id: int,
+                  media_type: str | None, season: int | None,
+                  episode: int | None) -> Path:
+        """Deterministic destination for one title/episode (see module doc)."""
+        ext = Path(leaf).suffix
+        row = None
+        if title_id and media_type:
+            row = conn.execute(
+                "SELECT title, year FROM titles WHERE tmdb_id = ? AND type = ?",
+                (title_id, media_type),
+            ).fetchone()
+        name = _clean_name(row["title"]) if row is not None else ""
+        if not name:
+            # No title metadata: still never share a bare torrent file name.
+            return self._dest_dir / f"{hash[:8]}-{leaf}"
+        if media_type == "tv":
+            folder = self._dest_dir / name
+            if season is not None:
+                folder = folder / f"Season {season:02d}"
+                stem = f"{name} S{season:02d}" + (
+                    f"E{episode:02d}" if episode is not None else "")
+            else:
+                stem = f"{name} E{episode:02d}" if episode is not None else name
+            return folder / f"{stem}{ext}"
+        label = f"{name} ({row['year']})" if row["year"] else name
+        return self._dest_dir / label / f"{label}{ext}"
+
     # -- public API ----------------------------------------------------------
 
     def start(
@@ -76,34 +204,64 @@ class DownloadManager:
         size_bytes: int | None = None,
         filename: str | None = None,
         media_type: str | None = None,
+        season: int | None = None,
     ) -> int:
         """Queue a download; returns the downloads.id. Runs in a background task."""
         conn = get_db(self._db_path)
         try:
             # (title_id, type) names the title; movie and tv ids collide.
-            media_type = resolve_type(conn, title_id, media_type, None, episode)
-        finally:
-            conn.close()
-        # Dedupe: an in-progress download for the same (title, episode) is
-        # returned instead of starting a duplicate.
-        if title_id:
-            conn = get_db(self._db_path)
-            try:
+            media_type = resolve_type(conn, title_id, media_type, season, episode)
+            if media_type == "movie":
+                season = None
+            # Dedupe: an in-progress download for the same (title, season,
+            # episode) is returned instead of starting a duplicate.
+            if title_id:
                 existing = conn.execute(
                     "SELECT id FROM downloads WHERE title_id = ? AND type = ? "
-                    "AND episode IS ? AND status IN ('queued', 'downloading')",
-                    (title_id, media_type, episode),
+                    "AND season IS ? AND episode IS ? "
+                    "AND status IN ('queued', 'downloading')",
+                    (title_id, media_type, season, episode),
                 ).fetchone()
                 if existing is not None:
                     return existing[0]
-            finally:
-                conn.close()
-        conn = get_db(self._db_path)
-        try:
+
+            dest = self._dest_for(conn, hash, self._leaf(filename, file_url),
+                                  title_id, media_type, season, episode)
+            # Another title that cleans to the same name (rare) must not
+            # share the file: tag ours with the TMDB id.
+            clash = conn.execute(
+                "SELECT 1 FROM downloads WHERE file_path = ? "
+                "AND status != 'failed' AND NOT (title_id = ? AND type IS ? "
+                "AND season IS ? AND episode IS ?)",
+                (str(dest), title_id, media_type, season, episode),
+            ).fetchone()
+            if clash:
+                dest = dest.with_name(f"{dest.stem} [{title_id}]{dest.suffix}")
+
+            # A failed earlier attempt at the same file is superseded by this
+            # one. Resume its partial file only if it was the same torrent
+            # (same hash): bytes from a different release would corrupt it.
+            prior = conn.execute(
+                "SELECT id, hash FROM downloads WHERE file_path = ? "
+                "AND status = 'failed'",
+                (str(dest),),
+            ).fetchall()
+            resume = any(r["hash"] == hash for r in prior)
+            if prior:
+                # Drop only the rows: the file is this download's now. (Their
+                # Remove button would otherwise delete the new file.)
+                conn.execute(
+                    f"DELETE FROM downloads WHERE id IN "
+                    f"({','.join('?' * len(prior))})",
+                    [r["id"] for r in prior],
+                )
+
             cur = conn.execute(
-                "INSERT INTO downloads (title_id, type, episode, hash, size_bytes, "
-                "status, progress) VALUES (?, ?, ?, ?, ?, 'queued', 0)",
-                (title_id, media_type, episode, hash, size_bytes),
+                "INSERT INTO downloads (title_id, type, season, episode, hash, "
+                "file_path, size_bytes, status, progress) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', 0)",
+                (title_id, media_type, season, episode, hash, str(dest),
+                 size_bytes),
             )
             dl_id = cur.lastrowid
             conn.commit()
@@ -112,7 +270,7 @@ class DownloadManager:
         if dl_id is None:
             raise RuntimeError("download insert failed")
         self._tasks[dl_id] = asyncio.create_task(
-            self._download(dl_id, file_url, size_bytes, filename)
+            self._download(dl_id, file_url, size_bytes, dest, resume)
         )
         return dl_id
 
@@ -130,18 +288,24 @@ class DownloadManager:
             conn.close()
         for d in result:
             d["speed"] = self._speeds.get(d["id"])
+            # The live figure: the DB copy is written at most once a second.
+            if d["id"] in self._progress:
+                d["progress"] = self._progress[d["id"]]
         return result
 
     def cancel(self, dl_id: int) -> None:
         t = self._tasks.get(dl_id)
         if t:
+            self._cancel_reasons[dl_id] = "Cancelled"
             t.cancel()
-        self._db_update(dl_id, status="failed")
+        self._db_update(dl_id, status="failed", error="Cancelled")
         self._speeds.pop(dl_id, None)
+        self._progress.pop(dl_id, None)
 
     def remove(self, dl_id: int) -> bool:
         t = self._tasks.get(dl_id)
         if t:
+            self._cancel_reasons[dl_id] = "Removed"
             t.cancel()
         conn = get_db(self._db_path)
         try:
@@ -150,20 +314,29 @@ class DownloadManager:
             ).fetchone()
             if row is None:
                 return False
-            if row["file_path"] and Path(row["file_path"]).exists():
-                Path(row["file_path"]).unlink(missing_ok=True)
+            fp = row["file_path"]
+            # File names are per episode now, so another row (a retry that
+            # finished) can point at the same file: keep it then.
+            shared = fp and conn.execute(
+                "SELECT 1 FROM downloads WHERE file_path = ? AND id != ?",
+                (fp, dl_id),
+            ).fetchone()
+            if fp and not shared and Path(fp).exists():
+                Path(fp).unlink(missing_ok=True)
             conn.execute("DELETE FROM downloads WHERE id = ?", (dl_id,))
             conn.commit()
         finally:
             conn.close()
         self._speeds.pop(dl_id, None)
+        self._progress.pop(dl_id, None)
         return True
 
     def _ids_for(self, title_id: int, episode: int | None,
-                 media_type: str | None = None) -> list[int]:
+                 media_type: str | None = None,
+                 season: int | None = None) -> list[int]:
         conn = get_db(self._db_path)
         try:
-            media_type = resolve_type(conn, title_id, media_type, None, episode)
+            media_type = resolve_type(conn, title_id, media_type, season, episode)
             if episode is None:
                 rows = conn.execute(
                     "SELECT id FROM downloads WHERE title_id = ? AND type = ?",
@@ -172,8 +345,8 @@ class DownloadManager:
             else:
                 rows = conn.execute(
                     "SELECT id FROM downloads WHERE title_id = ? AND type = ? "
-                    "AND episode = ?",
-                    (title_id, media_type, episode),
+                    "AND season IS ? AND episode = ?",
+                    (title_id, media_type, season, episode),
                 ).fetchall()
             return [r[0] for r in rows]
         finally:
@@ -186,9 +359,15 @@ class DownloadManager:
             self.remove(i)
         return len(ids)
 
-    def remove_for_episode(self, title_id: int, episode: int) -> int:
-        """Cancel + delete every download for one episode. Returns count removed."""
-        ids = self._ids_for(title_id, episode, "tv")
+    def remove_for_episode(self, title_id: int, episode: int,
+                           season: int | None = None) -> int:
+        """Cancel + delete one episode's downloads. Returns count removed.
+
+        Matches the season exactly: season=None only removes rows whose season
+        is unknown (downloads from before seasons were stored), so deleting
+        S2E1 never touches S1E1.
+        """
+        ids = self._ids_for(title_id, episode, "tv", season)
         for i in ids:
             self.remove(i)
         return len(ids)
@@ -196,33 +375,25 @@ class DownloadManager:
     # -- worker --------------------------------------------------------------
 
     @staticmethod
-    def _safe_name(filename: str | None, file_url: str) -> str:
-        if filename:
-            # Torrent file paths include directory components
-            # (e.g. "Show.S01/Show.S01E01.mkv") — keep only the leaf.
-            return Path(filename).name
-        name = Path(urlparse(file_url).path).name
-        return name or "download"
-
-    @staticmethod
     def _now() -> str:
         return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
     async def _download(
-        self, dl_id: int, file_url: str, size_bytes: int | None, filename: str | None
+        self, dl_id: int, file_url: str, size_bytes: int | None, dest: Path,
+        resume: bool,
     ) -> None:
-        dest = self._dest_dir / self._safe_name(filename, file_url)
-        offset = dest.stat().st_size if dest.exists() else 0
-        headers = {}
-        if offset > 0:
-            headers["Range"] = f"bytes={offset}-"
-        self._db_update(dl_id, status="downloading", file_path=str(dest))
         try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            offset = dest.stat().st_size if (resume and dest.exists()) else 0
+            headers = {}
+            if offset > 0:
+                headers["Range"] = f"bytes={offset}-"
+            self._db_update(dl_id, status="downloading", file_path=str(dest))
             async with self._client.stream("GET", file_url, headers=headers) as resp:
                 mode = "wb"
-                if resp.status_code == 206:
+                if resp.status_code == 206 and offset > 0:
                     mode = "ab"
-                elif resp.status_code != 200:
+                elif resp.status_code not in (200, 206):
                     resp.raise_for_status()
 
                 total = None
@@ -234,29 +405,45 @@ class DownloadManager:
                 if total is None:
                     cl = resp.headers.get("content-length")
                     total = int(cl) if cl else None
-                written = offset if resp.status_code == 206 else 0
+                written = offset if mode == "ab" else 0
 
-                with open(dest, mode) as f:
+                f = open(dest, mode)
+                try:
                     last_speed_time = time.monotonic()
                     last_speed_bytes = 0
-                    async for chunk in resp.aiter_bytes(65536):
-                        f.write(chunk)
+                    last_write = time.monotonic()
+                    async for chunk in resp.aiter_bytes(CHUNK_BYTES):
+                        # Off the event loop: a slow disk must not stall the API.
+                        await asyncio.to_thread(f.write, chunk)
                         written += len(chunk)
                         last_speed_bytes += len(chunk)
+                        now = time.monotonic()
                         if total:
-                            self._db_update(dl_id, progress=min(1.0, written / total))
-                        elapsed = time.monotonic() - last_speed_time
+                            self._progress[dl_id] = min(1.0, written / total)
+                            if now - last_write >= PROGRESS_WRITE_INTERVAL_S:
+                                self._db_update(dl_id, progress=self._progress[dl_id])
+                                last_write = now
+                        elapsed = now - last_speed_time
                         if elapsed >= 1.0:
                             self._speeds[dl_id] = last_speed_bytes / elapsed
-                            last_speed_time = time.monotonic()
+                            last_speed_time = now
                             last_speed_bytes = 0
+                finally:
+                    f.close()
 
             self._db_update(
-                dl_id, status="done", progress=1.0, completed_at=self._now()
+                dl_id, status="done", progress=1.0, completed_at=self._now(),
+                error=None,
             )
-            self._speeds.pop(dl_id, None)
-        except Exception:
-            self._db_update(dl_id, status="failed")
-            self._speeds.pop(dl_id, None)
+        except asyncio.CancelledError:
+            reason = self._cancel_reasons.pop(dl_id, STOPPED_ON_CLOSE)
+            if reason != "Removed":
+                self._fail(dl_id, reason)
+            raise
+        except Exception as e:
+            self._fail(dl_id, _error_text(e))
         finally:
+            self._cancel_reasons.pop(dl_id, None)
+            self._speeds.pop(dl_id, None)
+            self._progress.pop(dl_id, None)
             self._tasks.pop(dl_id, None)

@@ -153,6 +153,9 @@ Playback design and the Kodi comparison: docs/playback-smoothness.md.
 ## Edit-scope rules
 - One task = one git worktree. Never edit in the primary checkout
   (C:\ai\repos\home-media). Work in your assigned worktree directory.
+- Don't use `git stash` while several worktrees are in use: the stash is
+  shared by every worktree, so another track can pop your changes. Copy
+  files aside or restore them with `git show HEAD:<path>` instead.
 - backend/ changes stay in backend/; frontend changes in desktop/.
 - Do NOT touch backend/.env. Do NOT add secrets to any tracked file. The
   installed app keeps TMDB/Torbox/Drive credentials in the DB settings
