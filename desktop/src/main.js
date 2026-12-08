@@ -174,47 +174,116 @@ function stopPlayPoll() {
   if (playPollTimer) { clearInterval(playPollTimer); playPollTimer = null; }
 }
 
-// ---- background source prefetch ----
+// ---- background source prefetch + source cache ----
 // Fire the source scrape as soon as the user settles on a detail card
 // (debounced), so Play can show a populated list - or a near-instant one if
-// it's still in flight. One scrape runs at a time; leaving the card or
-// opening another aborts the current one. Resolved payloads live in a small
-// in-memory cache (never persisted: sources go stale quickly).
+// it's still in flight. One prefetch runs at a time; leaving the card or
+// opening another aborts its request (the backend still finishes the scrape
+// and caches it). Results live in a small in-memory cache for 30 minutes
+// (never persisted: sources go stale quickly).
+//
+// Strictly per title: the key is type + id + season + episode (TMDB reuses
+// ids across movies and shows), every result is stored under the key the
+// backend echoes, and nothing fills a list without that key matching the
+// one the list was opened for.
+const SOURCE_TTL_MS = 30 * 60 * 1000;
 const sourceInFlight = new Map(); // key -> { promise, controller }
-const sourceCache = new Map();    // key -> { sources, count }
+const sourceCache = new Map();    // key -> { payload, expiresAt }
 let sourcePrefetchTimer = null;
 
-function srcKey(d, season, episode) {
+// What a source lookup asks for: a show always names an episode (S1E1 when
+// nothing is selected, as Play always did), a movie never does.
+function sourceTarget(d, season, episode) {
   return d._type === "tv"
-    ? "src:" + d.id + ":" + season + ":" + episode
-    : "src:" + d.id;
+    ? { season: season || 1, episode: episode || 1 }
+    : { season: null, episode: null };
 }
 
-function rememberSources(key, payload) {
+function srcKey(d, season, episode) {
+  const t = sourceTarget(d, season, episode);
+  return ["src", d._type, d.id, t.season ?? "-", t.episode ?? "-"].join(":");
+}
+
+// The cache key of a /sources response, from the key it echoes.
+function srcKeyOfPayload(payload) {
+  const k = payload && payload.key;
+  if (!k) return null;
+  return ["src", k.type, k.tmdb_id, k.season ?? "-", k.episode ?? "-"].join(":");
+}
+
+function cachedSources(key) {
+  const hit = sourceCache.get(key);
+  if (!hit) return null;
+  if (Date.now() >= hit.expiresAt) { sourceCache.delete(key); return null; }
+  return hit.payload;
+}
+
+// Store a response under the key it says it is for (a late answer for an
+// episode the user has left is still worth keeping). Empty results aren't
+// kept, so reopening retries.
+function rememberSources(payload) {
+  const key = srcKeyOfPayload(payload);
+  if (!key || !payload.sources || !payload.sources.length) return;
+  sourceCache.delete(key);
   if (sourceCache.size >= 24) sourceCache.delete(sourceCache.keys().next().value);
-  sourceCache.set(key, payload);
+  sourceCache.set(key, { payload, expiresAt: Date.now() + SOURCE_TTL_MS });
+}
+
+function fetchSources(d, season, episode, opts = {}) {
+  const t = sourceTarget(d, season, episode);
+  const body = d._type === "tv"
+    ? { season: t.season, episode: t.episode, media_type: d._type }
+    : { media_type: d._type };
+  if (opts.refresh) body.refresh = true;
+  return api("/sources/" + d.id, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal: opts.signal,
+  }).then((payload) => { rememberSources(payload); return payload; });
 }
 
 function prefetchSources(d, season, episode) {
   const key = srcKey(d, season, episode);
-  if (sourceCache.has(key) || sourceInFlight.has(key)) return;
+  if (cachedSources(key) || sourceInFlight.has(key)) return;
   const controller = new AbortController();
-  const body = d._type === "tv"
-    ? { season, episode, media_type: d._type }
-    : { media_type: d._type };
-  const p = api("/sources/" + d.id, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-    signal: controller.signal,
-  });
+  const p = fetchSources(d, season, episode, { signal: controller.signal });
   sourceInFlight.set(key, { promise: p, controller });
-  p.then((payload) => {
-    sourceInFlight.delete(key);
-    rememberSources(key, payload);
-  }).catch(() => {
-    sourceInFlight.delete(key);
+  p.catch(() => {}).finally(() => {
+    if (sourceInFlight.get(key) && sourceInFlight.get(key).promise === p) sourceInFlight.delete(key);
   });
+}
+
+// Sources for one title/episode: the cache, else a prefetch in flight, else
+// a fresh request (refresh skips the first two). The answer must echo the
+// key asked for; anything else is dropped and asked for once more, so one
+// title's sources can never be shown for another.
+async function getSources(d, season, episode, opts = {}) {
+  const key = srcKey(d, season, episode);
+  if (!opts.refresh) {
+    const hit = cachedSources(key);
+    if (hit) return hit;
+    const inflight = sourceInFlight.get(key);
+    if (inflight) {
+      try {
+        const payload = await inflight.promise;
+        if (srcKeyOfPayload(payload) === key) return payload;
+        if (!payload || !payload.sources || !payload.sources.length) return { sources: [], count: 0 };
+      } catch (e) {
+        // Aborted prefetch (the user moved on and back): ask again below;
+        // the backend joins the scrape that is still running.
+        if (e.name !== "AbortError") throw e;
+      }
+    }
+  }
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const payload = await fetchSources(d, season, episode, { refresh: opts.refresh && attempt === 0 });
+    if (srcKeyOfPayload(payload) === key) return payload;
+    // Nothing found can't show the wrong title's sources.
+    if (!payload || !payload.sources || !payload.sources.length) return { sources: [], count: 0 };
+    console.warn("[sources] dropped a response for", srcKeyOfPayload(payload), "wanted", key);
+  }
+  throw new Error("the answer was for a different title");
 }
 
 // Abort any in-flight prefetch whose key is not keepKey (single-flight).
@@ -2044,7 +2113,11 @@ function openSourcePickerLoading(d, btn, seasonSel, episodeSel) {
   // Watch / Download mode toggle, inside the source list. Default is Watch
   // (the usual play flow); flipping to DL makes a picked source download the
   // episode to the library instead of playing it.
-  const handles = { mode: "play", closed: false, moved: false };
+  // The episode this list is for, fixed now: a late answer for anything
+  // else never fills it.
+  const t = sourceTarget(d, seasonSel ? Number(seasonSel.value) : null,
+                         episodeSel ? Number(episodeSel.value) : null);
+  const handles = { mode: "play", closed: false, moved: false, season: t.season, episode: t.episode };
   const epLabel = (d._type === "tv" && seasonSel && episodeSel)
     ? ` S${seasonSel.value} E${episodeSel.value}` : "";
   const modeToggle = el("div", "mode-toggle");
@@ -2067,9 +2140,15 @@ function openSourcePickerLoading(d, btn, seasonSel, episodeSel) {
   list.appendChild(el("div", "spinner"));
   panel.appendChild(list);
 
+  // Refresh re-scrapes (the list is otherwise cached for 30 minutes).
+  const foot = el("div", "picker-foot");
+  const refresh = el("button", "btn btn-ghost picker-refresh", "Refresh");
+  refresh.addEventListener("click", () => loadSourceList(handles, d, seasonSel, episodeSel, { refresh: true }));
   const close = el("button", "btn btn-ghost", "Cancel");
   close.addEventListener("click", () => dismiss());
-  panel.appendChild(close);
+  foot.appendChild(close);
+  foot.appendChild(refresh);
+  panel.appendChild(foot);
   overlay.addEventListener("click", (e) => { if (e.target === overlay) dismiss(); });
 
   // The only close path (Cancel, Escape/Back, a pick, the global handlers
@@ -2087,7 +2166,7 @@ function openSourcePickerLoading(d, btn, seasonSel, episodeSel) {
   app.appendChild(overlay);
   close.focus({ preventScroll: true });
   return Object.assign(handles, {
-    overlay, panel, sub, list, dismiss, close, modeToggle, setMode,
+    overlay, panel, sub, list, dismiss, close, refresh, modeToggle, setMode,
     activeSeg: () => (handles.mode === "download" ? dlSeg : playSeg),
   });
 }
@@ -2110,7 +2189,8 @@ function onPickerKey(e, handles) {
     a.click();
     return;
   }
-  const stops = [handles.modeToggle, ...handles.list.querySelectorAll(".src-row"), handles.close];
+  const stops = [handles.modeToggle, ...handles.list.querySelectorAll(".src-row"), handles.close,
+                 handles.refresh];
   const goTo = (s) => {
     if (!s) return;
     handles.moved = true;
@@ -2279,34 +2359,30 @@ async function startPlayback(d, btn, seasonSel, episodeSel) {
   // Open the modal up front so the user sees it working; the list fills in
   // once sources come back.
   const handles = openSourcePickerLoading(d, btn, seasonSel, episodeSel);
-  const season = seasonSel ? Number(seasonSel.value) : null;
-  const episode = episodeSel ? Number(episodeSel.value) : null;
-  const key = srcKey(d, season, episode);
+  await loadSourceList(handles, d, seasonSel, episodeSel);
+}
+
+// Fill an open list with the sources for the episode it was opened for
+// (handles.season/episode, fixed at open). refresh re-scrapes.
+async function loadSourceList(handles, d, seasonSel, episodeSel, opts = {}) {
+  const token = (handles.loadToken = (handles.loadToken || 0) + 1);
+  if (opts.refresh) {
+    handles.list.classList.add("picker-loading");
+    handles.list.innerHTML = "";
+    handles.list.appendChild(el("div", "spinner"));
+    handles.sub.textContent = "Finding sources via Torbox...";
+  }
   try {
-    // Reuse a background prefetch if one is cached or in flight; only fall
-    // back to a fresh fetch when Play was clicked before it had started.
-    let srcs = sourceCache.get(key) || null;
-    if (!srcs) {
-      const inflight = sourceInFlight.get(key);
-      if (inflight) {
-        srcs = await inflight.promise;
-      } else {
-        const body = d._type === "tv"
-          ? { season: season || 1, episode: episode || 1, media_type: d._type }
-          : { media_type: d._type };
-        srcs = await api(`/sources/${d.id}`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        });
-      }
-    }
+    const srcs = await getSources(d, handles.season, handles.episode, opts);
+    // Closed, or a newer load (Refresh) took over.
+    if (handles.closed || token !== handles.loadToken) return;
     if (!srcs.sources || !srcs.sources.length) {
       showPickerMessage(handles, "No sources found for this title.");
     } else {
       fillSourceList(handles, d, srcs.sources, seasonSel, episodeSel);
     }
   } catch (e) {
+    if (handles.closed || token !== handles.loadToken) return;
     showPickerMessage(handles, "Source lookup failed: " + e.message);
   }
 }

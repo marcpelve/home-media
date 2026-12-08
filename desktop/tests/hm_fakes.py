@@ -78,7 +78,7 @@ class FakeBackend:
     def sources_for(key, n):
         tag = f"{key['type']}-{key['tmdb_id']}-{key['season']}-{key['episode']}"
         return [{"hash": f"{tag}-h{i}", "title": f"{tag} source {i}", "quality": "1080p",
-                 "size": 2.0 + i, "seeders": 100 - i, "provider": "fake", "tags": [],
+                 "size": 2.0 + i, "seeders": 100 - i, "provider": tag, "tags": [],
                  "cached": i == 0} for i in range(n)]
 
     # -- routing -----------------------------------------------------------

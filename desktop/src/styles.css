@@ -518,6 +518,8 @@ select.focused { outline: 2px solid #fff; outline-offset: 2px; }
   box-shadow: 0 20px 60px rgba(0, 0, 0, 0.6);
 }
 .picker h2 { font-size: 20px; margin: 0 0 6px; }
+.picker-foot { display: flex; gap: 8px; }
+.picker-foot .btn { flex: 1; }
 .picker .muted { font-size: 14px; margin-bottom: 8px; }
 .via {
   display: flex;
