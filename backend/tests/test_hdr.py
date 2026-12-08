@@ -84,8 +84,14 @@ def test_device_info_type_numbers():
             hdr.SET_HDR_STATE_TYPE) == (1, 9, 10, 15, 16)
 
 
-def test_no_display_api_off_windows():
-    assert hdr.default_api() is None  # tests run on Linux/CI
+def test_display_api_only_on_windows():
+    # build-test.bat runs the tests on Windows, CI and the sandbox don't.
+    import os
+    api = hdr.default_api()
+    if os.name == "nt":
+        assert isinstance(api, hdr.WindowsDisplayApi)
+    else:
+        assert api is None
 
 
 # --- The policy ---------------------------------------------------------------
