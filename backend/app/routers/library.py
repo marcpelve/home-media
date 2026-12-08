@@ -7,7 +7,10 @@ metadata (cached, so it stays fast and works offline after first load).
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import sqlite3
+import time
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel
@@ -15,6 +18,8 @@ from pydantic import BaseModel
 from app import watch
 from app.sync import normalize_ts, push_key_for
 from app.title_identity import TYPES, resolve_type_db
+
+log = logging.getLogger("app.library")
 
 router = APIRouter(prefix="/watch", tags=["library"])
 
@@ -77,7 +82,29 @@ async def watch_list(request: Request):
     it is incomplete. Titles that cannot be resolved (offline, unknown id) are
     skipped so the row still renders the rest.
     """
-    conn = sqlite3.connect(request.app.state.db_path)
+    return {"items": await continue_watching(request.app.state.db_path,
+                                             request.app.state.tmdb_client)}
+
+
+# How many titles Continue Watching looks up at once. Overlapping the
+# network waits is the gain; 4 keeps a low-end HTPC from opening a burst of
+# connections and stays far under TMDB's rate limit (~50 requests/s).
+CW_CONCURRENCY = 4
+
+
+async def continue_watching(db_path: str, client, concurrency: int = CW_CONCURRENCY,
+                            need_imdb: bool = False) -> list[dict]:
+    """The Continue Watching items (see watch_list), sorted.
+
+    Pass 1 picks each title's resume point from the DB alone; pass 2 looks
+    the titles up on TMDB, up to `concurrency` at a time; pass 3 builds the
+    cards in pass-1 order, then sorts by last watched. The measuring script
+    (scripts/measure_home.py) runs it with concurrency=1, need_imdb=True to
+    time the old sequential behaviour.
+    """
+    started = time.monotonic()
+    fetches_before = getattr(client, "network_fetches", 0)
+    conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     try:
         rows = conn.execute(
@@ -101,8 +128,8 @@ async def watch_list(request: Request):
     for r in rows:
         by_title.setdefault((r["title_id"], r["type"]), []).append(r)
 
-    client = request.app.state.tmdb_client
-    items = []
+    # Pass 1: the DB decides which titles may have a card and where.
+    candidates = []  # (title_id, media_type, resume_row, next_up)
     last_watched = {}
     for (title_id, media_type), trows in by_title.items():
         # A row that is neither watched nor started (position 0) is not
@@ -149,11 +176,27 @@ async def watch_list(request: Request):
         hidden_at = hidden.get((title_id, media_type))
         if hidden_at is not None and last_watched[(title_id, media_type)] < hidden_at:
             continue  # removed by hand, nothing watched since
-        try:
-            # Typed lookup: the untyped one tries movie first and turned
-            # The Rookie's card into a 1957 movie.
-            details = await client.title_typed(title_id, media_type)
-        except Exception:
+        candidates.append((title_id, media_type, resume, next_up))
+
+    # Pass 2: TMDB details, a few at a time. A title that can't be resolved
+    # (offline, unknown id) is skipped so the row still renders the rest.
+    gate = asyncio.Semaphore(max(1, concurrency))
+
+    async def lookup(title_id, media_type):
+        async with gate:
+            try:
+                # Typed lookup: the untyped one tries movie first and turned
+                # The Rookie's card into a 1957 movie.
+                return await client.title_typed(title_id, media_type, need_imdb=need_imdb)
+            except Exception:
+                return None
+
+    details_list = await asyncio.gather(*(lookup(t, m) for t, m, _, _ in candidates))
+
+    # Pass 3: the cards, in pass-1 order, then sorted.
+    items = []
+    for (title_id, media_type, resume, next_up), details in zip(candidates, details_list):
+        if details is None:
             continue
         if next_up is not None:
             next_up = next_aired_episode(details, *next_up)
@@ -186,7 +229,10 @@ async def watch_list(request: Request):
         })
     items.sort(key=lambda it: last_watched[(it["title_id"], it["type"])],
                reverse=True)
-    return {"items": items}
+    log.info("continue watching: %d titles, %d TMDB fetches, %d ms",
+             len(candidates), getattr(client, "network_fetches", 0) - fetches_before,
+             (time.monotonic() - started) * 1000)
+    return items
 
 
 def _watched_at(row) -> str:

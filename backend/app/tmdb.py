@@ -100,6 +100,8 @@ class TmdbClient:
         self._client = client
         self._owns_client = client is None
         self._locks: dict[str, asyncio.Lock] = {}
+        # Requests that went to TMDB (cache misses), for timing log lines.
+        self.network_fetches = 0
 
     async def __aenter__(self) -> "TmdbClient":
         if self._client is None:
@@ -269,6 +271,7 @@ class TmdbClient:
                 return cached
 
             client = self._client
+            self.network_fetches += 1
             try:
                 resp = await client.get(
                     path,
@@ -363,17 +366,21 @@ class TmdbClient:
         )
         return {"movie": movie.get("genres", []), "tv": tv.get("genres", [])}
 
-    async def _details_with_imdb(self, prefix: str, tmdb_id: int) -> dict:
+    async def _details_with_imdb(self, prefix: str, tmdb_id: int,
+                                 need_imdb: bool = True) -> dict:
         """Fetch a detail response and fill in imdb_id.
 
         The TMDB detail response omits imdb_id, and append_to=external_ids is
         not reliably populated for tv (it comes back absent), so the id is
         pulled from the dedicated external_ids endpoint, which is reliable.
+        need_imdb=False skips that second request (Continue Watching only
+        needs the name and the episode list; a cold TV title is then one
+        request, not two).
         """
         # Only tv shows air on a schedule; movies keep TTL_DETAILS.
         ttl_for = airing_ttl if prefix == "tv" else None
         data = await self._fetch(f"{prefix}/{tmdb_id}", TTL_DETAILS, ttl_for=ttl_for)
-        if not data.get("imdb_id"):
+        if need_imdb and not data.get("imdb_id"):
             # external_ids keeps TTL_DETAILS even for airing shows: the IMDb
             # id never changes.
             ext = await self._fetch(f"{prefix}/{tmdb_id}/external_ids", TTL_DETAILS)
@@ -393,10 +400,14 @@ class TmdbClient:
                 return data
             raise
 
-    async def title_typed(self, tmdb_id: int, media_type: str) -> dict:
-        """Title details for a known type - no movie-then-tv fallback."""
+    async def title_typed(self, tmdb_id: int, media_type: str,
+                          need_imdb: bool = True) -> dict:
+        """Title details for a known type - no movie-then-tv fallback.
+
+        need_imdb=False: imdb_id may be missing (no external_ids request).
+        """
         prefix = "tv" if media_type == "tv" else "movie"
-        data = await self._details_with_imdb(prefix, tmdb_id)
+        data = await self._details_with_imdb(prefix, tmdb_id, need_imdb)
         data["_type"] = prefix
         return data
 

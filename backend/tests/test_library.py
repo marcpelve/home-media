@@ -295,7 +295,7 @@ def test_watch_list_groups_by_show(tmp_path):
         async def title(self, tmdb_id):
             return {"title": f"Title {tmdb_id}", "_type": "movie" if tmdb_id >= 4 else "tv"}
 
-        async def title_typed(self, tmdb_id, media_type):
+        async def title_typed(self, tmdb_id, media_type, need_imdb=True):
             return {"title": f"Title {tmdb_id}", "_type": media_type}
 
     with TestClient(app) as client:
@@ -374,7 +374,7 @@ def _watch_items(tmp_path, rows, details):
     conn.close()
 
     class MockTMDB:
-        async def title_typed(self, tmdb_id, media_type):
+        async def title_typed(self, tmdb_id, media_type, need_imdb=True):
             if tmdb_id not in details:
                 raise RuntimeError("offline")
             return dict(details[tmdb_id], _type=media_type)
@@ -469,7 +469,7 @@ def test_watch_list_orders_by_when_watched_not_when_imported(tmp_path):
     conn.close()
 
     class MockTMDB:
-        async def title_typed(self, tmdb_id, media_type):
+        async def title_typed(self, tmdb_id, media_type, need_imdb=True):
             return dict(_show({1: 10, 2: 10}, (2, 10)), _type=media_type)
 
     with TestClient(app) as client:
@@ -625,7 +625,7 @@ def test_hide_removes_from_continue_watching_until_watched_again(tmp_path):
     conn.close()
 
     class MockTMDB:
-        async def title_typed(self, tmdb_id, media_type):
+        async def title_typed(self, tmdb_id, media_type, need_imdb=True):
             return dict(_show({1: 10}, (1, 10)), _type=media_type)
 
     with TestClient(app) as client:
