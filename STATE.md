@@ -738,6 +738,27 @@ Full design: PLAN.md. This file tracks multi-session progress.
   and noticed the startup update bubble never appears: checkForUpdateOnStartup
   compares the result to `true`, but check_for_update returns the update's
   details or null. Added as item 24 (fix, amber, version, 12 h re-check).
+- (2026-12-08) v0.3.0 round 1 (branch v0.3.0/round-1, three tracks
+  merged: playback, downloads, shutdown). Playback: the backend watches mpv
+  (app/playback.py) and saves progress every 10 s and on pause, watched at
+  90%; mpv commands share one lock; Now Playing leaves when the episode ends
+  or mpv closes, and shows "Couldn't play this file" when a source never
+  starts (45 s). Drive pushes run in a worker thread. Downloads: a season
+  column (migration with a backup to home_media.db.pre-download-season.bak),
+  season folders (`Show/Season 01/Show S01E02.ext`), one file per title,
+  progress written at most once a second, a reason on each failure, and a
+  download cut off by quitting is marked "Stopped when the app closed" on
+  the next launch. Shutdown: the window's X goes through the same quit flow
+  as the power button (it asks only when a download is running); the shell
+  asks the backend to stop (POST /shutdown) and kills it only after 5 s;
+  one full sync at a time ("already syncing" for Sync now). The user tested
+  the build on the dev PC: X while playing, quit during a download, season
+  folders, an episode ending, progress while browsing. They found closing
+  slow (7-10 s): the close sync was a full sync that read every title from
+  Drive. Leaving the app now pushes only the titles changed on this PC
+  (pusher flush, failed pushes retried, no pull); closing takes about 3 s,
+  most of it the one Drive write. 391 backend tests; browser tests
+  smoke_quit 17/17, smoke_nowplaying 11/11, smoke_downloads 7/7.
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 
@@ -908,6 +929,11 @@ Resolved since the prior handoff:
   the audio isn't English; progress tracking in the backend, watched at 90%;
   Settings in five categories, kept per PC; Home lookups capped at 4
   concurrent for low-end hardware.
+- (2026-12-08) Leaving the app (power button or X) pushes only the titles
+  changed on this PC this session, never a full sync: a full sync reads
+  every title from Drive first (7 s on the dev PC), and a whole-doc push of
+  an untouched title could overwrite newer progress from the other PC.
+  Sync now and the 5-minute loop still do the full sync.
 
 ## Already tried / didn't work
 - Delegating P0a to opencode: it wrote all files and passed 3 tests, but wedged
@@ -960,6 +986,9 @@ Resolved since the prior handoff:
   on the main window. Use the quit_app shell command.
 - (2026-12-07) `gh pr create` fails from this session (GraphQL is blocked);
   open PRs with `gh api repos/marcpelve/home-media/pulls`.
+- (2026-12-08) `git stash` while running parallel worktrees: the stash is
+  shared by every worktree of the repo, so a stash in one track was popped
+  in another. Swap files with cp or `git show HEAD:<path>` instead.
 
 ## Blockers / notes
 - Tauri CLI installed (npm -g @tauri-apps/cli, v2.12.4) and on PATH.

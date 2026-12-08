@@ -3,7 +3,7 @@
 Lightweight native Windows media app to replace Kodi.
 Design: PLAN.md  ·  Detailed log: STATE.md  ·  Latest handoff: HANDOFF.md  ·  This file: phase checklist.
 
-**All build phases done. Current release: v0.2.6 (2026-12-07, built by CI). Next: v0.3.0, planned in PLAN.md S17 (per-item design: docs/plan-v0.3.0.md). First step: the v0.2.6 resource baseline on the HTPC.**
+**All build phases done. Current release: v0.2.6 (2026-12-07, built by CI). Next: v0.3.0, planned in PLAN.md S17 (per-item design: docs/plan-v0.3.0.md). Round 1 done (2026-12-08); next: round 2.**
 
 ## Phases
 
@@ -129,16 +129,18 @@ Design: PLAN.md  ·  Detailed log: STATE.md  ·  Latest handoff: HANDOFF.md  · 
 Before round 1:
 - [x] 23 Resource baseline on v0.2.6 (HTPC; docs/perf-baseline.md)
 
-Round 1, foundations:
-- [ ] 6 Progress tracking in the backend + mpv command lock
-- [ ] 17 Drive push off the event loop
-- [ ] 3 Leave Now Playing when an episode ends by itself
-- [ ] 8 Clean shutdown on every path + stuck-download reset + quit warning
-- [ ] 18 One sync at a time
-- [ ] 7 Downloads get a season
-- [ ] 15 Unique download file names
-- [ ] 20 Lighter download progress writes
-- [ ] 16 Failed downloads say why
+Round 1, foundations (PR: v0.3.0/round-1; tested on the dev PC 2026-12-08):
+- [x] 6 Progress tracking in the backend + mpv command lock
+- [x] 17 Drive push off the event loop
+- [x] 3 Leave Now Playing when an episode ends by itself
+- [x] 8 Clean shutdown on every path + stuck-download reset + quit warning
+- [x] 18 One sync at a time
+- [x] 7 Downloads get a season
+- [x] 15 Unique download file names
+- [x] 20 Lighter download progress writes
+- [x] 16 Failed downloads say why
+- [x] Closing pushes only what changed on this PC (no full sync): about
+      3 s from X to the backend stopping, was 7-10 s
 
 Round 2, settings + playback flow:
 - [ ] 21 Browser tests run in build-test.bat
