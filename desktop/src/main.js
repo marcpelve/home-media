@@ -174,47 +174,116 @@ function stopPlayPoll() {
   if (playPollTimer) { clearInterval(playPollTimer); playPollTimer = null; }
 }
 
-// ---- background source prefetch ----
+// ---- background source prefetch + source cache ----
 // Fire the source scrape as soon as the user settles on a detail card
 // (debounced), so Play can show a populated list - or a near-instant one if
-// it's still in flight. One scrape runs at a time; leaving the card or
-// opening another aborts the current one. Resolved payloads live in a small
-// in-memory cache (never persisted: sources go stale quickly).
+// it's still in flight. One prefetch runs at a time; leaving the card or
+// opening another aborts its request (the backend still finishes the scrape
+// and caches it). Results live in a small in-memory cache for 30 minutes
+// (never persisted: sources go stale quickly).
+//
+// Strictly per title: the key is type + id + season + episode (TMDB reuses
+// ids across movies and shows), every result is stored under the key the
+// backend echoes, and nothing fills a list without that key matching the
+// one the list was opened for.
+const SOURCE_TTL_MS = 30 * 60 * 1000;
 const sourceInFlight = new Map(); // key -> { promise, controller }
-const sourceCache = new Map();    // key -> { sources, count }
+const sourceCache = new Map();    // key -> { payload, expiresAt }
 let sourcePrefetchTimer = null;
 
-function srcKey(d, season, episode) {
+// What a source lookup asks for: a show always names an episode (S1E1 when
+// nothing is selected, as Play always did), a movie never does.
+function sourceTarget(d, season, episode) {
   return d._type === "tv"
-    ? "src:" + d.id + ":" + season + ":" + episode
-    : "src:" + d.id;
+    ? { season: season || 1, episode: episode || 1 }
+    : { season: null, episode: null };
 }
 
-function rememberSources(key, payload) {
+function srcKey(d, season, episode) {
+  const t = sourceTarget(d, season, episode);
+  return ["src", d._type, d.id, t.season ?? "-", t.episode ?? "-"].join(":");
+}
+
+// The cache key of a /sources response, from the key it echoes.
+function srcKeyOfPayload(payload) {
+  const k = payload && payload.key;
+  if (!k) return null;
+  return ["src", k.type, k.tmdb_id, k.season ?? "-", k.episode ?? "-"].join(":");
+}
+
+function cachedSources(key) {
+  const hit = sourceCache.get(key);
+  if (!hit) return null;
+  if (Date.now() >= hit.expiresAt) { sourceCache.delete(key); return null; }
+  return hit.payload;
+}
+
+// Store a response under the key it says it is for (a late answer for an
+// episode the user has left is still worth keeping). Empty results aren't
+// kept, so reopening retries.
+function rememberSources(payload) {
+  const key = srcKeyOfPayload(payload);
+  if (!key || !payload.sources || !payload.sources.length) return;
+  sourceCache.delete(key);
   if (sourceCache.size >= 24) sourceCache.delete(sourceCache.keys().next().value);
-  sourceCache.set(key, payload);
+  sourceCache.set(key, { payload, expiresAt: Date.now() + SOURCE_TTL_MS });
+}
+
+function fetchSources(d, season, episode, opts = {}) {
+  const t = sourceTarget(d, season, episode);
+  const body = d._type === "tv"
+    ? { season: t.season, episode: t.episode, media_type: d._type }
+    : { media_type: d._type };
+  if (opts.refresh) body.refresh = true;
+  return api("/sources/" + d.id, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal: opts.signal,
+  }).then((payload) => { rememberSources(payload); return payload; });
 }
 
 function prefetchSources(d, season, episode) {
   const key = srcKey(d, season, episode);
-  if (sourceCache.has(key) || sourceInFlight.has(key)) return;
+  if (cachedSources(key) || sourceInFlight.has(key)) return;
   const controller = new AbortController();
-  const body = d._type === "tv"
-    ? { season, episode, media_type: d._type }
-    : { media_type: d._type };
-  const p = api("/sources/" + d.id, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-    signal: controller.signal,
-  });
+  const p = fetchSources(d, season, episode, { signal: controller.signal });
   sourceInFlight.set(key, { promise: p, controller });
-  p.then((payload) => {
-    sourceInFlight.delete(key);
-    rememberSources(key, payload);
-  }).catch(() => {
-    sourceInFlight.delete(key);
+  p.catch(() => {}).finally(() => {
+    if (sourceInFlight.get(key) && sourceInFlight.get(key).promise === p) sourceInFlight.delete(key);
   });
+}
+
+// Sources for one title/episode: the cache, else a prefetch in flight, else
+// a fresh request (refresh skips the first two). The answer must echo the
+// key asked for; anything else is dropped and asked for once more, so one
+// title's sources can never be shown for another.
+async function getSources(d, season, episode, opts = {}) {
+  const key = srcKey(d, season, episode);
+  if (!opts.refresh) {
+    const hit = cachedSources(key);
+    if (hit) return hit;
+    const inflight = sourceInFlight.get(key);
+    if (inflight) {
+      try {
+        const payload = await inflight.promise;
+        if (srcKeyOfPayload(payload) === key) return payload;
+        if (!payload || !payload.sources || !payload.sources.length) return { sources: [], count: 0 };
+      } catch (e) {
+        // Aborted prefetch (the user moved on and back): ask again below;
+        // the backend joins the scrape that is still running.
+        if (e.name !== "AbortError") throw e;
+      }
+    }
+  }
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const payload = await fetchSources(d, season, episode, { refresh: opts.refresh && attempt === 0 });
+    if (srcKeyOfPayload(payload) === key) return payload;
+    // Nothing found can't show the wrong title's sources.
+    if (!payload || !payload.sources || !payload.sources.length) return { sources: [], count: 0 };
+    console.warn("[sources] dropped a response for", srcKeyOfPayload(payload), "wanted", key);
+  }
+  throw new Error("the answer was for a different title");
 }
 
 // Abort any in-flight prefetch whose key is not keepKey (single-flight).
@@ -252,13 +321,14 @@ function renderView(view, params) {
   if (view !== "detail") abortStalePrefetch(null);
   if (view === "search") return renderSearch(params.query, params.category || "all");
   if (view === "detail") {
-    if (params.autoplay && history.state && history.state.view === "detail") {
-      // One-shot: going back to this entry must not start playback again.
-      history.replaceState({ ...history.state, params: { ...params, autoplay: false } }, "", "");
+    if ((params.autoplay || params.pick) && history.state && history.state.view === "detail") {
+      // One-shot: going back to this entry must not start playback (or
+      // open the source list) again.
+      history.replaceState({ ...history.state, params: { ...params, autoplay: false, pick: false } }, "", "");
     }
-    return openDetail(params.id, params.type, params.season, params.episode, params.autoplay);
+    return openDetail(params.id, params.type, params.season, params.episode, params.autoplay, params.pick);
   }
-  if (view === "settings") return renderSettings();
+  if (view === "settings") return renderSettings(params);
   if (view === "library") return renderLibrary();
   if (view === "librarytitle") return openLibraryTitle(params.id, params.type);
   if (view === "downloads") return renderDownloads();
@@ -368,7 +438,11 @@ let svcStatus = null; // { tmdb: bool, torbox: bool, trakt: bool, drive: bool }
 // Trakt is optional (a one-time history import), so its reminder can be
 // dismissed; the choice is stored in the backend settings table.
 let traktDotDismissed = false;
-let updateAvailable = false;
+// The shell's check_for_update result: { version, notes } or null.
+let updateAvailable = null;
+// A PC left on for days still learns about a release (one HTTPS request).
+const UPDATE_RECHECK_MS = 12 * 60 * 60 * 1000;
+let updateRecheckTimer = null;
 
 const SVC_MESSAGES = {
   tmdb: { name: "TMDB", msg: "Not configured. Add your token to enable metadata (trending, posters, titles)." },
@@ -406,7 +480,7 @@ function renderServiceStatus() {
   const wrap = document.getElementById("svc-status");
   if (!wrap) return;
   wrap.innerHTML = "";
-  if (!svcStatus) return;
+  if (!svcStatus) { paintSettingsFlags(); return; }
   for (const key of ["tmdb", "torbox", "trakt", "drive"]) {
     if (svcStatus[key]) continue; // healthy -> no dot
     const m = SVC_MESSAGES[key];
@@ -422,24 +496,45 @@ function renderServiceStatus() {
     wrap.appendChild(dot);
   }
   if (updateAvailable) {
+    const v = updateAvailable.version ? String(updateAvailable.version) : "";
     const dot = el("span", "svc-dot svc-dot-update");
     dot.title = "Update available";
     const tip = el("span", "svc-tip");
     tip.innerHTML =
       "<strong>Update available</strong>" +
-      '<span class="svc-msg">A new version of Home Media is ready to install.</span>' +
+      '<span class="svc-msg">Home Media ' + esc(v) + ' is ready to install.</span>' +
       '<button class="svc-fix" data-panel="updates-panel">Open Settings</button>';
     dot.appendChild(tip);
     wrap.appendChild(dot);
   }
+  paintSettingsFlags();
 }
 
+// The Settings rail flags each category that has a problem dot.
+function paintSettingsFlags() {
+  const rail = document.querySelectorAll(".settings .set-cat");
+  if (!rail.length) return;
+  const flagged = new Set();
+  if (svcStatus) {
+    for (const [key, cat] of Object.entries(CAT_SVC)) if (svcStatus[key] === false) flagged.add(cat);
+  }
+  if (updateAvailable) flagged.add("about");
+  rail.forEach((b) => b.classList.toggle("has-flag", flagged.has(b.dataset.cat)));
+}
+
+// check_for_update returns the update ({version, notes}) or null; it was
+// compared with `true`, so the bubble never showed.
 async function checkForUpdateOnStartup() {
   try {
     const update = await tauriInvoke("check_for_update");
-    updateAvailable = (update === true);
-    renderServiceStatus();
-  } catch (e) { /* network error — stay hidden */ }
+    updateAvailable = update && update.version ? update : null;
+  } catch (e) {
+    console.warn("update check failed", e); // offline: no bubble
+  }
+  renderServiceStatus();
+  if (!updateRecheckTimer) {
+    updateRecheckTimer = setInterval(checkForUpdateOnStartup, UPDATE_RECHECK_MS);
+  }
 }
 
 // One-time delegated handler: "Open Settings" / "Don't use ..." from any status dot.
@@ -465,7 +560,8 @@ async function setTraktDotDismissed(dismissed) {
 }
 
 function openSettingsFor(panelId) {
-  navPush("settings", {});
+  const cat = settingsCatOf(panelId);
+  navPush("settings", cat ? { cat: cat.id } : {});
   // renderSettings sets the panels synchronously, so a short delay is enough to
   // scroll to + highlight the relevant one; retry briefly in case it's not up yet.
   let tries = 0;
@@ -928,7 +1024,7 @@ const TRASH_SVG = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" s
 function playLabelFor(d, seasonSel, episodeSel) {
   const ep = (d._type === "tv" && seasonSel && episodeSel)
     ? ` S${seasonSel.value} E${episodeSel.value}` : "";
-  return "Play/DL" + ep;
+  return "Play" + ep;
 }
 
 let toastTimer = null;
@@ -1126,7 +1222,7 @@ function detailKey(id, type) {
   return "detail:" + id + ":" + (type || "");
 }
 
-async function openDetail(id, type, season, episode, autoplay) {
+async function openDetail(id, type, season, episode, autoplay, pick) {
   try {
     const key = detailKey(id, type);
     let d = cacheGet(key);
@@ -1150,13 +1246,32 @@ async function openDetail(id, type, season, episode, autoplay) {
         if (wp && wp.episode != null) currentEp = { season: wp.season, episode: wp.episode };
       }
     }
-    renderDetail(d, currentEp, autoplay);
+    renderDetail(d, currentEp, autoplay, pick);
   } catch (e) {
     app.appendChild(el("p", "muted", "Could not load details: " + e.message));
   }
 }
 
-function renderDetail(d, currentEp, autoplay) {
+// Episode air dates. Created once: Intl formatters are costly to build per card.
+const AIR_DATE_FMT = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric" });
+
+// TMDB air_date "YYYY-MM-DD" -> "May 8, 2025" (aired, incl. today) or
+// "Airs Jun 3, 2026" (future); "" for null/garbage. Parsed as a LOCAL date:
+// new Date("2025-05-08") is UTC midnight, which shows May 7 west of UTC.
+function episodeAirLabel(airDate, now = new Date()) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(airDate || "");
+  if (!m) return "";
+  const day = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  if (isNaN(day)) return "";
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const text = AIR_DATE_FMT.format(day);
+  return day > today ? "Airs " + text : text;
+}
+
+// autoplay: press Play once rendered (a poster's "Play"); pick: open the
+// source list instead (a poster's "Choose source..."), or "download" to
+// download the top source (a poster's "Download").
+function renderDetail(d, currentEp, autoplay, pick) {
   stopPlayPoll();
   app.innerHTML = "";
   const wrap = el("div", "detail");
@@ -1259,6 +1374,14 @@ function renderDetail(d, currentEp, autoplay) {
       const seasonDone = seasonAllWatched(d, wm, s);
       return [
         { label: `Play E${n}`, action: () => { setEp(n); startPlayback(d, btn, seasonSel, episodeSel); } },
+        {
+          label: "Choose source\u2026",
+          action: () => { setEp(n); startPlayback(d, btn, seasonSel, episodeSel, { list: true }); },
+        },
+        {
+          label: "Download",
+          action: () => { setEp(n); startPlayback(d, btn, seasonSel, episodeSel, { download: true }); },
+        },
         { separator: true },
         {
           label: watched ? "Unmark episode watched" : "Mark episode watched",
@@ -1376,6 +1499,8 @@ function renderDetail(d, currentEp, autoplay) {
         paintEpisode(card);
         const body = el("div", "ep-body");
         body.appendChild(el("div", "ep-name", `E${ep.episode_number} \u00b7 ${ep.name || "Untitled"}`));
+        const airLabel = episodeAirLabel(ep.air_date);
+        if (airLabel) body.appendChild(el("div", "ep-date", airLabel));
         if (ep.overview) body.appendChild(el("div", "ep-overview", ep.overview));
         card.appendChild(body);
         card.addEventListener("click", () => { setEp(ep.episode_number); startPlayback(d, btn, seasonSel, episodeSel); });
@@ -1470,8 +1595,14 @@ function renderDetail(d, currentEp, autoplay) {
   }
 
   const playLabel = playLabelFor(d, seasonSel, episodeSel);
-  const btn = el("button", "btn", playLabel);
+  const btn = el("button", "btn play-btn", playLabel);
   btn.addEventListener("click", () => startPlayback(d, btn, seasonSel, episodeSel));
+  // Play plays (one click, the top source) unless the Play button setting
+  // says "list"; Sources always opens the list, with Download.
+  const srcBtn = el("button", "btn btn-ghost sources-btn", "Sources");
+  srcBtn.addEventListener("click", () => startPlayback(d, btn, seasonSel, episodeSel, { list: true }));
+  btn._sourcesBtn = srcBtn;
+  ensurePlayPrefs();
 
   // Mark-as-watched controls (manual). A movie marks the title; a show marks
   // the selected episode, its season, or the whole show. Each label says
@@ -1541,8 +1672,9 @@ function renderDetail(d, currentEp, autoplay) {
   // Movies keep them in the info panel.
   if (d._type === "tv") {
     picker.appendChild(btn);
+    picker.appendChild(srcBtn);
     picker.appendChild(actionRow);
-    const rowBtns = [seasonBtn, btn, epBtn, markSeasonBtn, markShowBtn];
+    const rowBtns = [seasonBtn, btn, srcBtn, epBtn, markSeasonBtn, markShowBtn];
     pickerActiveEl = seasonBtn;
     rowBtns.forEach((b) => b.addEventListener("focus", () => { pickerActiveEl = b; }));
     picker.addEventListener("keydown", (e) => {
@@ -1563,6 +1695,7 @@ function renderDetail(d, currentEp, autoplay) {
     });
   } else {
     info.appendChild(btn);
+    info.appendChild(srcBtn);
     info.appendChild(actionRow);
   }
 
@@ -1577,6 +1710,8 @@ function renderDetail(d, currentEp, autoplay) {
   document.body.classList.add("full-hero");
   showBackdrop(d);
   if (autoplay) btn.click();
+  else if (pick === "download") startPlayback(d, btn, seasonSel, episodeSel, { download: true });
+  else if (pick) srcBtn.click();
 }
 
 // ---- watched state + marking ----
@@ -1917,14 +2052,18 @@ document.addEventListener("contextmenu", (e) => {
 // card acts on the whole show; episode options live on the show's page.
 async function posterMenuItems(item, inContinue) {
   const type = item.type === "tv" ? "tv" : "movie";
-  const open = (autoplay) => navPush("detail", {
-    id: item.id, type, season: item.season, episode: item.episode, autoplay,
+  const open = (autoplay, pick) => navPush("detail", {
+    id: item.id, type, season: item.season, episode: item.episode, autoplay, pick: pick || false,
   });
+  const choose = { label: "Choose source\u2026", action: () => open(false, true) };
+  const download = { label: "Download", action: () => open(false, "download") };
   const items = [];
   if (type === "movie") {
     const watched = await movieWatched(item.id);
     items.push(
       { label: "Play", action: () => open(true) },
+      choose,
+      download,
       { label: "Open details", action: () => open(false) },
       { separator: true },
       {
@@ -1935,7 +2074,7 @@ async function posterMenuItems(item, inContinue) {
   } else {
     const [d, wm] = await Promise.all([titleDetails(item.id, "tv"), fetchWatchedMap(item.id)]);
     if (inContinue && item.season != null && item.episode != null) {
-      items.push({ label: `Play S${item.season} E${item.episode}`, action: () => open(true) });
+      items.push({ label: `Play S${item.season} E${item.episode}`, action: () => open(true) }, choose, download);
     }
     const done = showAllWatched(d, wm);
     items.push(
@@ -1990,9 +2129,43 @@ function tagSlug(t) {
   return "cap-" + t.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 }
 
+// Where keyboard focus goes back to when an overlay closes: the element that
+// had real focus (Play button, episode card), else the focus-map highlight
+// (movie detail buttons move only the highlight). Read before the overlay
+// exists.
+function overlayOpener() {
+  const a = document.activeElement;
+  if (a && a !== document.body && app.contains(a)) return a;
+  return currentFocus();
+}
+
+// After an overlay closes: rebuild the focus map (it was empty while the
+// overlay was open) and put focus back where the overlay was opened from.
+function restoreOverlayFocus(opener) {
+  buildFocusMap();
+  if (opener && opener.isConnected) {
+    focusFromHover(opener);
+    opener.focus({ preventScroll: true });
+  }
+}
+
+// Close whatever overlay is open through its own dismiss (which restores the
+// Play label and focus); a bare overlay without one is just removed.
+function closeOverlay(overlay) {
+  if (overlay._dismiss) { overlay._dismiss(); return; }
+  overlay.remove();
+  buildFocusMap();
+}
+
 // Open the source modal immediately (with a loading state) so the user sees
 // it working; the list is populated by fillSourceList once sources return.
-function openSourcePickerLoading(d, btn, seasonSel, episodeSel) {
+//
+// The list owns the keyboard while open (onPickerKey): the detail page's
+// own handlers stop arrows/Enter from reaching the global handler, so with
+// focus left on the Play button or an episode card, keys used to act on the
+// page under the list (a second Enter even started a second scrape).
+// opener: where focus returns on close (default: what has focus now).
+function openSourcePickerLoading(d, btn, seasonSel, episodeSel, opener = overlayOpener()) {
   const overlay = el("div", "overlay");
   const panel = el("div", "picker");
   panel.appendChild(el("h2", null, `Play ${d.title || d.name}`));
@@ -2010,7 +2183,18 @@ function openSourcePickerLoading(d, btn, seasonSel, episodeSel) {
   // Watch / Download mode toggle, inside the source list. Default is Watch
   // (the usual play flow); flipping to DL makes a picked source download the
   // episode to the library instead of playing it.
-  const handles = { mode: "play" };
+  // The episode this list is for, fixed now: a late answer for anything
+  // else never fills it.
+  const t = sourceTarget(d, seasonSel ? Number(seasonSel.value) : null,
+                         episodeSel ? Number(episodeSel.value) : null);
+  const handles = {
+    mode: "play", closed: false, moved: false, attempt: null,
+    season: t.season, episode: t.episode,
+    // What a pick plays/downloads: the selection as it was (null for a
+    // movie), as pickSource always sent it.
+    pickSeason: seasonSel ? Number(seasonSel.value) : null,
+    pickEpisode: episodeSel ? Number(episodeSel.value) : null,
+  };
   const epLabel = (d._type === "tv" && seasonSel && episodeSel)
     ? ` S${seasonSel.value} E${episodeSel.value}` : "";
   const modeToggle = el("div", "mode-toggle");
@@ -2033,29 +2217,94 @@ function openSourcePickerLoading(d, btn, seasonSel, episodeSel) {
   list.appendChild(el("div", "spinner"));
   panel.appendChild(list);
 
+  // Refresh re-scrapes (the list is otherwise cached for 30 minutes).
+  const foot = el("div", "picker-foot");
+  const refresh = el("button", "btn btn-ghost picker-refresh", "Refresh");
+  refresh.addEventListener("click", () => loadSourceList(handles, d, seasonSel, episodeSel, { refresh: true }));
   const close = el("button", "btn btn-ghost", "Cancel");
   close.addEventListener("click", () => dismiss());
-  panel.appendChild(close);
+  foot.appendChild(close);
+  foot.appendChild(refresh);
+  panel.appendChild(foot);
   overlay.addEventListener("click", (e) => { if (e.target === overlay) dismiss(); });
 
+  // The only close path (Cancel, Escape/Back, a pick, the global handlers
+  // through overlay._dismiss).
   function dismiss() {
+    if (handles.closed) return;
+    // Once the player is starting there's no cancel: closing now would let
+    // a late /play open mpv behind a closed list.
+    if (handles.attempt && handles.attempt.locked) return;
+    if (handles.attempt) { handles.attempt.controller.abort(); handles.attempt = null; }
+    handles.closed = true;
     overlay.remove();
-    if (btn) { btn.disabled = false; btn.textContent = playLabelFor(d, seasonSel, episodeSel); }
+    if (btn) { setPlayBusy(btn, false); btn.textContent = playLabelFor(d, seasonSel, episodeSel); }
+    restoreOverlayFocus(opener);
   }
+  overlay._dismiss = dismiss;
+  overlay.addEventListener("keydown", (e) => onPickerKey(e, handles));
   overlay.appendChild(panel);
   app.appendChild(overlay);
-  return Object.assign(handles, { overlay, panel, sub, list, dismiss });
+  close.focus({ preventScroll: true });
+  return Object.assign(handles, {
+    overlay, panel, sub, list, dismiss, close, refresh, modeToggle, setMode,
+    activeSeg: () => (handles.mode === "download" ? dlSeg : playSeg),
+  });
 }
 
-function fillSourceList(handles, d, sources, seasonSel, episodeSel) {
+// Keyboard inside the source list: one linear list of stops (the Play/DL
+// toggle as one stop, the rows, Cancel). Up/Down move, Left/Right switch
+// the toggle, Enter/Space activate, Escape/Back close.
+function onPickerKey(e, handles) {
+  const keys = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Enter", " ", "Spacebar",
+                "Escape", "Backspace", "Tab"];
+  if (!keys.includes(e.key)) return;
+  e.stopPropagation();
+  e.preventDefault();
+  if (e.key === "Escape" || e.key === "Backspace") { handles.dismiss(); return; }
+  const a = document.activeElement;
+  if (e.key === "Enter" || e.key === " " || e.key === "Spacebar") {
+    // A repeat is the key still held from the press that opened the list.
+    if (e.repeat || !a || !handles.overlay.contains(a)) return;
+    if (a.classList.contains("src-row") && a.classList.contains("disabled")) return;
+    a.click();
+    return;
+  }
+  const stops = [handles.modeToggle, ...handles.list.querySelectorAll(".src-row"), handles.close,
+                 handles.refresh];
+  const goTo = (s) => {
+    if (!s) return;
+    handles.moved = true;
+    (s === handles.modeToggle ? handles.activeSeg() : s).focus({ preventScroll: false });
+  };
+  const i = stops.findIndex((s) => s === a || s.contains(a));
+  // Cancel and Refresh sit side by side at the bottom: Left/Right move
+  // between them, Up from either goes to the last row.
+  const bottom = a === handles.close || a === handles.refresh;
+  if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+    if (i === 0) { handles.setMode(e.key === "ArrowLeft" ? "play" : "download"); goTo(handles.modeToggle); }
+    else if (a === handles.close && e.key === "ArrowRight" && handles.refresh && !handles.refresh.disabled) goTo(handles.refresh);
+    else if (a === handles.refresh && e.key === "ArrowLeft") goTo(handles.close);
+    return;
+  }
+  if (i === -1) { goTo(stops[0]); return; }
+  if (e.key === "Tab") goTo(stops[Math.min(i + 1, stops.length - 1)]);
+  else if (e.key === "ArrowDown") { if (!bottom) goTo(stops[Math.min(i + 1, stops.length - 1)]); }
+  else if (e.key === "ArrowUp") goTo(stops[Math.max(stops.indexOf(handles.close) > -1 && bottom ? stops.indexOf(handles.close) - 1 : i - 1, 0)]);
+}
+
+// errors: optional Map of row index -> reason, shown inline (one-click
+// Play opens the list this way after its own tries failed).
+function fillSourceList(handles, d, sources, seasonSel, episodeSel, errors) {
   const { sub, list } = handles;
   sub.textContent = seasonSel && episodeSel
     ? `Season ${seasonSel.value}, Episode ${episodeSel.value}  -  ${sources.length} sources`
     : `${sources.length} sources`;
   list.classList.remove("picker-loading");
   list.innerHTML = "";
-  for (const s of sources) {
+  sources.forEach((s, i) => {
     const row = el("div", "src-row");
+    row.tabIndex = 0;
     const top = el("div", "src-row-top");
     // Tags live in a flex:1 wrapper so they take all the width, pinning the
     // Cached badge (a sibling) to the right edge of the row.
@@ -2072,13 +2321,71 @@ function fillSourceList(handles, d, sources, seasonSel, episodeSel) {
       s.provider || "",
     ].filter(Boolean).join("  \u00b7  ");
     row.appendChild(meta);
-    row.addEventListener("click", async () => {
-      const resolved = await pickSource(d, s, seasonSel, episodeSel, handles.mode);
-      if (resolved) handles.dismiss();
-    });
+    if (errors && errors.has(i)) row.appendChild(el("div", "src-error", errors.get(i)));
+    row.addEventListener("click", () => pickFromRow(handles, d, s, row));
     list.appendChild(row);
-  }
+  });
+  // Focus the first row, unless the user already moved somewhere (e.g. to
+  // Cancel) while the list was loading.
+  const first = list.querySelector(".src-row");
+  if (first && !handles.moved && !handles.closed) first.focus({ preventScroll: true });
 }
+
+// One pick from the list. The other rows are disabled before the first
+// await, so a second click (or Enter) can't start a second resolve.
+async function pickFromRow(handles, d, source, row) {
+  if (handles.closed || handles.attempt || row.classList.contains("disabled")) return;
+  const attempt = { controller: new AbortController(), locked: false };
+  handles.attempt = attempt;
+  handles.list.querySelectorAll(".src-row").forEach((r) => { if (r !== row) r.classList.add("disabled"); });
+  const res = await pickSource(d, source, handles.pickSeason, handles.pickEpisode, handles.mode,
+                               rowReporter(handles, row, attempt), attempt.controller.signal);
+  if (handles.attempt !== attempt) return; // cancelled (list closed)
+  handles.attempt = null;
+  if (res.ok) { handles.closed || handles.dismiss(); }
+}
+
+// Progress shown on the picked row: a spinner and the current step, then
+// either success (the caller closes the list) or an inline error with the
+// rows enabled again. Does nothing once the list is closed or the attempt
+// was cancelled.
+function rowReporter(handles, row, attempt) {
+  const live = () => !handles.closed && handles.attempt === attempt;
+  const clear = () => {
+    row.classList.remove("busy");
+    row.querySelectorAll(":scope > .src-busy, :scope > .src-error").forEach((n) => n.remove());
+  };
+  return {
+    // final: from this step on the attempt can't be cancelled.
+    step(text, final) {
+      if (final) attempt.locked = true;
+      if (!live()) return;
+      let line = row.querySelector(":scope > .src-busy");
+      if (!line) {
+        clear();
+        row.classList.add("busy");
+        line = el("div", "src-busy");
+        line.appendChild(el("div", "spinner"));
+        line.appendChild(el("span", "src-status"));
+        row.appendChild(line);
+      }
+      line.querySelector(".src-status").textContent = text;
+    },
+    fail(reason) {
+      attempt.locked = false;
+      if (!live()) return;
+      clear();
+      row.appendChild(el("div", "src-error", reason));
+      handles.attempt = null;
+      handles.list.querySelectorAll(".src-row").forEach((r) => r.classList.remove("disabled"));
+    },
+    done() {
+      if (live()) clear();
+    },
+  };
+}
+
+const NO_REPORTER = { step() {}, fail() {}, done() {} };
 
 function showPickerMessage(handles, msg) {
   const { list } = handles;
@@ -2100,20 +2407,28 @@ async function savedStartSeconds(id, season, episode, type) {
   return 0;
 }
 
-async function pickSource(d, source, seasonSel, episodeSel, mode) {
-  const season = seasonSel ? Number(seasonSel.value) : null;
-  const episode = episodeSel ? Number(episodeSel.value) : null;
-  if (mode === "download") return pickSourceDownload(d, source, season, episode);
+// Play (or, in "download" mode, download) one source. Progress and errors
+// go to `reporter` ({step, fail, done}; no dialogs). `signal` cancels the
+// Torbox step; once "Starting the player..." begins it can't be cancelled.
+// Returns {ok, error, cancelled}.
+async function pickSource(d, source, season, episode, mode, reporter, signal) {
+  const r = reporter || NO_REPORTER;
+  if (mode === "download") return pickSourceDownload(d, source, season, episode, r, signal);
   try {
+    r.step("Getting the stream from Torbox\u2026");
     const resolved = await api("/sources/resolve", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ hash: source.hash, season, episode }),
+      signal,
     });
+    if (signal && signal.aborted) return { ok: false, cancelled: true };
     if (!resolved.download_url) {
-      alert(resolved.error || "Could not get a stream link for this source. Try a cached source.");
-      return false;
+      const error = resolved.error || "Could not get a stream link for this source. Try a cached source.";
+      r.fail(error);
+      return { ok: false, error };
     }
+    r.step("Starting the player\u2026", true);
     const label = (source.title || d.title || d.name) + (episode ? ` S${season}E${episode}` : "");
     const start = await savedStartSeconds(d.id, season, episode, d._type);
     await api("/play", {
@@ -2122,35 +2437,46 @@ async function pickSource(d, source, seasonSel, episodeSel, mode) {
       body: JSON.stringify({ url: resolved.download_url, file_path: label, start_seconds: start,
                              title_id: d.id, type: d._type, season, episode }),
     });
+    r.done();
     navPush("nowplaying", { id: d.id, type: d._type, source, season, episode });
-    return true;
+    return { ok: true };
   } catch (e) {
-    alert("Playback failed: " + e.message);
-    return false;
+    if (e.name === "AbortError" || (signal && signal.aborted)) return { ok: false, cancelled: true };
+    const error = "Playback failed: " + e.message;
+    r.fail(error);
+    return { ok: false, error };
   }
 }
 
 // Download a single resolved source to the library. Dedupes: an episode that
 // is already done is skipped ("Already in library"); one already in progress
-// is skipped ("Already downloading"). Returns true when resolved (so the
-// caller can close the picker), false on failure.
-async function pickSourceDownload(d, source, season, episode) {
+// is skipped ("Already downloading"). Same reporter/signal/result as
+// pickSource.
+async function pickSourceDownload(d, source, season, episode, reporter, signal) {
+  const r = reporter || NO_REPORTER;
   try {
+    r.step("Adding to downloads\u2026");
     const existing = await findDownload(d.id, season, episode, d._type);
-    if (existing && existing.status === "done") { toast("Already in library"); return true; }
+    if (signal && signal.aborted) return { ok: false, cancelled: true };
+    if (existing && existing.status === "done") { r.done(); toast("Already in library"); return { ok: true }; }
     if (existing && (existing.status === "queued" || existing.status === "downloading")) {
+      r.done();
       toast("Already downloading");
-      return true;
+      return { ok: true };
     }
     const resolved = await api("/sources/resolve", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ hash: source.hash, season, episode }),
+      signal,
     });
+    if (signal && signal.aborted) return { ok: false, cancelled: true };
     if (!resolved.download_url) {
-      alert(resolved.error || "Could not get a download link for this source. Try a cached source.");
-      return false;
+      const error = resolved.error || "Could not get a download link for this source. Try a cached source.";
+      r.fail(error);
+      return { ok: false, error };
     }
+    r.step("Adding to downloads\u2026", true);
     // The file the backend picked (the episode's video in a season pack).
     const files = resolved.files || [];
     const target = files.find((f) => f.file_id === resolved.file_id) || files[0] || {};
@@ -2168,11 +2494,14 @@ async function pickSourceDownload(d, source, season, episode) {
         filename: target.name || null,
       }),
     });
+    r.done();
     toast("Download started");
-    return true;
+    return { ok: true };
   } catch (e) {
-    alert("Download failed: " + e.message);
-    return false;
+    if (e.name === "AbortError" || (signal && signal.aborted)) return { ok: false, cancelled: true };
+    const error = "Download failed: " + e.message;
+    r.fail(error);
+    return { ok: false, error };
   }
 }
 
@@ -2189,39 +2518,208 @@ async function findDownload(titleId, season, episode, type) {
     same(season, r.season) && same(episode, r.episode)) || null;
 }
 
-async function startPlayback(d, btn, seasonSel, episodeSel) {
-  btn.disabled = true;
-  // Open the modal up front so the user sees it working; the list fills in
-  // once sources come back.
-  const handles = openSourcePickerLoading(d, btn, seasonSel, episodeSel);
+// ---- Play: one click, or the list (item 1) ----
+// The Play button setting (Settings > Playback, saved by the settings
+// panel, which calls refreshPlayPrefs after saving):
+//   play_button   "top" plays the best source at once; "list" opens the list.
+//   play_fallback when "top" fails: "list" opens the list with the error;
+//                 "next" tries the next sources (up to MAX_AUTO_TRIES) first.
+const PLAY_PREF_DEFAULTS = { play_button: "top", play_fallback: "list" };
+const MAX_AUTO_TRIES = 3;
+let playPrefs = { ...PLAY_PREF_DEFAULTS };
+let playPrefsLoaded = false;
+let playPrefsLoad = null;
+
+// Re-read the Play settings from GET /settings (a missing key means its
+// default). Keeps the last values if the backend can't be reached.
+async function refreshPlayPrefs() {
+  try {
+    const st = await api("/settings");
+    playPrefs = {
+      play_button: st && st.play_button === "list" ? "list" : "top",
+      play_fallback: st && st.play_fallback === "next" ? "next" : "list",
+    };
+    playPrefsLoaded = true;
+  } catch (e) {
+    console.warn("[play] couldn't read the Play settings; using", playPrefs, e);
+    playPrefsLoad = null; // try again next time
+  }
+  return playPrefs;
+}
+
+// Load once (the detail page starts it, so Play rarely waits on it).
+function ensurePlayPrefs() {
+  if (!playPrefsLoad) playPrefsLoad = refreshPlayPrefs();
+  return playPrefsLoad;
+}
+
+// Play and Sources are both off while a play or a list is in progress.
+function setPlayBusy(btn, busy) {
+  btn.disabled = busy;
+  if (btn._sourcesBtn) btn._sourcesBtn.disabled = busy;
+}
+
+// Every Play entry point (Play button, episode card/Enter/menu, a poster's
+// Play via autoplay) lands here. opts.list always opens the list (Sources,
+// "Choose source..."); opts.download downloads the top source the same way
+// one-click Play plays it (a card menu's "Download"), whatever the Play
+// button setting.
+async function startPlayback(d, btn, seasonSel, episodeSel, opts = {}) {
+  if (btn.disabled) return; // one play or list at a time
+  const opener = overlayOpener();
+  setPlayBusy(btn, true);
+  // Synchronous once loaded, so the overlay shows in the same tick.
+  const prefs = playPrefsLoaded ? playPrefs : await ensurePlayPrefs();
+  if (opts.download) {
+    await playTopSource(d, btn, seasonSel, episodeSel, prefs, opener, "download");
+    return;
+  }
+  if (opts.list || prefs.play_button === "list") {
+    // Open the modal up front so the user sees it working; the list fills
+    // in once sources come back.
+    const handles = openSourcePickerLoading(d, btn, seasonSel, episodeSel, opener);
+    await loadSourceList(handles, d, seasonSel, episodeSel);
+    return;
+  }
+  await playTopSource(d, btn, seasonSel, episodeSel, prefs, opener);
+}
+
+// One-click Play: find sources (cache, in-flight prefetch, or a scrape) and
+// play the top one, showing the steps in a small status overlay. Escape
+// cancels until the player is starting. On failure: the list with the
+// error, or (fallback "next") the next sources first.
+// mode "download" (a menu's Download) runs the same steps with
+// pickSourceDownload, and a failure opens the list set to DL.
+async function playTopSource(d, btn, seasonSel, episodeSel, prefs, opener, mode = "play") {
   const season = seasonSel ? Number(seasonSel.value) : null;
   const episode = episodeSel ? Number(episodeSel.value) : null;
-  const key = srcKey(d, season, episode);
+  const t = sourceTarget(d, season, episode);
+  const st = openPlayStatus(d, btn, seasonSel, episodeSel, opener, mode);
+  st.step("Finding sources\u2026");
+  const toList = (fill) => {
+    st.handOff();
+    const handles = openSourcePickerLoading(d, btn, seasonSel, episodeSel, opener);
+    if (mode === "download" && handles.setMode) handles.setMode("download");
+    fill(handles);
+  };
+  let sources;
   try {
-    // Reuse a background prefetch if one is cached or in flight; only fall
-    // back to a fresh fetch when Play was clicked before it had started.
-    let srcs = sourceCache.get(key) || null;
-    if (!srcs) {
-      const inflight = sourceInFlight.get(key);
-      if (inflight) {
-        srcs = await inflight.promise;
-      } else {
-        const body = d._type === "tv"
-          ? { season: season || 1, episode: episode || 1, media_type: d._type }
-          : { media_type: d._type };
-        srcs = await api(`/sources/${d.id}`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        });
-      }
-    }
+    sources = (await getSources(d, t.season, t.episode)).sources || [];
+  } catch (e) {
+    if (st.closed) return;
+    toList((h) => showPickerMessage(h, "Source lookup failed: " + e.message));
+    return;
+  }
+  if (st.closed) return;
+  if (!sources.length) {
+    toList((h) => showPickerMessage(h, "No sources found for this title."));
+    return;
+  }
+  const tries = prefs.play_fallback === "next" ? Math.min(MAX_AUTO_TRIES, sources.length) : 1;
+  const errors = new Map();
+  for (let i = 0; i < tries; i++) {
+    st.setTry(i > 0 ? `Trying source ${i + 1} of ${tries}\u2026` : "");
+    const attempt = st.newAttempt();
+    const res = mode === "download"
+      ? await pickSourceDownload(d, sources[i], season, episode, st.reporter(attempt),
+                                 attempt.controller.signal)
+      : await pickSource(d, sources[i], season, episode, "play", st.reporter(attempt),
+                         attempt.controller.signal);
+    if (res.ok) { if (mode === "download") st.cancelled(); else st.finish(); return; }
+    if (res.cancelled || st.closed) return;
+    errors.set(i, res.error);
+  }
+  toList((h) => fillSourceList(h, d, sources, seasonSel, episodeSel, errors));
+}
+
+// The small overlay one-click Play shows while it works. It owns the
+// keyboard like the list does (Escape/Back or its Cancel button cancel).
+function openPlayStatus(d, btn, seasonSel, episodeSel, opener, mode = "play") {
+  const overlay = el("div", "overlay play-status-overlay");
+  const box = el("div", "play-status");
+  box.setAttribute("role", "status");
+  box.appendChild(el("div", "spinner"));
+  const text = el("div", "ps-text");
+  const epLabel = (d._type === "tv" && seasonSel && episodeSel)
+    ? ` S${seasonSel.value} E${episodeSel.value}` : "";
+  text.appendChild(el("div", "ps-title",
+    `${mode === "download" ? "Download" : "Play"} ${d.title || d.name || ""}${epLabel}`));
+  const tryLine = el("div", "ps-try");
+  const stepLine = el("div", "ps-step");
+  text.appendChild(tryLine);
+  text.appendChild(stepLine);
+  box.appendChild(text);
+  const cancel = el("button", "btn btn-ghost", "Cancel");
+  box.appendChild(cancel);
+  overlay.appendChild(box);
+
+  const st = { closed: false, attempt: null };
+  const remove = () => { st.closed = true; overlay.remove(); };
+  // Escape / Back / Cancel. No cancel once the player is starting (a late
+  // /play would open mpv anyway).
+  // Close and give the page back (cancelled, or a download was added).
+  st.cancelled = () => {
+    remove();
+    setPlayBusy(btn, false);
+    btn.textContent = playLabelFor(d, seasonSel, episodeSel);
+    restoreOverlayFocus(opener);
+  };
+  st.cancel = () => {
+    if (st.closed || (st.attempt && st.attempt.locked)) return;
+    if (st.attempt) st.attempt.controller.abort();
+    st.cancelled();
+  };
+  // The list takes over (it restores the buttons and focus when it closes).
+  st.handOff = () => remove();
+  // Played: Now Playing has replaced the page.
+  st.finish = () => { remove(); setPlayBusy(btn, false); };
+  st.step = (msg) => { if (!st.closed) stepLine.textContent = msg; };
+  st.setTry = (msg) => { if (!st.closed) tryLine.textContent = msg; };
+  st.newAttempt = () => (st.attempt = { controller: new AbortController(), locked: false });
+  st.reporter = (attempt) => ({
+    step(msg, final) { if (final) attempt.locked = true; st.step(msg); },
+    fail() { attempt.locked = false; },
+    done() {},
+  });
+
+  cancel.addEventListener("click", () => st.cancel());
+  overlay._dismiss = () => st.cancel();
+  overlay.addEventListener("keydown", (e) => {
+    const keys = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Enter", " ", "Spacebar",
+                  "Escape", "Backspace", "Tab"];
+    if (!keys.includes(e.key)) return;
+    e.stopPropagation();
+    e.preventDefault();
+    if (e.key === "Escape" || e.key === "Backspace") st.cancel();
+    else if ((e.key === "Enter" || e.key === " " || e.key === "Spacebar") && !e.repeat &&
+             document.activeElement === cancel) st.cancel();
+  });
+  app.appendChild(overlay);
+  cancel.focus({ preventScroll: true });
+  return st;
+}
+
+// Fill an open list with the sources for the episode it was opened for
+// (handles.season/episode, fixed at open). refresh re-scrapes.
+async function loadSourceList(handles, d, seasonSel, episodeSel, opts = {}) {
+  const token = (handles.loadToken = (handles.loadToken || 0) + 1);
+  if (opts.refresh) {
+    handles.list.classList.add("picker-loading");
+    handles.list.innerHTML = "";
+    handles.list.appendChild(el("div", "spinner"));
+    handles.sub.textContent = "Finding sources via Torbox...";
+  }
+  try {
+    const srcs = await getSources(d, handles.season, handles.episode, opts);
+    // Closed, or a newer load (Refresh) took over.
+    if (handles.closed || token !== handles.loadToken) return;
     if (!srcs.sources || !srcs.sources.length) {
       showPickerMessage(handles, "No sources found for this title.");
     } else {
       fillSourceList(handles, d, srcs.sources, seasonSel, episodeSel);
     }
   } catch (e) {
+    if (handles.closed || token !== handles.loadToken) return;
     showPickerMessage(handles, "Source lookup failed: " + e.message);
   }
 }
@@ -2394,7 +2892,12 @@ let scrollLockUntil = 0;
 
 function focusables() {
   const overlay = document.querySelector(".overlay");
-  if (overlay) return [...overlay.querySelectorAll(".src-row, .btn")];
+  // An overlay (source list, play status) moves real focus and handles its
+  // own keys, so the page's focus map is empty while one is open.
+  if (overlay) return [];
+  // Settings moves real DOM focus itself (settingsKeydown); the global map
+  // would fight it on every DOM change.
+  if (app.querySelector(".settings")) return [];
   return [...app.querySelectorAll(".card, .btn, .src-row, select")];
 }
 
@@ -2522,13 +3025,7 @@ function activate() { const el = currentFocus(); if (el) el.click(); }
 
 function goBack() {
   const overlay = document.querySelector(".overlay");
-  if (overlay) {
-    overlay.remove();
-    const btn = document.querySelector(".detail .btn");
-    if (btn) { btn.disabled = false; btn.textContent = "Play"; }
-    buildFocusMap();
-    return;
-  }
+  if (overlay) { closeOverlay(overlay); return; }
   navBack();
 }
 
@@ -2539,29 +3036,438 @@ function stepSelect(el, delta) {
   el.dispatchEvent(new Event("change", { bubbles: true }));
 }
 
-/* Settings: Trakt sign-in (device flow) + sync */
-async function renderSettings() {
+/* Settings: a rail of categories and one category's sections at a time.
+   Only the open category's loaders run, so opening Settings no longer walks
+   the poster folder or calls every service. Each loader looks its panel up
+   by id and does nothing when the panel isn't on screen. */
+const SETTINGS = [
+  { id: "playback", title: "Playback", sections: [
+    { id: "playbutton-panel", title: "Play button", load: () => loadPlayButtonPanel() },
+    { id: "playback-panel", title: "Fullscreen mode", load: () => loadPlaybackStatus() },
+  ] },
+  { id: "language", title: "Language", sections: [
+    { id: "language-panel", title: "Audio and subtitles", load: () => loadLanguagePanel() },
+  ] },
+  { id: "accounts", title: "Accounts", sections: [
+    { id: "torbox-panel", title: "Torbox", load: () => loadTorboxStatus() },
+    { id: "tmdb-panel", title: "TMDB", load: () => loadTmdbStatus() },
+    { id: "sync-panel", title: "Google Drive", load: () => loadSyncStatus() },
+    { id: "trakt-panel", title: "Trakt", load: () => loadTraktStatus() },
+  ] },
+  { id: "storage", title: "Storage", sections: [
+    { id: "downloads-panel", title: "Downloads", load: () => loadDownloadsFolderPanel() },
+    { id: "cache-panel", title: "Cache", load: () => loadCacheStatus() },
+  ] },
+  { id: "about", title: "About", sections: [
+    { id: "updates-panel", title: "Updates", load: () => loadUpdatesStatus() },
+    { id: "logs-panel", title: "Logs", load: () => loadLogsPanel() },
+  ] },
+];
+// Which category a top-bar problem dot belongs to.
+const CAT_SVC = { tmdb: "accounts", torbox: "accounts", trakt: "accounts", drive: "accounts" };
+// The category last open, for this session ("s" and the gear reopen it).
+let lastSettingsCat = "playback";
+// One GET /config per category view: Storage has two panels that read it,
+// and the size walk is the slow part.
+let settingsConfigCache = {};
+
+function settingsCat(id) { return SETTINGS.find((c) => c.id === id) || SETTINGS[0]; }
+function settingsCatOf(panelId) {
+  return SETTINGS.find((c) => c.sections.some((x) => x.id === panelId)) || null;
+}
+
+function getSettingsConfig(sizes) {
+  const k = sizes ? "sizes" : "paths";
+  if (!settingsConfigCache[k]) {
+    settingsConfigCache[k] = api(sizes ? "/config" : "/config?sizes=false");
+    settingsConfigCache[k].catch(() => { settingsConfigCache = {}; });
+  }
+  return settingsConfigCache[k];
+}
+
+async function renderSettings(params) {
   stopPlayPoll();
   hideHero();
+  const cat = settingsCat((params && params.cat) || lastSettingsCat);
   const app = document.getElementById("app");
   app.innerHTML =
-    '<div class="settings"><h1>Settings</h1>' +
-    '<section class="trakt-panel" id="playback-panel"><h2>Playback</h2>' +
-    '<p class="muted">Loading&hellip;</p></section>' +
-    '<section class="trakt-panel" id="trakt-panel"><h2>Trakt</h2>' +
-    '<p class="muted">Loading&hellip;</p></section>' +
-    '<section class="trakt-panel" id="sync-panel"><h2>Sync</h2>' +
-    '<p class="muted">Loading&hellip;</p></section>' +
-    '<section class="trakt-panel" id="tmdb-panel"><h2>TMDB</h2>' +
-    '<p class="muted">Loading&hellip;</p></section>' +
-    '<section class="trakt-panel" id="torbox-panel"><h2>Torbox</h2>' +
-    '<p class="muted">Loading&hellip;</p></section>' +
-    '<section class="trakt-panel" id="cache-panel"><h2>Cache</h2>' +
-    '<p class="muted">Loading&hellip;</p></section>' +
-    '<section class="trakt-panel" id="updates-panel"><h2>Updates</h2>' +
-    '<p class="muted">Loading&hellip;</p></section></div>';
-  await Promise.all([loadPlaybackStatus(), loadTraktStatus(), loadSyncStatus(), loadTmdbStatus(), loadTorboxStatus(), loadCacheStatus(), loadUpdatesStatus()]);
+    '<div class="settings"><h1>Settings</h1><div class="set-layout">' +
+    '<nav class="set-rail" aria-label="Settings categories">' +
+    SETTINGS.map((c) =>
+      '<button class="set-cat" data-cat="' + c.id + '">' + esc(c.title) +
+      '<span class="flag" title="Needs attention"></span></button>').join("") +
+    '</nav><div class="set-pane"></div></div></div>';
+  const root = app.querySelector(".settings");
+  root.addEventListener("keydown", settingsKeydown);
+  // Real focus drives the existing .focused styles.
+  root.addEventListener("focusin", (e) => {
+    root.querySelectorAll(".focused").forEach((n) => n.classList.remove("focused"));
+    if (e.target.matches("button, select, .set-cat")) e.target.classList.add("focused");
+  });
+  root.querySelectorAll(".set-cat").forEach((b) =>
+    b.addEventListener("click", () => { showSettingsCat(b.dataset.cat); b.focus(); }));
+  const loaded = showSettingsCat(cat.id);
+  const active = root.querySelector('.set-cat[data-cat="' + cat.id + '"]');
+  if (active) active.focus();
+  renderServiceStatus(); // paint the rail's problem flags from the last status
+  await loaded;
   refreshSvcStatus();
+}
+
+// Swap the pane to one category and run only its loaders.
+function showSettingsCat(catId) {
+  const root = document.querySelector(".settings");
+  if (!root) return Promise.resolve();
+  const cat = settingsCat(catId);
+  lastSettingsCat = cat.id;
+  settingsConfigCache = {};
+  if (history.state && history.state.view === "settings") {
+    history.replaceState({ ...history.state, params: { ...(history.state.params || {}), cat: cat.id } }, "", "");
+  }
+  root.querySelectorAll(".set-cat").forEach((b) => b.classList.toggle("active", b.dataset.cat === cat.id));
+  const pane = root.querySelector(".set-pane");
+  pane.dataset.cat = cat.id;
+  pane.innerHTML = cat.sections.length
+    ? cat.sections.map((x) =>
+        '<section class="trakt-panel" id="' + x.id + '"><h2>' + esc(x.title) + '</h2>' +
+        '<p class="muted">Loading&hellip;</p></section>').join("")
+    : '<p class="muted">Nothing here yet.</p>';
+  return Promise.all(cat.sections.map((x) => Promise.resolve().then(x.load).catch((e) =>
+    console.warn("settings: " + x.id + " failed to load", e))));
+}
+
+// Controls in the pane, in DOM order, that can take focus right now.
+function settingsPaneControls() {
+  const pane = document.querySelector(".settings .set-pane");
+  if (!pane) return [];
+  return [...pane.querySelectorAll("button, input, select, textarea, a[href]")]
+    .filter((n) => !n.disabled && n.offsetParent !== null && n.type !== "hidden");
+}
+
+function focusSettingsRail() {
+  const b = document.querySelector(".settings .set-cat.active") || document.querySelector(".settings .set-cat");
+  if (b) b.focus();
+}
+
+// Controls of one card (section), in DOM order.
+function settingsCardControls(card) {
+  return settingsPaneControls().filter((n) => card.contains(n));
+}
+
+// Cards in the pane that have something to focus, in reading order.
+function settingsCards() {
+  const pane = document.querySelector(".settings .set-pane");
+  if (!pane) return [];
+  return [...pane.querySelectorAll(":scope > section")].filter((c) => settingsCardControls(c).length);
+}
+
+function focusSettingsControl(n) {
+  if (!n) return false;
+  n.focus();
+  n.scrollIntoView({ block: "nearest" });
+  return true;
+}
+
+// Up/Down: within the card; past its first/last control, the card above or
+// below in the grid (overlapping columns, nearest first), entering at its
+// last/first control. Stays put when there's none.
+function stepSettingsPane(from, delta) {
+  const card = from.closest(".set-pane > section");
+  if (!card) return;
+  const list = settingsCardControls(card);
+  const i = list.indexOf(from);
+  if (focusSettingsControl(list[i + delta])) return;
+  const r = card.getBoundingClientRect();
+  let best = null, bestGap = Infinity;
+  for (const c of settingsCards()) {
+    if (c === card) continue;
+    const q = c.getBoundingClientRect();
+    if (q.right <= r.left || q.left >= r.right) continue; // not in this column
+    const gap = delta > 0 ? q.top - r.bottom : r.top - q.bottom;
+    if (gap >= -1 && gap < bestGap) { best = c; bestGap = gap; }
+  }
+  if (best) {
+    const ctl = settingsCardControls(best);
+    focusSettingsControl(delta > 0 ? ctl[0] : ctl[ctl.length - 1]);
+  }
+}
+
+// Left/Right: the previous/next card in reading order, at its first
+// control. Left from the first card returns to the rail.
+function stepSettingsCard(from, delta) {
+  const cards = settingsCards();
+  const i = cards.indexOf(from.closest(".set-pane > section"));
+  const next = cards[i + delta];
+  if (next) focusSettingsControl(settingsCardControls(next)[0]);
+  else if (delta < 0) focusSettingsRail();
+}
+
+// Keys inside Settings. Rail: Up/Down switch category, Right/Enter go into
+// the pane, Backspace goes back. Pane: Up/Down move within a card (and on
+// to the card above/below), Left/Right move from card to card (Left from
+// the first card returns to the rail), Backspace/Escape return to the rail. In a text field only Up/Down/Escape are taken; the
+// rest edit the text. An open dropdown handles its own keys. Every key
+// handled here stops before the global handler, which drives the card focus
+// map.
+function settingsKeydown(e) {
+  const t = e.target;
+  const k = e.key;
+  const take = () => { e.preventDefault(); e.stopPropagation(); };
+  const typing = (t.tagName === "INPUT" && !["button", "checkbox", "radio", "submit"].includes(t.type)) ||
+    t.tagName === "TEXTAREA";
+  if (typing) {
+    if (k === "ArrowUp" || k === "ArrowDown") { take(); stepSettingsPane(t, k === "ArrowDown" ? 1 : -1); return; }
+    if (k === "Escape") { take(); focusSettingsRail(); return; }
+    e.stopPropagation(); // typing "s" or Backspace must stay in the field
+    return;
+  }
+  if (t.classList.contains("set-cat")) {
+    const rail = [...document.querySelectorAll(".settings .set-cat")];
+    const i = rail.indexOf(t);
+    if (k === "ArrowUp" || k === "ArrowDown") {
+      take();
+      const n = rail[i + (k === "ArrowDown" ? 1 : -1)];
+      if (n) { n.focus(); showSettingsCat(n.dataset.cat); }
+      return;
+    }
+    if (k === "ArrowRight" || k === "Enter" || k === " ") {
+      take();
+      const first = settingsPaneControls()[0];
+      if (first) first.focus();
+      return;
+    }
+    if (k === "Backspace") { take(); navBack(); return; }
+    if (k === "ArrowLeft") { take(); return; }
+    return;
+  }
+  if (k === "ArrowDown" || k === "ArrowUp") { take(); stepSettingsPane(t, k === "ArrowDown" ? 1 : -1); return; }
+  if (k === "ArrowRight" || k === "ArrowLeft") { take(); stepSettingsCard(t, k === "ArrowRight" ? 1 : -1); return; }
+  if (k === "Backspace" || k === "Escape") { take(); focusSettingsRail(); return; }
+  if (k === "Enter" || k === " ") { e.stopPropagation(); return; } // the button's own click
+}
+
+// PUT one or more settings; returns the refreshed settings view.
+function putSettings(body) {
+  return api("/settings", { method: "PUT", headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify(body) });
+}
+
+// A row of buttons for one choice setting, like the fullscreen modes:
+// the chosen one is solid, the others ghost. Buttons are updated in place so
+// keyboard focus stays on the one pressed. onChange(value) saves.
+function choiceButtons(options, current, onChange) {
+  const wrap = el("div", "mode-list");
+  const paint = (v) => wrap.querySelectorAll("[data-value]").forEach((b) =>
+    b.classList.toggle("btn-ghost", b.dataset.value !== v));
+  for (const o of options) {
+    const b = el("button", "btn", o.label);
+    b.dataset.value = o.value;
+    b.addEventListener("click", async () => {
+      if (b.dataset.value === wrap.dataset.value) return;
+      if (await onChange(o.value) !== false) { wrap.dataset.value = o.value; paint(o.value); }
+    });
+    wrap.appendChild(b);
+  }
+  wrap.dataset.value = current;
+  paint(current);
+  return wrap;
+}
+
+// A dropdown that looks and works like the season selector: a button you
+// enter with Enter/Space; only while its list is open do Up/Down move, Enter
+// picks, Escape/Backspace close. onPick(value) saves; false keeps the old
+// value.
+function settingsDropdown(id, label, options, current, onPick) {
+  const field = el("div", "set-field");
+  field.appendChild(el("span", "set-label", label));
+  const wrap = el("div", "set-dropdown");
+  const btn = el("button", "season-btn", "");
+  btn.id = id;
+  btn.setAttribute("aria-haspopup", "listbox");
+  btn.setAttribute("aria-expanded", "false");
+  const list = el("div", "season-list");
+  list.setAttribute("role", "listbox");
+  list.tabIndex = -1;
+  const items = options.map((o) => {
+    const it = el("div", "season-item", o.label);
+    it.dataset.value = o.value;
+    it.setAttribute("role", "option");
+    list.appendChild(it);
+    return it;
+  });
+  let value = current;
+  const labelOf = (v) => (options.find((o) => o.value === v) || options[0]).label;
+  btn.textContent = labelOf(value);
+  const setActive = (idx) => items.forEach((it, i) => it.classList.toggle("active", i === idx));
+  const open = () => {
+    list.classList.add("open");
+    btn.setAttribute("aria-expanded", "true");
+    setActive(Math.max(0, items.findIndex((it) => it.dataset.value === value)));
+    list.focus();
+  };
+  const close = () => {
+    list.classList.remove("open");
+    btn.setAttribute("aria-expanded", "false");
+    btn.focus();
+  };
+  const pick = async (v) => {
+    close();
+    if (v === value) return;
+    const old = value;
+    value = v;
+    btn.textContent = labelOf(v);
+    if (await onPick(v) === false) { value = old; btn.textContent = labelOf(old); }
+  };
+  btn.addEventListener("click", () => (list.classList.contains("open") ? close() : open()));
+  list.addEventListener("keydown", (e) => {
+    e.stopPropagation(); // the list owns every key while open
+    const k = e.key;
+    let idx = items.findIndex((it) => it.classList.contains("active"));
+    if (k === "ArrowDown") { e.preventDefault(); idx = Math.min(idx + 1, items.length - 1); }
+    else if (k === "ArrowUp") { e.preventDefault(); idx = Math.max(idx - 1, 0); }
+    else if (k === "Enter" || k === " " || k === "Spacebar") { e.preventDefault(); pick(items[idx].dataset.value); return; }
+    else if (k === "Escape" || k === "Backspace") { e.preventDefault(); close(); return; }
+    else { e.preventDefault(); return; }
+    setActive(idx);
+    items[idx].scrollIntoView({ block: "nearest" });
+  });
+  items.forEach((it) => it.addEventListener("click", () => pick(it.dataset.value)));
+  // A click elsewhere closes it, like the season list.
+  document.addEventListener("click", (e) => {
+    if (list.classList.contains("open") && !wrap.contains(e.target)) {
+      list.classList.remove("open");
+      btn.setAttribute("aria-expanded", "false");
+    }
+  });
+  wrap.appendChild(btn);
+  wrap.appendChild(list);
+  field.appendChild(wrap);
+  return field;
+}
+
+/* Settings > Playback: what the Play button does (v0.3.0 item 1). */
+const PLAY_BUTTON_INFO = [
+  { value: "top", label: "Play the top source" },
+  { value: "list", label: "Always show the source list" },
+];
+const PLAY_FALLBACK_INFO = [
+  { value: "list", label: "Open the source list" },
+  { value: "next", label: "Try the next source (up to 3)" },
+];
+
+async function loadPlayButtonPanel() {
+  const panel = document.getElementById("playbutton-panel");
+  if (!panel) return;
+  let s;
+  try { s = await api("/settings"); }
+  catch (e) { panel.innerHTML = '<h2>Play button</h2><p class="muted">Status unavailable.</p>'; return; }
+  if (!document.getElementById("playbutton-panel")) return;
+  panel.innerHTML = '<h2>Play button</h2>';
+  const msg = el("p", "muted", "");
+  const fallback = el("div", "set-sub");
+  fallback.appendChild(el("p", "set-label", "If it fails"));
+  const save = async (body) => {
+    try {
+      await putSettings(body);
+      msg.textContent = "Saved.";
+      if (typeof refreshPlayPrefs === "function") refreshPlayPrefs();
+      return true;
+    } catch (e) {
+      msg.textContent = "Couldn't save: " + e.message;
+      return false;
+    }
+  };
+  const showFallback = (mode) => { fallback.style.display = mode === "top" ? "" : "none"; };
+  panel.appendChild(choiceButtons(PLAY_BUTTON_INFO, s.play_button || "top", async (v) => {
+    const ok = await save({ play_button: v });
+    if (ok) showFallback(v);
+    return ok;
+  }));
+  fallback.appendChild(choiceButtons(PLAY_FALLBACK_INFO, s.play_fallback || "list",
+    (v) => save({ play_fallback: v })));
+  panel.appendChild(fallback);
+  panel.appendChild(el("p", "muted", "Sources (next to Play) and \u201cChoose source\u2026\u201d in a card's menu always open the list, with Download."));
+  panel.appendChild(msg);
+  showFallback(s.play_button || "top");
+}
+
+/* Settings > Language: audio and subtitle languages (v0.3.0 item 4). The
+   backend sets them in mpv on every /play. */
+async function loadLanguagePanel() {
+  const panel = document.getElementById("language-panel");
+  if (!panel) return;
+  let s;
+  try { s = await api("/settings"); }
+  catch (e) { panel.innerHTML = '<h2>Audio and subtitles</h2><p class="muted">Status unavailable.</p>'; return; }
+  if (!document.getElementById("language-panel")) return;
+  const langs = s.languages || [{ code: "en", name: "English" }];
+  panel.innerHTML = '<h2>Audio and subtitles</h2>';
+  const msg = el("p", "muted", "Applies from the next video you play.");
+  const save = async (body) => {
+    try { await putSettings(body); msg.textContent = "Saved. Applies from the next video you play."; return true; }
+    catch (e) { msg.textContent = "Couldn't save: " + e.message; return false; }
+  };
+  const options = langs.map((l) => ({ value: l.code, label: l.name }));
+  const select = (id, label, key) => {
+    panel.appendChild(settingsDropdown(id, label, options, s[key] || "en",
+      (v) => save({ [key]: v })));
+  };
+  select("lang-audio", "Audio language", "audio_lang");
+  select("lang-sub", "Subtitle language", "sub_lang");
+  panel.appendChild(el("p", "set-label", "Original audio for titles not in your audio language"));
+  panel.appendChild(choiceButtons(
+    [{ value: "1", label: "On: original audio, with subtitles" }, { value: "", label: "Off: always your audio language" }],
+    s.prefer_original_audio === false ? "" : "1",
+    (v) => save({ prefer_original_audio: v })));
+  panel.appendChild(el("p", "muted",
+    "Subtitles show only when the audio isn't in your subtitle language. Forced subtitles (signs, foreign lines) always show."));
+  panel.appendChild(msg);
+}
+
+/* Settings > Storage: the downloads folder and the space it uses. */
+async function loadDownloadsFolderPanel() {
+  const panel = document.getElementById("downloads-panel");
+  if (!panel) return;
+  let st;
+  try { st = await getSettingsConfig(true); }
+  catch (e) { panel.innerHTML = '<h2>Downloads</h2><p class="muted">Status unavailable.</p>'; return; }
+  if (!document.getElementById("downloads-panel")) return;
+  panel.innerHTML =
+    '<h2>Downloads</h2>' +
+    '<p>Space used: <strong>' + fmtBytes(st.download_bytes || 0) + '</strong></p>' +
+    '<p class="muted">' + esc(st.download_dir || "") + '</p>' +
+    '<button class="btn" id="dl-open">Open downloads folder</button>' +
+    '<p class="muted" id="dl-open-msg"></p>';
+  panel.querySelector("#dl-open").addEventListener("click", () =>
+    openFolder(st.download_dir, panel.querySelector("#dl-open-msg")));
+}
+
+/* Settings > About: where the logs are, and a button to open the folder. */
+async function loadLogsPanel() {
+  const panel = document.getElementById("logs-panel");
+  if (!panel) return;
+  let st;
+  try { st = await getSettingsConfig(false); }
+  catch (e) { panel.innerHTML = '<h2>Logs</h2><p class="muted">Status unavailable.</p>'; return; }
+  if (!document.getElementById("logs-panel")) return;
+  panel.innerHTML =
+    '<h2>Logs</h2>' +
+    '<p class="muted">shell.log and backend.log, useful when something goes wrong.</p>' +
+    '<p class="muted">' + esc(st.log_dir || "") + '</p>' +
+    '<button class="btn" id="logs-open">Open logs folder</button>' +
+    '<p class="muted" id="logs-open-msg"></p>';
+  panel.querySelector("#logs-open").addEventListener("click", () =>
+    openFolder(st.log_dir, panel.querySelector("#logs-open-msg")));
+}
+
+// open::that in the shell opens folders as well as URLs.
+async function openFolder(dir, msgEl) {
+  if (!dir) return;
+  try { await tauriInvoke("open_url", { url: dir }); if (msgEl) msgEl.textContent = ""; }
+  catch (e) {
+    console.warn("could not open " + dir, e);
+    if (msgEl) msgEl.textContent = "Couldn't open the folder: " + e;
+  }
 }
 
 /* Settings: playback mode (how mpv times frames; PUT /settings playback_mode).
@@ -2579,7 +3485,7 @@ async function loadPlaybackStatus() {
   if (!panel) return;
   let s;
   try { s = await api("/settings"); }
-  catch (e) { panel.innerHTML = '<h2>Playback</h2><p class="muted">Status unavailable.</p>'; return; }
+  catch (e) { panel.innerHTML = '<h2>Fullscreen mode</h2><p class="muted">Status unavailable.</p>'; return; }
   renderPlaybackPanel(s.playback_mode || "exclusive");
 }
 
@@ -2587,7 +3493,7 @@ function renderPlaybackPanel(current) {
   const panel = document.getElementById("playback-panel");
   if (!panel) return;
   panel.innerHTML =
-    '<h2>Playback</h2>' +
+    '<h2>Fullscreen mode</h2>' +
     '<div class="mode-list">' +
     PLAYBACK_MODE_INFO.map(m =>
       '<button class="btn" data-mode="' + m.key + '">' + esc(m.label) + '</button>').join("") +
@@ -2688,7 +3594,7 @@ async function loadCacheStatus() {
   const panel = document.getElementById("cache-panel");
   if (!panel) return;
   let st;
-  try { st = await api("/config"); }
+  try { st = await getSettingsConfig(true); }
   catch (e) { panel.innerHTML = '<h2>Cache</h2><p class="muted">Status unavailable.</p>'; return; }
   renderCachePanel(st);
 }
@@ -2816,14 +3722,14 @@ async function loadSyncStatus() {
   try {
     [s, d] = await Promise.all([api("/settings"), api("/drive/status")]);
   } catch (e) {
-    panel.innerHTML = '<h2>Sync</h2><p class="muted">Status unavailable.</p>';
+    panel.innerHTML = '<h2>Google Drive</h2><p class="muted">Status unavailable.</p>';
     return;
   }
   const syncInfo = s.sync || {};
   const lastSync = syncInfo.last_sync || null;
   const pending = syncInfo.pending_count != null ? syncInfo.pending_count : 0;
 
-  let html = '<h2>Sync</h2>';
+  let html = '<h2>Google Drive</h2>';
 
   // 1. Device (read-only: this machine's id, defaults to the Windows username)
   html += '<p class="muted">Device: ' + esc(s.device_id || "") + '</p>';
@@ -3125,6 +4031,16 @@ document.addEventListener("keydown", (e) => {
   }
   if (e.key === "/") { e.preventDefault(); search.focus(); return; }
   if (!inSearch && e.key === "s") { e.preventDefault(); navPush("settings", {}); return; }
+  // Settings handles its own keys once focus is inside it (settingsKeydown);
+  // a key pressed with focus elsewhere (after a mouse click, or leaving the
+  // search box) brings focus back to the rail.
+  const settingsRoot = app.querySelector(".settings");
+  if (settingsRoot && !settingsRoot.contains(document.activeElement) &&
+      ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Enter", " "].includes(e.key)) {
+    e.preventDefault();
+    focusSettingsRail();
+    return;
+  }
 
   const cur = currentFocus();
   if (cur && cur.tagName === "SELECT") {
@@ -3159,12 +4075,7 @@ document.addEventListener("keydown", (e) => {
         if (a) a.classList.remove("active");
       } else {
         const overlay = document.querySelector(".overlay");
-        if (overlay) {
-          overlay.remove();
-          const b = document.querySelector(".detail .btn");
-          if (b) { b.disabled = false; b.textContent = "Play"; }
-          buildFocusMap();
-        }
+        if (overlay) closeOverlay(overlay);
       }
       break;
     }

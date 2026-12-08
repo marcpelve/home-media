@@ -3,7 +3,7 @@
 Lightweight native Windows media app to replace Kodi.
 Design: PLAN.md  ·  Detailed log: STATE.md  ·  Latest handoff: HANDOFF.md  ·  This file: phase checklist.
 
-**All build phases done. Current release: v0.2.6 (2026-12-07, built by CI). Next: v0.3.0, planned in PLAN.md S17 (per-item design: docs/plan-v0.3.0.md). Round 1 done (2026-12-08); next: round 2.**
+**All build phases done. Current release: v0.2.6 (2026-12-07, built by CI). Next: v0.3.0, planned in PLAN.md S17 (per-item design: docs/plan-v0.3.0.md). Rounds 1 and 2 done (2026-12-08); next: round 3.**
 
 ## Phases
 
@@ -142,18 +142,22 @@ Round 1, foundations (PR: v0.3.0/round-1; tested on the dev PC 2026-12-08):
 - [x] Closing pushes only what changed on this PC (no full sync): about
       3 s from X to the backend stopping, was 7-10 s
 
-Round 2, settings + playback flow:
-- [ ] 21 Browser tests run in build-test.bat
-- [ ] 12 Settings screen in categories
-- [ ] 24 Update bubble at startup (fix, amber, version, 12 h re-check)
-- [ ] 14 Keyboard focus in the source list
-- [ ] 2 Source cache (30 min, strictly per title)
-- [ ] 9 Torbox "not cached" expires
-- [ ] 13 Feedback while a source starts playing
-- [ ] 1 One-click Play + Play button settings
-- [ ] 4 Audio/subtitle languages, original audio for non-English titles
-- [ ] 5 Air dates on episode cards
-- [ ] 19 12 h TMDB cache for shows still airing
+Round 2, settings + playback flow (PR: v0.3.0/round-2; tested on the dev PC 2026-12-08):
+- [x] 21 Browser tests run in build-test.bat
+- [x] 12 Settings screen in categories
+- [x] 24 Update bubble at startup (fix, amber, version, 12 h re-check)
+- [x] 14 Keyboard focus in the source list
+- [x] 2 Source cache (30 min, strictly per title)
+- [x] 9 Torbox "not cached" expires
+- [x] 13 Feedback while a source starts playing
+- [x] 1 One-click Play + Play button settings
+- [x] 4 Audio/subtitle languages, original audio for non-English titles
+- [x] 5 Air dates on episode cards
+- [x] 19 12 h TMDB cache for shows still airing
+- [x] From testing: "Download" in the card menus (top source, like Play);
+      Left/Right between Cancel and Refresh in the source list; Settings
+      Left/Right move between cards, Up/Down within one; language lists work
+      like the season selector; long paths wrap
 
 Round 3:
 - [ ] 10 Faster Home load (measured)

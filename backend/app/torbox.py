@@ -22,6 +22,7 @@ import logging
 import re
 import sqlite3
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import httpx
@@ -47,6 +48,15 @@ VIDEO_EXTENSIONS = (".mkv", ".mp4", ".avi", ".m4v", ".ts", ".m2ts", ".mov",
                     ".wmv", ".webm", ".mpg", ".mpeg")
 
 _NETWORK_ERROR = "Couldn't reach Torbox. Check your connection."
+
+# A "not cached" answer is only trusted this long: Torbox caches torrents
+# all the time, so a 0 kept forever hid sources that became instant.
+NOT_CACHED_TTL_H = 6
+
+
+def _utcnow() -> datetime:
+    """Now in UTC; a function so tests can move the clock."""
+    return datetime.now(timezone.utc)
 
 
 class TorboxError(Exception):
@@ -244,11 +254,12 @@ class TorboxClient:
         conn = sqlite3.connect(self._db_path)
         try:
             conn.execute(
-                "INSERT INTO debrid_state (hash, cached, torbox_added, added_at, note) "
-                "VALUES (?, ?, ?, datetime('now'), ?) "
+                "INSERT INTO debrid_state "
+                "(hash, cached, torbox_added, added_at, note, checked_at) "
+                "VALUES (?, ?, ?, datetime('now'), ?, datetime('now')) "
                 "ON CONFLICT(hash) DO UPDATE SET "
                 "cached = excluded.cached, torbox_added = excluded.torbox_added, "
-                "note = excluded.note",
+                "note = excluded.note, checked_at = excluded.checked_at",
                 (hash, cached, torbox_added, note),
             )
             conn.commit()
@@ -267,13 +278,38 @@ class TorboxClient:
 
     # -- public API methods --------------------------------------------------
 
-    async def check_cached(self, hash: str) -> bool:
-        """Is this hash in the debrid? Short-circuits via debrid_state."""
-        row = self._state_get(hash)
-        if row is not None and row["cached"] is not None:
-            return bool(row["cached"])
+    @staticmethod
+    def _not_cached_is_fresh(checked_at: str | None) -> bool:
+        """Was a "not cached" answer given within NOT_CACHED_TTL_H?
+        checked_at is SQLite's datetime('now'): UTC 'YYYY-MM-DD HH:MM:SS'."""
+        if not checked_at:
+            return False
+        try:
+            when = datetime.strptime(checked_at, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+        except ValueError:
+            return False
+        return _utcnow() - when < timedelta(hours=NOT_CACHED_TTL_H)
 
-        data = await self._get("/v1/api/torrents/checkcached", params={"hash": hash})
+    async def check_cached(self, hash: str) -> bool:
+        """Is this hash in the debrid? Short-circuits via debrid_state.
+
+        A stored 1 is trusted; a stored 0 only until it is NOT_CACHED_TTL_H
+        old, then Torbox is asked again. If that re-check fails, the old 0 is
+        kept (checked_at untouched, so the next call retries)."""
+        row = self._state_get(hash)
+        if row is not None and row["cached"]:
+            return True
+        if row is not None and self._not_cached_is_fresh(row["checked_at"]):
+            return False
+
+        try:
+            data = await self._get("/v1/api/torrents/checkcached", params={"hash": hash})
+        except Exception as e:
+            if row is None:
+                raise
+            log.warning("torbox: re-check of a not-cached hash failed (%s); keeping 0",
+                        type(e).__name__)
+            return False
         cached = bool(data)
         self._state_upsert(hash, 1 if cached else 0, 0, None)
         return cached

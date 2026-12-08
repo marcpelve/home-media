@@ -759,6 +759,29 @@ Full design: PLAN.md. This file tracks multi-session progress.
   (pusher flush, failed pushes retried, no pull); closing takes about 3 s,
   most of it the one Drive write. 391 backend tests; browser tests
   smoke_quit 17/17, smoke_nowplaying 11/11, smoke_downloads 7/7.
+- (2026-12-08) v0.3.0 round 2 (branch v0.3.0/round-2; three parallel
+  tracks merged: settings, sources, air dates). Settings is a rail of five
+  categories (Playback, Language, Accounts, Storage, About) from a SETTINGS
+  registry; only the open category loads; new Downloads and Logs panels;
+  it moves real focus itself (Up/Down within a card, Left/Right between
+  cards). The update bubble works (it compared the shell's result with
+  true), is amber, names the version and re-checks every 12 h. One-click
+  Play plays the top source with a status box (Settings: "Always show the
+  source list", and "If it fails": open the list or try the next 3); a
+  Sources button and "Choose source…"/"Download" in the card menus. The
+  source list takes keyboard focus; rows show each step and errors inline.
+  Sources are cached 30 min keyed by (tmdb_id, type, season, episode), the
+  answer echoes its key and the picker checks it. Torbox "not cached" is
+  re-checked after 6 h. Languages: every /play sets alang/slang (original
+  language first for non-English titles, setting on by default) and
+  subs-with-matching-audio=forced, subs-fallback=no over IPC. Episode cards
+  show air dates ("Airs …" when unaired); airing shows' TMDB details
+  refresh every 12 h. build-test.bat runs the browser tests
+  (desktop/tests/run_all.py, all faked; smoke_context_menu no longer needs
+  a dev backend). The user tested the build on the dev PC; fixes from that
+  test are in the branch (Download in menus, Cancel/Refresh keys, card
+  navigation in Settings, language dropdowns like the season selector,
+  wrapping paths). 446 backend tests, 10 browser tests.
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 
@@ -934,6 +957,14 @@ Resolved since the prior handoff:
   every title from Drive first (7 s on the dev PC), and a whole-doc push of
   an untouched title could overwrite newer progress from the other PC.
   Sync now and the 5-minute loop still do the full sync.
+- (2026-12-08) mpv language options are set over IPC on every /play, not
+  as launch options (the plan said BASE_ARGS): an option the bundled mpv
+  rejects at launch stops it from starting, a rejected property is only
+  logged. A title's original language comes from the cached TMDB details
+  however old (it never changes), else a lookup capped at 3 s.
+- (2026-12-08) Settings keys: Up/Down within a card, Left/Right between
+  cards (the user's choice after testing; stepping through every control
+  with Left/Right meant walking the whole card to reach the next one).
 
 ## Already tried / didn't work
 - Delegating P0a to opencode: it wrote all files and passed 3 tests, but wedged
@@ -989,6 +1020,11 @@ Resolved since the prior handoff:
 - (2026-12-08) `git stash` while running parallel worktrees: the stash is
   shared by every worktree of the repo, so a stash in one track was popped
   in another. Swap files with cp or `git show HEAD:<path>` instead.
+- (2026-12-08) Running scripts\build-test.bat from inside the test
+  worktree (C:\ai\repos\home-media-test): step 1's checkout replaced the
+  running script, cmd carried on mid-line in the new version, opened the
+  log in Notepad and printed BUILD OK without building. It now refuses;
+  run it from the main checkout.
 
 ## Blockers / notes
 - Tauri CLI installed (npm -g @tauri-apps/cli, v2.12.4) and on PATH.

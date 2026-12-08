@@ -359,6 +359,14 @@ body.full-hero main { padding-top: 8px; }
 .ep-card.no-still .ep-still { display: none; }
 .ep-card .ep-body { padding: 10px 12px 12px; }
 .ep-card .ep-name { font-size: 15px; font-weight: 600; margin-bottom: 5px; }
+.ep-card .ep-date {
+  font-size: 12px;
+  color: var(--muted);
+  margin: -2px 0 5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .ep-card .ep-overview {
   font-size: 14px;
   color: var(--muted);
@@ -413,6 +421,10 @@ body.full-hero main { padding-top: 8px; }
 .card.focused { transform: scale(1.06); box-shadow: 0 0 0 3px #fff; }
 .btn.focused { box-shadow: 0 0 0 3px #fff; filter: brightness(1.15); }
 .src-row.focused { background: var(--accent); color: #fff; }
+/* The source list moves real focus (it owns the keyboard while open). */
+.src-row:focus { outline: none; background: var(--accent); border-color: var(--accent); color: #fff; }
+.src-row:focus .src-meta { color: #f0f0f6; }
+.overlay .btn:focus, .mode-seg:focus { outline: none; box-shadow: 0 0 0 3px #fff; filter: brightness(1.15); }
 select.focused { outline: 2px solid #fff; outline-offset: 2px; }
 
 .kbd-hint {
@@ -442,24 +454,65 @@ select.focused { outline: 2px solid #fff; outline-offset: 2px; }
 }
 .icon:hover { color: var(--text); }
 .icon.syncing { color: var(--accent); animation: pulse 1s ease-in-out infinite; }
-.settings {
+.settings h1 { font-size: 26px; margin: 8px 0 16px; }
+/* Settings: a rail of categories beside one category's sections. */
+.set-layout {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 16px;
+  grid-template-columns: 200px minmax(0, 1fr);
+  gap: 24px;
+  align-items: start;
 }
-.settings h1 { grid-column: 1 / -1; font-size: 26px; margin: 8px 0 16px; }
+.set-rail { display: flex; flex-direction: column; gap: 4px; position: sticky; top: 80px; }
+.set-cat {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: none;
+  border: 0;
+  border-radius: 8px;
+  color: var(--muted);
+  font: inherit;
+  font-size: 15px;
+  text-align: left;
+  padding: 10px 14px;
+  cursor: pointer;
+}
+.set-cat:hover { color: var(--text); background: #1d1d26; }
+.set-cat.active { color: var(--text); background: var(--panel); font-weight: 600; }
+.set-cat.focused, .set-cat:focus-visible { outline: none; box-shadow: 0 0 0 3px #fff; }
+.set-cat .flag { width: 9px; height: 9px; border-radius: 50%; background: #e0a13a; display: none; }
+.set-cat.has-flag .flag { display: inline-block; }
+.set-pane {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 16px;
+  align-items: start;
+}
+.settings .btn:focus-visible { outline: none; box-shadow: 0 0 0 3px #fff; }
+.set-label { display: block; font-size: 13px; color: var(--muted); margin: 14px 0 6px; }
+.set-field { display: block; }
+/* Settings dropdowns reuse the season selector's look (.season-btn/-list). */
+.set-dropdown { position: relative; display: inline-block; }
+.set-dropdown .season-btn { margin-right: 0; min-width: 180px; justify-content: space-between; }
+.set-dropdown .season-btn.focused { box-shadow: 0 0 0 2px var(--accent); }
+.set-dropdown .season-list { min-width: 100%; }
 .trakt-panel {
   border: 1px solid #2a2a35;
   border-radius: 12px;
   padding: 18px 22px;
   background: var(--panel);
 }
-@media (max-width: 1100px) { .settings { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@media (max-width: 640px) { .settings { grid-template-columns: 1fr; } }
+@media (max-width: 640px) {
+  .set-layout { grid-template-columns: 1fr; }
+  .set-rail { flex-direction: row; flex-wrap: wrap; position: static; }
+  .set-pane { grid-template-columns: 1fr; }
+}
 .trakt-panel h2 { font-size: 16px; margin: 0 0 10px; }
 .mode-list { display: flex; flex-direction: column; gap: 8px; }
 .mode-list .btn { margin-top: 0; text-align: left; }
 .trakt-panel p { margin: 8px 0; }
+/* Long folder paths wrap inside the card instead of running out of it. */
+.trakt-panel p, .trakt-panel code { overflow-wrap: anywhere; }
 .user-code {
   font-size: 30px;
   font-weight: 800;
@@ -514,6 +567,28 @@ select.focused { outline: 2px solid #fff; outline-offset: 2px; }
   box-shadow: 0 20px 60px rgba(0, 0, 0, 0.6);
 }
 .picker h2 { font-size: 20px; margin: 0 0 6px; }
+.picker-foot { display: flex; gap: 8px; }
+/* One-click Play's status box (item 1): small, over a lighter dim. */
+.overlay.play-status-overlay { background: rgba(0, 0, 0, 0.45); }
+.play-status {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-width: min(420px, 92vw);
+  max-width: 92vw;
+  background: var(--panel);
+  border: 1px solid #2a2a35;
+  border-radius: 14px;
+  padding: 18px 20px;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.6);
+}
+.play-status .spinner { flex: 0 0 auto; }
+.play-status .ps-text { flex: 1; display: flex; flex-direction: column; gap: 4px; }
+.ps-title { font-weight: 700; }
+.ps-try:empty { display: none; }
+.ps-try, .ps-step { color: var(--muted); font-size: 14px; }
+.play-status .btn { margin-top: 0; }
+.picker-foot .btn { flex: 1; }
 .picker .muted { font-size: 14px; margin-bottom: 8px; }
 .via {
   display: flex;
@@ -560,6 +635,13 @@ select.focused { outline: 2px solid #fff; outline-offset: 2px; }
   transition: background 0.12s ease, border-color 0.12s ease;
 }
 .src-row:hover { background: #20202a; border-color: var(--accent); }
+/* A pick in progress (item 13): the picked row shows its step, the others
+   ignore clicks and Enter until it finishes or fails. */
+.src-row.disabled { opacity: 0.45; cursor: default; pointer-events: none; }
+.src-busy { display: flex; align-items: center; gap: 10px; font-size: 13px; }
+.src-busy .spinner { width: 16px; height: 16px; border-width: 2px; flex: 0 0 auto; }
+.src-error { color: #ff8a80; font-size: 13px; font-weight: 600; }
+.src-row:focus .src-error { color: #fff; }
 .src-row-top { display: flex; align-items: center; gap: 8px; }
 .src-tags { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex: 1; }
 .src-meta { color: var(--muted); font-size: 13px; }
@@ -626,9 +708,10 @@ select.focused { outline: 2px solid #fff; outline-offset: 2px; }
 }
 /* Steady while hovered so the tooltip reads cleanly (no mid-read blink). */
 .svc-dot:hover { animation: none; }
+/* Amber like the problem dots (the user's choice); the tip says which. */
 .svc-dot.svc-dot-update {
-  background: #4a9eff;
-  box-shadow: 0 0 0 2px rgba(74, 158, 255, 0.22);
+  background: #e0a13a;
+  box-shadow: 0 0 0 2px rgba(224, 161, 58, 0.22);
 }
 @keyframes svc-blink {
   0%, 100% { opacity: 1; }

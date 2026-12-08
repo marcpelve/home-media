@@ -31,9 +31,12 @@ Playback design and the Kodi comparison: docs/playback-smoothness.md.
               the reusable C:\ai\repos\home-media-test worktree),
               sync-main.bat (after a release: main = origin/main, prune
               merged branches + worktrees, rebuild main).
-- desktop/tests/  headless browser tests (Playwright), run by hand - see each
-              file's header. smoke_quit.py fakes the backend;
-              smoke_context_menu.py needs a throwaway dev backend.
+- desktop/tests/  headless browser tests (Playwright), all faked (no
+              backend). run_all.py serves desktop/src on a free port and runs
+              every smoke_*.py; build-test.bat runs it as step 3/7 (needs
+              Playwright in backend/.venv once; SKIP_BROWSER_TESTS=1 skips).
+              A test that needs a real backend sets REQUIRES_DEV_BACKEND = True
+              and is skipped there.
 - data/       runtime (dev): SQLite DB, caches, downloads (gitignored).
               The installed app uses %LOCALAPPDATA%\HomeMedia instead.
 - backend/.env  secrets - gitignored. NEVER commit, NEVER print, NEVER sync.
@@ -74,7 +77,9 @@ Playback design and the Kodi comparison: docs/playback-smoothness.md.
    the backtick key, then e.g. `set d3d11-flip no`).
 2. Push code to a branch, with no PR yet. The user builds it on the dev PC
    with `scripts\build-test.bat <branch>` (separate, reusable worktree; runs
-   the backend tests first). build-tauri.bat only builds the main checkout.
+   the backend and browser tests first). Run it from the main checkout,
+   never from C:\ai\repos\home-media-test: the checkout in step 1 would
+   replace the running script (it now refuses). build-tauri.bat only builds the main checkout.
 3. The user tests the build on the dev PC. Close Home Media and any dev
    uvicorn first.
 4. Open the PR only after the user confirms, with the results in it.
@@ -145,10 +150,22 @@ Playback design and the Kodi comparison: docs/playback-smoothness.md.
   shell only through `tauriInvoke` (main.js) and `#[tauri::command]`s
   registered in lib.rs's `generate_handler!`; app commands need no
   capability. WebView2 ignores `window.close()`: quit through `quit_app`.
-- The shell's `stop_backend` is a hard kill (TerminateProcess): the
-  backend's lifespan shutdown doesn't run. Anything that must happen before
-  exit (save, sync) has to be done through the API first, as the power
-  button does.
+- The shell's `stop_backend` asks the backend to stop (POST /shutdown) and
+  kills it only after 5 s, so the lifespan shutdown (final save, pusher
+  flush) normally runs. Still, anything that must happen before exit (save,
+  sync) goes through the API first, as the power button and the window's X
+  do (`exitAndSync` in main.js): a stuck backend is killed.
+- Leaving the app pushes only the titles changed on this PC (`leave_sync`),
+  never a full sync: a whole-doc push of a title you didn't touch could
+  overwrite newer progress from the other PC.
+- Settings is a registry (`SETTINGS` in main.js): categories, each with
+  sections `{id, title, load}`. A new setting is a section there plus a
+  loader that looks its panel up by id and does nothing when it's absent.
+  Settings moves real DOM focus itself (`settingsKeydown`); `focusables()`
+  returns nothing while it's open.
+- Languages are set over IPC on every /play (`set_track_prefs`), not as
+  launch options: an option the bundled mpv rejects at launch stops mpv
+  from starting.
 
 ## Edit-scope rules
 - One task = one git worktree. Never edit in the primary checkout

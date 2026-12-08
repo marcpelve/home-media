@@ -7,8 +7,8 @@ rem
 rem Builds in a separate worktree, C:\ai\repos\home-media-test, so the main
 rem checkout and its build are untouched. The worktree is kept and reused so
 rem Rust doesn't recompile everything each time; the first build there takes
-rem longer. Steps: fetch the branch, backend tests, PyInstaller, stage backend
-rem + mpv, frontend build, Tauri build. Output is shown and saved to
+rem longer. Steps: fetch the branch, backend tests, browser tests, PyInstaller,
+rem stage backend + mpv, frontend build, Tauri build. Output is shown and saved to
 rem %TEMP%\home-media-build-test.log.
 rem
 rem Result: C:\ai\repos\home-media-test\desktop\src-tauri\target\release\desktop.exe
@@ -19,6 +19,18 @@ set "WT=C:\ai\repos\home-media-test"
 set "BRANCH=%~1"
 if "%BRANCH%"=="" (
   echo Usage: build-test.bat ^<branch^>   e.g. build-test.bat fix/foo
+  pause
+  exit /b 1
+)
+rem This file must not run from inside %WT%: step 1 checks a new commit out
+rem there, which replaces this file while cmd is still reading it (cmd reads a
+rem batch file a piece at a time), so it carries on mid-line in the new
+rem version - it once opened the log in Notepad and printed BUILD OK without
+rem building anything.
+for %%d in ("%~dp0..") do set "SELF_ROOT=%%~fd"
+if /i "%SELF_ROOT%"=="%WT%" (
+  echo ERROR: run this from the main checkout, not from the test worktree:
+  echo   %REPO%\scripts\build-test.bat %BRANCH%
   pause
   exit /b 1
 )
@@ -46,7 +58,7 @@ if not errorlevel 1 (
 if not exist "%PY%" (echo ERROR: no venv python at %PY% & exit /b 1)
 "%PY%" -m PyInstaller --version > nul 2>&1 || (echo ERROR: PyInstaller is not installed in %REPO%\backend\.venv & exit /b 1)
 
-echo === [1/6] Fetching %BRANCH%
+echo === [1/7] Fetching %BRANCH%
 cd /d "%REPO%" || exit /b 1
 git fetch origin %BRANCH% || exit /b 1
 if exist "%WT%\.git" (
@@ -58,25 +70,40 @@ if exist "%WT%\.git" (
 cd /d "%WT%" || exit /b 1
 git log -1 --oneline
 
-echo === [2/6] Backend tests
+echo === [2/7] Backend tests
 cd /d "%WT%\backend" || exit /b 1
 "%PY%" -m pytest tests -q -p no:cacheprovider || exit /b 1
 
-echo === [3/6] PyInstaller backend
+echo === [3/7] Browser tests (desktop\tests\run_all.py)
+if "%SKIP_BROWSER_TESTS%"=="1" (
+  echo SKIPPED: SKIP_BROWSER_TESTS=1 is set.
+) else (
+  "%PY%" -c "import playwright" > nul 2>&1 || (
+    echo ERROR: Playwright is not installed in %REPO%\backend\.venv. Install it once:
+    echo   "%PY%" -m pip install playwright
+    echo   "%PY%" -m playwright install chromium
+    echo Or set SKIP_BROWSER_TESTS=1 to build without the browser tests.
+    exit /b 1
+  )
+  "%PY%" "%WT%\desktop\tests\run_all.py" || exit /b 1
+)
+
+echo === [4/7] PyInstaller backend
+cd /d "%WT%\backend" || exit /b 1
 if exist dist\home-media rmdir /s /q dist\home-media
 "%PY%" -m PyInstaller backend.spec --noconfirm --distpath dist || exit /b 1
 
-echo === [4/6] Staging backend + mpv into resources\home-media
+echo === [5/7] Staging backend + mpv into resources\home-media
 set "RES=%WT%\desktop\src-tauri\resources\home-media"
 if exist "%RES%" rmdir /s /q "%RES%"
 xcopy /e /i /q /y "%WT%\backend\dist\home-media" "%RES%" > nul || exit /b 1
 if exist "%MPV_SOURCE%" (copy /y "%MPV_SOURCE%" "%RES%\mpv.exe" > nul) else (echo WARNING: %MPV_SOURCE% not found - no bundled mpv)
 
-echo === [5/6] Frontend (src -^> dist)
+echo === [6/7] Frontend (src -^> dist)
 cd /d "%WT%\desktop" || exit /b 1
 call npm run build || exit /b 1
 
-echo === [6/6] Tauri build (first build in a new worktree compiles all Rust crates)
+echo === [7/7] Tauri build (first build in a new worktree compiles all Rust crates)
 call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" > nul || exit /b 1
 cd /d "%WT%\desktop\src-tauri" || exit /b 1
 call npx --yes @tauri-apps/cli@2 build
