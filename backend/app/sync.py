@@ -13,6 +13,7 @@ import asyncio
 import json
 import logging
 import sqlite3
+import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Callable
 
@@ -628,6 +629,29 @@ def sync_all_cloud(backend, db_path) -> dict:
     # Everything that needed pushing was pushed, so nothing is pending.
     record_sync_status(db_path, 0, error)
     return {"pushed": pushed, "pulled": pulled, "error": error}
+
+
+# One full sync at a time (v0.3.0 item 18). The quit/close sync, Sync now and
+# the 5-minute loop could otherwise run sync_all_cloud together: the
+# per-title locks kept that safe, but every title was pulled and compared
+# twice.
+_full_sync_lock = threading.Lock()
+BUSY = "already syncing"
+
+
+def run_full_sync(backend, db_path, wait: bool, timeout: float = 20.0) -> dict:
+    """sync_all_cloud, but never two at once.
+
+    wait=True (quit/close): wait up to *timeout* for a running sync, then run
+    (the one that was running may have missed the latest progress).
+    wait=False (Sync now, the loop): return {"error": BUSY} straight away.
+    """
+    if not _full_sync_lock.acquire(blocking=wait, timeout=timeout if wait else -1):
+        return {"pushed": 0, "pulled": 0, "error": BUSY}
+    try:
+        return sync_all_cloud(backend, db_path)
+    finally:
+        _full_sync_lock.release()
 
 
 # --- Progress push (P-M3b) --------------------------------------------------

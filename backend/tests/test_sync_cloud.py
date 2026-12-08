@@ -671,3 +671,56 @@ def test_continue_watching_lists_synced_progress_on_fresh_db(tmp_path):
         items = client.get("/watch").json()["items"]
     assert [(i["title_id"], i["title"], i["type"]) for i in items] == [
         (79744, "The Rookie", "tv")]
+
+
+def test_run_full_sync_runs_one_at_a_time(tmp_path, monkeypatch):
+    """Two callers at once: the second waits instead of syncing in parallel
+    (v0.3.0 item 18)."""
+    import threading
+    import time
+    from app import sync as sync_mod
+
+    running, peak, calls = [0], [0], [0]
+    gate = threading.Lock()
+
+    def fake_sync(backend, db):
+        with gate:
+            running[0] += 1
+            calls[0] += 1
+            peak[0] = max(peak[0], running[0])
+        time.sleep(0.2)
+        with gate:
+            running[0] -= 1
+        return {"pushed": 0, "pulled": 0, "error": None}
+
+    monkeypatch.setattr(sync_mod, "sync_all_cloud", fake_sync)
+    threads = [threading.Thread(target=sync_mod.run_full_sync,
+                                args=(None, "db", True)) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(5)
+    assert calls[0] == 2 and peak[0] == 1
+
+
+def test_run_full_sync_without_waiting_reports_busy(monkeypatch):
+    import threading
+    from app import sync as sync_mod
+
+    started, release = threading.Event(), threading.Event()
+
+    def slow_sync(backend, db):
+        started.set()
+        release.wait(5)
+        return {"pushed": 0, "pulled": 0, "error": None}
+
+    monkeypatch.setattr(sync_mod, "sync_all_cloud", slow_sync)
+    t = threading.Thread(target=sync_mod.run_full_sync, args=(None, "db", True))
+    t.start()
+    started.wait(5)
+    try:
+        r = sync_mod.run_full_sync(None, "db", wait=False)
+        assert r == {"pushed": 0, "pulled": 0, "error": sync_mod.BUSY}
+    finally:
+        release.set()
+        t.join(5)

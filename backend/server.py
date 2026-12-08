@@ -50,14 +50,19 @@ def main() -> None:
     # before it exits. access_log=False: a line per poster and per 2s
     # player poll would drown everything else (log_level would otherwise
     # re-enable uvicorn.access at INFO).
-    uvicorn.run(
+    server = uvicorn.Server(uvicorn.Config(
         app,
         host=HOST,
         port=PORT,
         log_config=None,
         log_level="info",
         access_log=False,
-    )
+    ))
+    # Kept on the app so POST /shutdown can stop it gracefully: the lifespan
+    # then saves the playing title, flushes Drive pushes and stops mpv,
+    # which a hard kill from the shell skips (v0.3.0 item 8).
+    app.state.server = server
+    server.run()
     log.info("backend stopped")
 
 

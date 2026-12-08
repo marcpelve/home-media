@@ -19,7 +19,7 @@ from fastapi.responses import JSONResponse
 from app.config import load_config
 from app.db import init_db
 from app.drive_auth import make_cloud_backend
-from app.sync import ProgressPusher, pull, sync_all_cloud
+from app.sync import BUSY, ProgressPusher, pull, run_full_sync
 from app.tmdb import TmdbClient
 from app.torbox import TorboxClient
 from app.downloads import DownloadManager
@@ -67,7 +67,11 @@ async def _cloud_sync_loop(app: FastAPI) -> None:
             )
             if backend is None:
                 continue
-            await asyncio.to_thread(sync_all_cloud, backend, app.state.db_path)
+            result = await asyncio.to_thread(
+                run_full_sync, backend, app.state.db_path, False)
+            if result.get("error") == BUSY:
+                # Sync now or a quit sync is running; the next tick catches up.
+                log.debug("cloud sync tick skipped: %s", BUSY)
         except Exception as e:
             # Must never escape: an exception here ends the task, and cloud
             # sync would silently stop for the rest of the session.
@@ -238,3 +242,21 @@ app.include_router(settings_router)
 @app.get("/health")
 def health():
     return {"status": "ok", "app": "home-media"}
+
+
+@app.post("/shutdown")
+def shutdown():
+    """Stop the server gracefully (the shell calls this before it exits).
+
+    Loopback only, and the origin middleware rejects browser pages from
+    elsewhere. Setting should_exit makes uvicorn finish in-flight requests
+    and run the lifespan's shutdown (save, flush pushes, stop mpv). Without
+    a server handle (tests, a dev uvicorn started from the command line)
+    there's nothing to stop here.
+    """
+    server = getattr(app.state, "server", None)
+    if server is None:
+        return {"stopping": False}
+    log.info("shutdown requested")
+    server.should_exit = True
+    return {"stopping": True}

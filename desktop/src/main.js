@@ -483,19 +483,50 @@ function openSettingsFor(panelId) {
 }
 
 // ---- quit ----
-// The power button asks before quitting. Cancel: stay.
-// Confirm: save progress, stop mpv, run one cloud sync, then quit.
-// The shell hard-kills the backend on exit, so anything still waiting in
-// the 30 s push queue is lost unless this sync runs first.
-// Quitting goes through the shell's quit_app command: window.__TAURI__ is
-// undefined (withGlobalTauri is off), and WebView2 ignores window.close()
-// on the main window, so the old close path never closed anything.
+// The power button and the window's X both quit through here: save
+// progress, stop mpv, run one cloud sync, then the shell's quit_app (which
+// asks the backend to shut down gracefully). The shell sends the X here
+// through window.__quitFromShell instead of killing the backend.
+// The power button asks first; the X doesn't (closing is the answer)
+// unless downloads are running, which quitting would stop.
+// Quitting goes through quit_app because window.__TAURI__ is undefined
+// (withGlobalTauri is off) and WebView2 ignores window.close() on the main
+// window.
 const QUIT_SYNC_TIMEOUT_MS = 15000;
 let quitting = false;
 
-async function exitAndSync() {
+async function activeDownloadCount() {
+  try {
+    const r = await api("/downloads");
+    return (r.downloads || []).filter(
+      d => d.status === "queued" || d.status === "downloading").length;
+  } catch (err) {
+    console.warn("[quit] couldn't list downloads:", err);
+    return 0;
+  }
+}
+
+function quitQuestion(active) {
+  if (!active) return "Quit Home Media?";
+  const what = active === 1 ? "1 download" : `${active} downloads`;
+  return `${what} in progress will stop. Quit Home Media?`;
+}
+
+async function exitAndSync(opts) {
+  // A click passes its event; only a plain options object counts.
+  const { ask = true, reason = "quit" } =
+    opts && !(opts instanceof Event) ? opts : {};
   if (quitting) return;
-  if (!confirm("Quit Home Media?")) return;
+  const active = await activeDownloadCount();
+  if ((ask || active) && !confirm(quitQuestion(active))) {
+    // The X was answered No: tell the shell, so the next X asks again
+    // instead of quitting at once.
+    if (reason === "close") {
+      const p = tauriInvoke("cancel_close");
+      if (p) p.catch(err => console.error("[quit] cancel_close failed:", err));
+    }
+    return;
+  }
   quitting = true;
   const btn = document.getElementById("power");
   if (btn) { btn.classList.add("syncing"); btn.title = "Syncing..."; }
@@ -515,7 +546,8 @@ async function exitAndSync() {
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), QUIT_SYNC_TIMEOUT_MS);
     try {
-      const r = await api("/sync?reason=quit", { method: "POST", signal: ctl.signal });
+      const r = await api(`/sync?reason=${reason === "close" ? "close" : "quit"}`,
+        { method: "POST", signal: ctl.signal });
       if (r && r.error) console.warn("[quit] sync:", r.error);
     } catch (err) {
       console.error("[quit] sync failed:", err);
@@ -535,6 +567,9 @@ async function exitAndSync() {
     }
   }
 }
+
+// Called by the shell when the window's X (or Alt+F4) is pressed.
+window.__quitFromShell = () => exitAndSync({ ask: false, reason: "close" });
 
 function makeCard(item, { withProgress = false } = {}) {
   const card = el("div", "card");
