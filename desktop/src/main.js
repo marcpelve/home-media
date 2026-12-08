@@ -838,7 +838,7 @@ async function openLibraryTitle(id, type) {
     const list = el("div", "ep-list");
     for (const ep of eps) {
       const rowEl = el("div", "ep-row");
-      rowEl.appendChild(el("span", "ep-label", t.type === "tv" ? `Episode ${ep.episode}` : "Movie"));
+      rowEl.appendChild(el("span", "ep-label", t.type === "tv" ? libEpLabel(ep) : "Movie"));
       rowEl.appendChild(el("span", "ep-status", ep.completed ? "Completed" : (ep.position_ms ? "In progress" : "Not started")));
       const playBtn = el("button", "btn", "Play");
       playBtn.addEventListener("click", () => playLocal(t, ep));
@@ -849,8 +849,9 @@ async function openLibraryTitle(id, type) {
       trash.innerHTML = TRASH_SVG;
       trash.addEventListener("click", (e) => {
         e.stopPropagation();
-        const label = t.title + (ep.episode != null ? ` E${ep.episode}` : "");
-        removeFromLibrary(t.tmdb_id, ep.episode != null ? ep.episode : null, label, t.type);
+        const label = t.title + (ep.episode != null ? " " + libEpLabel(ep) : "");
+        removeFromLibrary(t.tmdb_id, ep.episode != null ? ep.episode : null, label, t.type,
+          ep.season != null ? ep.season : null);
       });
       rowEl.appendChild(trash);
       list.appendChild(rowEl);
@@ -864,7 +865,10 @@ async function openLibraryTitle(id, type) {
 
 async function playLocal(t, ep) {
   try {
-    const season = t.type === "tv" && ep.episode != null ? 1 : null;
+    // The download row's season. Files downloaded before seasons were stored
+    // have none; those keep the old assumption of season 1.
+    const season = t.type === "tv" && ep.episode != null
+      ? (ep.season != null ? ep.season : 1) : null;
     const episode = ep.episode != null ? ep.episode : null;
     const start = await savedStartSeconds(t.tmdb_id, season, episode, t.type);
     await api("/play", {
@@ -902,14 +906,24 @@ function toast(msg) {
   toastTimer = setTimeout(() => t.classList.remove("show"), 2200);
 }
 
-async function removeFromLibrary(titleId, episode, label, type) {
+// "S2 E5" for a library episode; "Episode 5" when its season is unknown
+// (downloaded before seasons were stored).
+function libEpLabel(ep) {
+  return ep.season != null ? `S${ep.season} E${ep.episode}` : `Episode ${ep.episode}`;
+}
+
+async function removeFromLibrary(titleId, episode, label, type, season) {
   const msg = episode != null
     ? `Remove "${label}" from your library? This deletes the downloaded file.`
     : `Remove "${label}" from your library? This deletes all of its downloaded files.`;
   if (!confirm(msg)) return;
   try {
+    // Episode numbers repeat every season: delete by (season, episode). The
+    // season-less route only matches files whose season is unknown.
     const path = episode != null
-      ? `/library/${titleId}/episodes/${episode}`
+      ? (season != null
+        ? `/library/${titleId}/seasons/${season}/episodes/${episode}`
+        : `/library/${titleId}/episodes/${episode}`)
       : `/library/${titleId}` + (type ? `?type=${type}` : "");
     await api(path, { method: "DELETE" });
     if (history.state && history.state.view === "librarytitle") {
@@ -963,8 +977,7 @@ async function refreshDownloads(activeList, activeEmpty, failedList, failedHeade
   activeList.innerHTML = "";
   activeEmpty.style.display = active.length ? "none" : "";
   for (const d of active) {
-    const name = d.file_path ? String(d.file_path).split(/[\\/]/).pop()
-      : `Title #${d.title_id}${d.episode != null ? " E" + d.episode : ""}`;
+    const name = dlName(d);
     const pct = d.status === "downloading" ? Math.round((d.progress || 0) * 100) : 0;
     const item = el("div", "dl-item");
     const top = el("div", "dl-item-top");
@@ -1011,13 +1024,14 @@ async function refreshDownloads(activeList, activeEmpty, failedList, failedHeade
     failedHeader.appendChild(clearAll);
   }
   for (const d of failed) {
-    const name = d.file_path ? String(d.file_path).split(/[\\/]/).pop()
-      : `Title #${d.title_id}${d.episode != null ? " E" + d.episode : ""}`;
+    const name = dlName(d);
     const item = el("div", "dl-item dl-item-failed");
     const top = el("div", "dl-item-top");
     top.appendChild(el("span", "dl-name", name));
     top.appendChild(el("span", "dl-pct", "Failed"));
     item.appendChild(top);
+    // Why it failed (HTTP error, disk full, stopped when the app closed...).
+    if (d.error) item.appendChild(el("div", "muted dl-error", d.error));
     const foot = el("div", "dl-item-foot");
     foot.appendChild(el("span", "dl-size", d.size_bytes ? fmtBytes(d.size_bytes) : ""));
     const remove = el("button", "btn btn-ghost dl-cancel", "Remove");
@@ -1035,6 +1049,14 @@ async function refreshDownloads(activeList, activeEmpty, failedList, failedHeade
     item.appendChild(foot);
     failedList.appendChild(item);
   }
+}
+
+// A download's display name: its file name, else title id + episode.
+function dlName(d) {
+  if (d.file_path) return String(d.file_path).split(/[\\/]/).pop();
+  const ep = d.episode != null
+    ? (d.season != null ? ` S${d.season} E${d.episode}` : ` E${d.episode}`) : "";
+  return `Title #${d.title_id}${ep}`;
 }
 
 function updateDlBadge(n) {
@@ -2075,7 +2097,7 @@ async function pickSource(d, source, seasonSel, episodeSel, mode) {
 // caller can close the picker), false on failure.
 async function pickSourceDownload(d, source, season, episode) {
   try {
-    const existing = await findDownload(d.id, episode, d._type);
+    const existing = await findDownload(d.id, season, episode, d._type);
     if (existing && existing.status === "done") { toast("Already in library"); return true; }
     if (existing && (existing.status === "queued" || existing.status === "downloading")) {
       toast("Already downloading");
@@ -2101,6 +2123,7 @@ async function pickSourceDownload(d, source, season, episode) {
         file_url: resolved.download_url,
         title_id: d.id,
         type: d._type,
+        season: d._type === "tv" ? season : null,
         episode: episode,
         size_bytes: target.size || null,
         filename: target.name || null,
@@ -2114,13 +2137,17 @@ async function pickSourceDownload(d, source, season, episode) {
   }
 }
 
-// Look up an existing download row for (title, episode) to dedupe before
-// starting a new one.
-async function findDownload(titleId, episode, type) {
-  const data = await api("/downloads").catch(() => null);
+// Look up an existing download row for (title, season, episode) to dedupe
+// before starting a new one. Season counts: S2E1 is not S1E1.
+async function findDownload(titleId, season, episode, type) {
+  const data = await api("/downloads").catch((e) => {
+    console.warn("[downloads] lookup failed", e);
+    return null;
+  });
   const list = (data && data.downloads) || [];
+  const same = (a, b) => (a == null ? b == null : a === b);
   return list.find((r) => r.title_id === titleId && (!type || !r.type || r.type === type) &&
-    (episode == null ? r.episode == null : r.episode === episode)) || null;
+    same(season, r.season) && same(episode, r.episode)) || null;
 }
 
 async function startPlayback(d, btn, seasonSel, episodeSel) {
