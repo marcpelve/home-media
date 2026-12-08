@@ -129,3 +129,24 @@ twice).
 - **Picking the flip model** when all monitors share a refresh rate (review
   §3.1).
 - **HDR content, and G-SYNC/FreeSync monitors** (review §3.4).
+
+## HDR (v0.3.0 item 11, tested 2026-12-08 on the dev PC)
+
+- **Windows HDR on:** mpv (gpu-next, d3d11) outputs PQ / BT.2020 at the
+  display's peak (1130 nits on the dev monitor). HDR10, HDR10+ and Dolby
+  Vision (profile 8 hybrid) look right; no mpv.conf on either PC.
+- **Windows HDR off:** mpv tone-maps HDR to SDR (BT.709, gamma 2.2) and the
+  display never enters HDR. mpv can't switch Windows HDR itself (upstream
+  says it never has).
+- **Switching mid-playback works:** with an HDR file playing and Windows HDR
+  off, Win+Alt+B turned HDR on and mpv's output followed by itself to PQ /
+  BT.2020. So the app switches after the file loads, no mpv restart.
+- **What the app does (app/hdr.py):** like Kodi, it turns Windows HDR on for
+  the display mpv plays on when the video's transfer is PQ or HLG and the
+  display supports HDR with it off, and turns it off when playback ends
+  (stop, end of file, next file, quit). If Windows HDR was already on, it's
+  left alone. A switch a crash left on is undone at the next launch.
+  Settings > Playback > HDR turns it off. Windows 11 24H2's HDR calls are
+  used when Windows answers them, else the older advanced-colour calls.
+  `scripts/hdr_check.py` prints what the app reads for each display and
+  can switch one on and back.

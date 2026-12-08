@@ -63,7 +63,7 @@ def open_app(browser, update="null", tmdb_ok=True, drive_reconnect=False, clock=
     page = browser.new_page(viewport={"width": 1400, "height": 900})
     gets, warnings, errors, puts = [], [], [], []
     settings = {"playback_mode": "exclusive", "play_button": "top", "play_fallback": "list",
-                "audio_lang": "en", "sub_lang": "en", "prefer_original_audio": True,
+                "audio_lang": "en", "sub_lang": "en", "prefer_original_audio": True, "hdr_auto_switch": True,
                 "languages": [{"code": "en", "name": "English"}, {"code": "es", "name": "Spanish"},
                               {"code": "ja", "name": "Japanese"}]}
     page.on("console", lambda m: warnings.append(m.text) if m.type == "warning" else None)
@@ -135,7 +135,8 @@ def main():
         check("opens on Playback", active_cat(page) == "playback", active_cat(page))
         check("focus on the rail", focused(page) == "cat:playback", focused(page))
         check("Playback shows its sections", page.locator("#playback-panel .mode-list .btn").count() == 2
-              and page.locator("#playbutton-panel .btn").count() == 4)
+              and page.locator("#playbutton-panel .btn").count() == 4
+              and page.locator("#hdr-panel .btn").count() == 2)
         check("Playback doesn't walk /config", not any(g.startswith("/config") for g in gets),
               [g for g in gets if g.startswith("/config")])
         check("Playback doesn't load the account panels",
@@ -277,6 +278,11 @@ def main():
         page.wait_for_timeout(300)
         check("fallback saves play_fallback=next",
               page._puts[-2:] == [{"play_button": "top"}, {"play_fallback": "next"}], page._puts)
+        hdr_on = page.eval_on_selector_all("#hdr-panel .btn:not(.btn-ghost)", "els => els.map(e => e.textContent)")
+        check("HDR switching defaults to on", hdr_on == ["Switch to HDR for HDR videos"], hdr_on)
+        page.click("#hdr-panel .btn:has-text('Leave the display')")
+        page.wait_for_timeout(300)
+        check("HDR off saves hdr_auto_switch=''", page._puts[-1:] == [{"hdr_auto_switch": ""}], page._puts)
 
         page.keyboard.press("Escape")
         page.keyboard.press("ArrowDown")

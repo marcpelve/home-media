@@ -38,6 +38,8 @@ _WHITELIST = {
     "audio_lang",
     "sub_lang",
     "prefer_original_audio",
+    # "1"/"": switch the display to HDR for HDR videos (item 11, app/hdr.py).
+    "hdr_auto_switch",
     # "1" hides the top-bar Trakt reminder (Trakt is an optional one-time
     # history import); "" shows it again.
     "trakt_dot_dismissed",
@@ -60,6 +62,7 @@ DEFAULTS = {
     "audio_lang": "en",
     "sub_lang": "en",
     "prefer_original_audio": "1",
+    "hdr_auto_switch": "1",
 }
 _CHOICES = {
     "play_button": PLAY_BUTTON,
@@ -67,6 +70,7 @@ _CHOICES = {
     "audio_lang": LANGUAGE_CODES,
     "sub_lang": LANGUAGE_CODES,
     "prefer_original_audio": {"1", ""},
+    "hdr_auto_switch": {"1", ""},
 }
 
 
@@ -165,6 +169,7 @@ def view(db_path: str) -> dict:
         "audio_lang": choice(settings, "audio_lang"),
         "sub_lang": choice(settings, "sub_lang"),
         "prefer_original_audio": choice(settings, "prefer_original_audio") == "1",
+        "hdr_auto_switch": choice(settings, "hdr_auto_switch") == "1",
         "languages": [{"code": c, "name": n} for c, n in LANGUAGES],
         "sync": {
             "last_sync": last_sync,
