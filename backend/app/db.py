@@ -4,6 +4,7 @@ The local DB is the source of truth for all watch progress and library state.
 It works fully offline; Trakt sync is a best-effort overlay.
 """
 
+import re
 import sqlite3
 from pathlib import Path
 
@@ -86,7 +87,11 @@ CREATE TABLE IF NOT EXISTS downloads (
                  CHECK(status IN ('queued','downloading','done','failed')),
     progress     REAL NOT NULL DEFAULT 0,
     created_at   TEXT DEFAULT (datetime('now')),
-    completed_at TEXT
+    completed_at TEXT,
+    -- season (TV): episodes of different seasons share episode numbers.
+    season       INTEGER,
+    -- error: why a failed download failed, shown in the Failed list.
+    error        TEXT
 );
 
 CREATE TABLE IF NOT EXISTS trakt_sync (
@@ -263,6 +268,63 @@ def _backup_before_type_migration(conn: sqlite3.Connection, path: Path) -> None:
         dest.close()
 
 
+_SEASON_EP = re.compile(r"S(\d{1,3})E\d{1,4}", re.IGNORECASE)
+
+
+def _backup_before_download_season(conn: sqlite3.Connection, path: Path) -> None:
+    """Copy an existing DB aside once, before downloads gets its season column.
+
+    _migrate_download_columns backfills season on existing TV download rows
+    (it rewrites rows), so keep the pre-migration state next to the DB as
+    <name>.pre-download-season.bak. Only when there are rows to rewrite.
+    """
+    has_dl = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='downloads'"
+    ).fetchone()
+    if not has_dl:
+        return  # fresh DB
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(downloads)")}
+    if "season" in cols:
+        return  # already migrated
+    if not conn.execute("SELECT 1 FROM downloads LIMIT 1").fetchone():
+        return  # nothing to rewrite
+    backup_path = path.with_name(path.name + ".pre-download-season.bak")
+    if backup_path.exists():
+        return
+    dest = sqlite3.connect(str(backup_path))
+    try:
+        conn.backup(dest)
+    finally:
+        dest.close()
+
+
+def _migrate_download_columns(conn: sqlite3.Connection) -> None:
+    """Add downloads.season and downloads.error if absent. Idempotent.
+
+    Downloads used to be keyed by episode number only, so S01E01 and S02E01
+    collided (dedupe, playback, delete). On the transition only, TV rows get
+    their season parsed from the file name (S02E05); rows it can't parse
+    stay NULL and are handled as "season unknown" (playable, removable).
+    """
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(downloads)")}
+    if "error" not in cols:
+        conn.execute("ALTER TABLE downloads ADD COLUMN error TEXT")
+    if "season" in cols:
+        return
+    conn.execute("ALTER TABLE downloads ADD COLUMN season INTEGER")
+    rows = conn.execute(
+        "SELECT id, file_path FROM downloads "
+        "WHERE type = 'tv' AND season IS NULL AND file_path IS NOT NULL"
+    ).fetchall()
+    for dl_id, file_path in rows:
+        m = _SEASON_EP.search(Path(file_path).name)
+        if m:
+            conn.execute(
+                "UPDATE downloads SET season = ? WHERE id = ?",
+                (int(m.group(1)), dl_id),
+            )
+
+
 def init_db(db_path: str | Path) -> None:
     """Create the data directory (if needed) and all tables (if not present)."""
     path = Path(db_path)
@@ -270,10 +332,12 @@ def init_db(db_path: str | Path) -> None:
     conn = sqlite3.connect(str(path))
     try:
         _backup_before_type_migration(conn, path)
+        _backup_before_download_season(conn, path)
         conn.executescript(_SCHEMA)
         _migrate_device_column(conn)
         _migrate_default_device(conn)
         _migrate_type_identity(conn)
+        _migrate_download_columns(conn)
         conn.commit()
     finally:
         conn.close()
