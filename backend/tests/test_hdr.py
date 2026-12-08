@@ -191,7 +191,8 @@ def test_hdr_setting_default_and_validation(tmp_path):
 
 class Mpv:
     def __init__(self, gamma="pq", names=(DISPLAY,)):
-        self.props = {"video-params/gamma": gamma, "display-names": list(names)}
+        self.props = {"video-params": {"pixelformat": "p010", "gamma": gamma},
+                      "display-names": list(names)}
         self.states = []
         self.alive = True
 
@@ -252,7 +253,7 @@ def test_watcher_waits_for_video_params(tmp_path):
     w.start(S)
     _tick(w, S)
     assert sw.loaded == []          # not known yet: try again next poll
-    mpv.props["video-params/gamma"] = "pq"
+    mpv.props["video-params"]["gamma"] = "pq"
     _tick(w, S)
     assert sw.loaded == [("pq", DISPLAY)]
 
@@ -277,3 +278,40 @@ def test_watcher_checks_again_for_the_next_file(tmp_path):
     _tick(w, w._session)
     assert sw.loaded == [("pq", DISPLAY), ("pq", DISPLAY)]
     assert sw.restores == 1
+
+
+def test_watcher_accepts_a_transfer_key(tmp_path):
+    mpv, sw = Mpv(), Switcher()
+    mpv.props["video-params"] = {"transfer": "hlg"}
+    w = _watch(tmp_path, mpv, sw)
+    w.start(S)
+    _tick(w, S)
+    assert sw.loaded == [("hlg", DISPLAY)]
+
+
+def test_watcher_display_error_doesnt_hide_the_transfer(tmp_path):
+    from app.mpv import MpvError
+
+    class NoNames(Mpv):
+        def get_property(self, name):
+            if name == "display-names":
+                raise MpvError("property unavailable")
+            return super().get_property(name)
+
+    sw = Switcher()
+    w = _watch(tmp_path, NoNames(), sw)
+    w.start(S)
+    _tick(w, S)
+    assert sw.loaded == [("pq", None)]
+
+
+def test_watcher_gives_up_after_five_polls_and_says_so(tmp_path, caplog):
+    import logging
+    mpv, sw = Mpv(gamma=None), Switcher()
+    w = _watch(tmp_path, mpv, sw)
+    w.start(S)
+    with caplog.at_level(logging.INFO, logger="app.playback"):
+        for _ in range(6):
+            _tick(w, S)
+    assert sw.loaded == [(None, DISPLAY)]
+    assert "mpv reported no transfer" in caplog.text

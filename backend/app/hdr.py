@@ -294,7 +294,11 @@ class HdrSwitcher:
         """After a file loads: switch *display* to HDR when the video is HDR
         and the display supports HDR but has it off. Returns True if it
         switched. Never raises."""
-        if self._api is None or not transfer or str(transfer).lower() not in HDR_TRANSFERS:
+        if self._api is None:
+            log.info("hdr: %s video; no display API on this system", transfer)
+            return False
+        if not transfer or str(transfer).lower() not in HDR_TRANSFERS:
+            log.info("hdr: %s video (not HDR); display left as it is", transfer)
             return False
         if not display:
             log.info("hdr: %s video, but mpv reported no display", transfer)

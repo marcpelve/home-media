@@ -110,7 +110,9 @@ async def lifespan(app: FastAPI):
     # pusher is created further down, so it is looked up when needed.
     # Switches the display to HDR for HDR videos (Windows only), and undoes
     # a switch a crash left on.
-    app.state.hdr = HdrSwitcher(_config.db_path, default_api())
+    hdr_api = default_api()
+    log.info("hdr: display switching %s", "available" if hdr_api else "unavailable")
+    app.state.hdr = HdrSwitcher(_config.db_path, hdr_api)
     await asyncio.to_thread(app.state.hdr.recover)
     app.state.watcher = PlaybackWatcher(
         app.state.mpv, _config.db_path,

@@ -203,20 +203,32 @@ class PlaybackWatcher:
     def _check_hdr(self) -> None:
         """Once per session, after the first frame: hand the video's transfer
         and mpv's display to the HDR switcher. video-params can lag the first
-        position by a poll or two, so a few tries."""
+        position by a poll or two, so a few tries. The transfer is read from
+        the whole video-params map (its key is "gamma"; "transfer" is
+        accepted too), and the display separately, so one missing property
+        can't hide the other. Every outcome is logged."""
         if self._hdr is None or self._hdr_checked:
             return
         self._hdr_tries += 1
+        transfer = names = None
         try:
-            transfer = self._client.get_property("video-params/gamma")
+            params = self._client.get_property("video-params") or {}
+            transfer = params.get("gamma") or params.get("transfer")
+        except MpvError as e:
+            params = {"error": str(e)}
+        try:
             names = self._client.get_property("display-names") or []
         except MpvError:
-            transfer, names = None, []
+            names = []
         if transfer is None and self._hdr_tries < 5:
             return
         self._hdr_checked = True
+        display = names[0] if names else None
+        if transfer is None:
+            log.info("hdr: mpv reported no transfer for this video (video-params keys: %s)",
+                     sorted(params)[:20] if isinstance(params, dict) else params)
         try:
-            self._hdr.video_loaded(transfer, names[0] if names else None)
+            self._hdr.video_loaded(transfer, display)
         except Exception as e:  # never let HDR break progress tracking
             log.warning("hdr check failed: %s", e)
 
