@@ -29,8 +29,9 @@ Playback design and the Kodi comparison: docs/playback-smoothness.md.
               the reusable C:\ai\repos\home-media-test worktree),
               sync-main.bat (after a release: main = origin/main, prune
               merged branches + worktrees, rebuild main).
-- desktop/tests/  headless browser tests (Playwright), run by hand against a
-              throwaway dev backend - see each file's header.
+- desktop/tests/  headless browser tests (Playwright), run by hand - see each
+              file's header. smoke_quit.py fakes the backend;
+              smoke_context_menu.py needs a throwaway dev backend.
 - data/       runtime (dev): SQLite DB, caches, downloads (gitignored).
               The installed app uses %LOCALAPPDATA%\HomeMedia instead.
 - backend/.env  secrets - gitignored. NEVER commit, NEVER print, NEVER sync.

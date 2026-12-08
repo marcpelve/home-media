@@ -148,8 +148,7 @@ If the window opens but nothing loads ("Backend didn't start"), read
 
 See `PLAN.md` for the full design and phased build plan.
 See `STATE.md` for the detailed log, `PROGRESS.md` for the phase checklist,
-`HANDOFF.md` for the latest session handoff, `docs/review-2026-12-05-v0.2.5.md`
-(then `docs/review-2026-12-05.md` and `docs/review-2026-11-28.md`) for the
-improvement backlog,
+`HANDOFF.md` for the latest session handoff, `docs/review-2026-12-07-v0.2.6.md`
+(then the older `docs/review-*.md` files) for the improvement backlog,
 `docs/playback-smoothness.md` for the playback design, and `AGENTS.md` for
 working conventions.
