@@ -694,6 +694,24 @@ Full design: PLAN.md. This file tracks multi-session progress.
   desktop/tests/smoke_context_menu.py. Docs updated (PR #11); new
   docs/review-2026-12-05-v0.2.5.md. The user ran scripts\sync-main.bat on
   the dev PC: SYNC OK, main checkout = origin/main (42eb903) and rebuilt.
+- (2026-12-07) Power button (Sync and quit) fixed, PR #13. It never quit:
+  `exitAndSync` closed the window through `window.__TAURI__`, which is
+  undefined (withGlobalTauri is off), so it fell back to `window.close()`,
+  which WebView2 ignores on the main window. The pulse started before the
+  confirm and never stopped, even after Cancel, so the button looked hung.
+  It never synced either: the shell hard-kills the backend on close, so
+  progress still in the 30 s push queue was lost. Now: confirm first; save
+  progress, stop mpv, `POST /sync?reason=quit` (15 s cap, so an offline PC
+  still quits), then the new shell command `quit_app` (lib.rs) stops the
+  backend and calls app.exit(0). `/sync` logs `sync (quit|manual):
+  pushed=N pulled=N error=...` to backend.log (warning on error, "skipped"
+  when Drive isn't connected). New tests: desktop/tests/smoke_quit.py (10
+  checks, fully faked, no backend) and backend/tests/test_sync_route.py.
+  Verified on the dev PC on the main build: shell.log "quit requested" then
+  "stopped backend" in the same second; backend.log "sync (quit):
+  pushed=1 pulled=0 error=None" after a short episode.
+- (2026-12-07) v0.2.6 release prep: release/v0.2.6 bumps the five version
+  files; the only code change since v0.2.5 is PR #13.
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 
