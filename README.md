@@ -148,6 +148,9 @@ The installed app writes two logs to `%LOCALAPPDATA%\HomeMedia\logs\`:
 
 Settings -> About -> Logs opens the folder.
 
+If the window opens but nothing loads ("Backend didn't start"), read
+`shell.log` first, then `backend.log`.
+
 ## Downloads
 
 Downloads go to `%LOCALAPPDATA%\HomeMedia\downloads` (Settings -> Storage
@@ -155,9 +158,6 @@ shows the folder and the space used): movies to `Title (Year)\`, episodes
 to `Show\Season 01\Show S01E02.ext`. A failed download says why in the
 Failed list; one cut off by quitting says "Stopped when the app closed".
 "Download" in a card's menu takes the best source, like Play.
-
-If the window opens but nothing loads ("Backend didn't start"), read
-`shell.log` first, then `backend.log`.
 
 ## Building
 
