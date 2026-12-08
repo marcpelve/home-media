@@ -3,8 +3,8 @@
 **Date:** 2026-12-07 (evening)
 **Branch:** `main` @ `816557a`, tagged and released as **v0.2.6** (plus the
 docs PR that adds this file)
-**Pick up here:** "Next steps" below. The improvement backlog starts at
-`docs/review-2026-12-07-v0.2.6.md`.
+**Pick up here:** "Next steps" below. The work is v0.3.0, planned in
+PLAN.md S17 with the per-item design in `docs/plan-v0.3.0.md`.
 
 ## Where things stand
 - **v0.2.6 is released** by CI (workflow green):
@@ -19,9 +19,10 @@ docs PR that adds this file)
   `scripts\sync-main.bat`. shell.log showed `quit requested` and
   `stopped backend` in the same second. backend.log showed
   `sync (quit): pushed=1 pulled=0 error=None` after a short episode.
-- **Second PC (HTPC):** installed fresh with v0.2.3; an update to 0.2.5 hasn't
-  been confirmed. Two checks are still open there: dismissing the Trakt dot,
-  and Continue Watching filling in after the first Drive sync.
+- **Second PC (HTPC):** the two checks deferred since v0.2.4 passed
+  (2026-12-07): dismissing the Trakt dot sticks, and the first Drive sync
+  fills Continue Watching. Updating it to v0.2.6 and trying the power button
+  there is still open.
 - **GitHub:** only `main` (plus this docs branch until it merges).
   `fix/quit-button` and `release/v0.2.6` were deleted after merging.
 
@@ -77,19 +78,27 @@ docs PR that adds this file)
    rest.
 
 ## Next steps
-1. **Merge the docs PR**, then run `scripts\sync-main.bat` on the dev PC.
+1. **v0.3.0** (PLAN.md S17, `docs/plan-v0.3.0.md`), in this order:
+   - **Before round 1:** the v0.2.6 resource baseline on the HTPC (item 23).
+     It has to be taken before any round-1 code lands.
+   - **Round 1, foundations:** backend progress tracking with the mpv lock
+     and the Drive push off the event loop; leaving Now Playing at end of
+     file; clean shutdown with one sync at a time; download seasons, unique
+     file names, lighter writes, failure reasons.
+   - **Round 2:** automated browser tests in `build-test.bat` first, then
+     the Settings revamp, the source-list items (keyboard focus, cache,
+     Torbox expiry, play feedback, one-click Play), languages, air dates.
+   - **Round 3:** Home load, syncing hidden titles, the HDR check, and the
+     0.3.0 resource check (release gate).
+   Each round ships as one release branch after the user tests it with
+   `scripts\build-test.bat`.
 2. **Update the second PC to v0.2.6** with the in-app updater (from 0.2.3 or
    0.2.4 it may need help: if the installer can't write a file, end
-   `home-media.exe` in Task Manager and click Retry). Then do the two
-   deferred checks (Trakt dot, first-sync Continue Watching), and try the
-   power button there.
-3. **Work through `docs/review-2026-12-07-v0.2.6.md`.** First: reset stuck
-   downloads at startup (§1.2), then route the X button through the quit
-   path (§1.1).
-4. Then `docs/review-2026-12-05-v0.2.5.md` (parallel TMDB lookups first).
-5. Still open from before: publish the Google OAuth consent screen; bump
-   CI's pinned mpv when shinchiro prunes it; the mpv command lock
-   (`docs/review-2026-12-05.md` §1.2).
+   `home-media.exe` in Task Manager and click Retry), and try the power
+   button there.
+3. Still open outside v0.3.0: publish the Google OAuth consent screen; bump
+   CI's pinned mpv when shinchiro prunes it; review items not taken into
+   v0.3.0 (`docs/review-*.md`).
 
 ## Gotchas learned
 - **`window.__TAURI__` doesn't exist in this app** (`withGlobalTauri` is
@@ -133,6 +142,7 @@ docs PR that adds this file)
   `desktop\src-tauri\build-tauri.bat` (main checkout only).
 - **Browser tests:** `desktop/tests/smoke_quit.py` (no backend needed) and
   `desktop/tests/smoke_context_menu.py` (needs a throwaway dev backend).
+- **Plan:** PLAN.md S17 and `docs/plan-v0.3.0.md`.
 - **Backlog:** `docs/review-2026-12-07-v0.2.6.md`, then
   `docs/review-2026-12-05-v0.2.5.md`, `docs/review-2026-12-05.md` and
   `docs/review-2026-11-28.md`.

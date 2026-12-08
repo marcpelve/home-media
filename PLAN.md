@@ -6,8 +6,9 @@ download, mpv playback, Trakt tracking with a local source-of-truth fallback.
 Targets: 2 Windows machines.
 
 Status: BUILT. P0-P7 done and the S16 cloud-sync migration is complete;
-released through v0.2.6 (2026-12-07). Live progress: STATE.md / HANDOFF.md /
-PROGRESS.md.
+released through v0.2.6 (2026-12-07). Next: v0.3.0, planned in S17 below
+(per-item design: docs/plan-v0.3.0.md). Live progress: STATE.md /
+HANDOFF.md / PROGRESS.md.
 Sections below are the original design; "As built" notes mark where the
 implementation differs.
 
@@ -648,3 +649,98 @@ Risks / open items:
 - LWW merge is the one design surface that most needs to be right.
 - Refresh token copied to new machines (config) - same as existing auths.
 - Drive rate limits non-binding at watch-state frequency; debounce keeps it low.
+
+------------------------------------------------------------------------
+
+## 17. v0.3.0: "press Play and it just works" (planned 2026-12-07)
+
+Agreed with the user on 2026-12-07. Nothing below is built yet. The
+per-item design (current behaviour with file:line refs at 411fafc, the
+change, edge cases, tests, how the user checks it) is in
+docs/plan-v0.3.0.md; this section is the summary and the decisions.
+
+Goal: fewer clicks and waits from "I want to watch this" to playing, and a
+sturdier app underneath, without giving up the core promise: lightweight and
+responsive on low-end hardware (the HTPC). Every item is judged against that.
+
+### 17.1 Items
+
+| # | Item | Area | Size |
+|---|------|------|------|
+| 1 | One-click Play + Play button settings | Playback flow | M |
+| 2 | Cache scraped sources 30 min, strictly per title | Playback flow | M |
+| 3 | Leave Now Playing when an episode ends by itself | Playback flow | S |
+| 4 | Audio/subtitle languages; original audio for non-English titles | Playback flow | M |
+| 5 | Air dates on episode cards ("Airs ..." when unaired) | Playback flow | S |
+| 6 | Progress tracking in the backend + mpv command lock | Reliability | M |
+| 7 | Downloads get a season | Reliability | M |
+| 8 | Clean shutdown on every path + stuck-download reset | Reliability | M |
+| 9 | Torbox "not cached" expires (~6 h) | Reliability | S |
+| 10 | Faster Home load (parallel TMDB lookups, cap 4, measured) | Performance | S |
+| 11 | HDR check on the HTPC (HDR10 + Dolby Vision profile 5) | Testing | S |
+| 12 | Settings screen in categories | Settings | M |
+| 13 | Feedback while a source starts playing | Playback flow | S |
+| 14 | Keyboard focus in the source list (bug) | Playback flow | S |
+| 15 | Unique download file names (corruption bug) | Reliability | S |
+| 16 | Failed downloads say why | Reliability | S |
+| 17 | Drive push off the event loop | Reliability | S |
+| 18 | One sync at a time | Reliability | S |
+| 19 | 12 h TMDB cache for shows still airing | Playback flow | S |
+| 20 | Lighter download progress writes | Performance | S |
+| 21 | Browser tests run in build-test.bat | Testing | S-M |
+| 22 | Sync "Remove from Continue Watching" | Reliability | M |
+| 23 | Lightweight check: resource baseline v0.2.6 vs v0.3.0 | Release gate | S |
+
+### 17.2 Decisions (user, 2026-12-07)
+- Play button (Settings -> Playback): "Play the top source" (default) or
+  "Always show the source list". Under the first, "If it fails": "Open the
+  source list" (default) or "Try the next source automatically" (up to 3,
+  then the list). "Choose source..." stays in the card/episode menu.
+- Source cache: 30 minutes. A cached list is only ever served for the exact
+  (tmdb_id, type, season, episode) it was scraped for; the response echoes
+  its key and the picker checks it.
+- Languages: English audio and no subtitles for English titles. Any title
+  whose TMDB original_language isn't English plays in its original language
+  (setting, on by default); subtitles turn on only when the audio isn't
+  English. No external subtitle download.
+- Episode cards show the air date ("May 8, 2025"); unaired ones "Airs Jun 3,
+  2026".
+- Progress tracking moves to the backend; the watched threshold stays 90%
+  (modern film credits are ~5% of runtime, TV credits shorter).
+- Settings: five categories (Playback, Language, Accounts, Storage, About),
+  a rail + pane, only the open category loads. Settings stay per PC (no Drive
+  sync of settings in 0.3.0).
+- Home load: concurrency capped at 4 for low-end hardware, kept only if
+  measured faster.
+- HDR: both dev-PC monitors and the HTPC TV are HDR10; none is Dolby Vision
+  (a PC can't trigger DV mode anyway). mpv's gpu-next converts DV profiles
+  5/8, so the check is colours, not a DV badge.
+
+### 17.3 Out of scope for 0.3.0
+Autoplay of the next episode (the user will design it separately),
+watchlist, refresh-rate switching, external subtitle download, syncing
+settings between PCs.
+
+### 17.4 Rounds (each ships as one release branch, tested with
+scripts\build-test.bat)
+- Before round 1: 23, the v0.2.6 baseline on the HTPC.
+- Round 1, foundations: 6 + 17, 3, 8 + 18, 7 + 15 + 20 + 16.
+- Round 2, settings + playback flow: 21 first, then 12, 14, 2, 9, 13, 1, 4,
+  5 + 19. Items 14, 13 and 1 all change the source list, in that order.
+- Round 3: 10, 22, 11, then 23 again on the release candidate (going over
+  +15% memory or +2 points CPU triggers an investigation before release).
+- Then the release: bump to 0.3.0 (AGENTS.md, "Releasing and wrapping up").
+
+### 17.5 Answers to the design questions (user, 2026-12-07)
+The X asks first when a download is running; download folders per title
+(`Title (Year)/`, `Show/Season 01/Show S01E02.mkv`); a "Sources" button next
+to Play; the context-menu browser test moves to fakes; Playwright on the dev
+PC is fine; forced subtitles show automatically; the short language list;
+resource thresholds prompt an investigation rather than block. Details at
+the end of docs/plan-v0.3.0.md. One change from
+the first sketch: mpv only delivers events while the app waits for a
+command's reply (mpv.py MpvClient.command), so the backend watcher (item 6)
+polls mpv every 2 s in-process instead of subscribing to property changes.
+That is the same cadence the Now Playing screen polls at today, but without
+an HTTP round trip, and the screen then reads the watcher's cached state.
+
