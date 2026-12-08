@@ -811,6 +811,15 @@ Full design: PLAN.md. This file tracks multi-session progress.
   CPU +0.03, +0.2, -0.9, +1.6 points. Playing is lighter (backend 0.45 ->
   0.13% CPU). Downloading CPU rose rather than fell (speed not recorded);
   the backend is 15-23 MB larger. Details in docs/perf-baseline.md.
+- (2026-12-08) v0.3.0 released by CI (tag on 5df366e): published, workflow
+  green, setup .exe + .sig, .nsis.zip + .sig, latest.json (0.3.0, signed,
+  url downloads). Wrap-up: GitHub has only main; sandbox worktrees and
+  branches removed; the pinned-mpv download removed from the dev PC's
+  scratch folder. Docs: HANDOFF rewritten, PLAN S17.9 as built, README
+  (Play, languages, HDR, downloads, quitting), AGENTS (scripts, RC builds),
+  docs/review-2026-12-08-v0.3.0.md (new backlog; top: tests in CI, HDR
+  between back-to-back episodes, a listener leak in Settings > Language).
+  The HTPC still runs the local RC build: install the official setup once.
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 

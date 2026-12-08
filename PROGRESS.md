@@ -3,7 +3,7 @@
 Lightweight native Windows media app to replace Kodi.
 Design: PLAN.md  ·  Detailed log: STATE.md  ·  Latest handoff: HANDOFF.md  ·  This file: phase checklist.
 
-**All build phases done. Current release: v0.2.6 (2026-12-07, built by CI). Next: v0.3.0, planned in PLAN.md S17 (per-item design: docs/plan-v0.3.0.md). Rounds 1-3 done (2026-12-08); next: the release candidate and its resource check (23).**
+**All build phases done. Current release: v0.3.0 (2026-12-08, built by CI). Next: the backlog in docs/review-2026-12-08-v0.3.0.md (its "Suggested order").**
 
 ## Phases
 
@@ -46,6 +46,10 @@ Design: PLAN.md  ·  Detailed log: STATE.md  ·  Latest handoff: HANDOFF.md  · 
 - [x] v0.2.6 (2026-12-07) - the power button (Sync and quit) works: it
       saves progress, stops mpv, syncs to Drive and closes the app; syncs
       started from the app are logged to backend.log (PRs #13, #14)
+- [x] v0.3.0 (2026-12-08) - one-click Play and the source list, languages,
+      HDR switching, Settings in categories, backend progress tracking,
+      downloads by season, clean and quicker quitting, synced hides, air
+      dates, a faster Home; resource gate passed on the HTPC (PRs #16-#22)
 
 ## Cloud-storage sync (PLAN.md S16) - complete
 
@@ -124,7 +128,7 @@ Design: PLAN.md  ·  Detailed log: STATE.md  ·  Latest handoff: HANDOFF.md  · 
 - [x] Headless browser test for the quit flow, no backend needed
       (desktop/tests/smoke_quit.py)
 
-## v0.3.0 (planned 2026-12-07; PLAN.md S17, docs/plan-v0.3.0.md)
+## v0.3.0 (planned 2026-12-07, released 2026-12-08; PLAN.md S17, docs/plan-v0.3.0.md)
 
 Before round 1:
 - [x] 23 Resource baseline on v0.2.6 (HTPC; docs/perf-baseline.md)
@@ -176,14 +180,17 @@ Later (not 0.3.0):
 
 - [ ] Clean-machine installer run (needs the user - see STATE.md handoff)
 - [ ] Test v0.2.1 downloads end-to-end + failed-downloads UI (HANDOFF.md)
-- [ ] Update the second PC to v0.2.6 with the in-app updater; confirm it
-      installs cleanly and the power button quits
+- [ ] HTPC: install the official 0.3.0 setup over the local RC build (the
+      updater won't offer the same version), then check HDR switching on the TV
 - [ ] Publish the Google OAuth consent screen (Testing -> In production) to
       stop the 7-day sign-in expiry
 - [ ] Bump the pinned mpv build when shinchiro prunes it (CI fails loudly)
 - [ ] Known: intermittent ctypes access violation when seeking during playback
-      (mpv.py; likely the missing mpv command lock, docs/review-2026-12-05.md §1.2)
-- [ ] Review items not taken into v0.3.0 (docs/review-*.md), e.g. the port
+      (mpv.py). v0.3.0 added the mpv command lock (round 1), the likely
+      cause; recheck and close if it doesn't come back
+- [ ] docs/review-2026-12-08-v0.3.0.md: tests in CI, HDR between back-to-back
+      episodes, a listener leak in Settings > Language, backend memory
+- [ ] Older review items (docs/review-*.md), e.g. the port
       check trusting anything on :8790, Drive PATCH instead of delete +
       create, reading every remote doc every 5 minutes
 

@@ -6,8 +6,7 @@ download, mpv playback, Trakt tracking with a local source-of-truth fallback.
 Targets: 2 Windows machines.
 
 Status: BUILT. P0-P7 done and the S16 cloud-sync migration is complete;
-released through v0.2.6 (2026-12-07). Next: v0.3.0, planned in S17 below
-(per-item design: docs/plan-v0.3.0.md). Live progress: STATE.md /
+released through v0.3.0 (2026-12-08; S17 below, as built in S17.9). Live progress: STATE.md /
 HANDOFF.md / PROGRESS.md.
 Sections below are the original design; "As built" notes mark where the
 implementation differs.
@@ -652,9 +651,10 @@ Risks / open items:
 
 ------------------------------------------------------------------------
 
-## 17. v0.3.0: "press Play and it just works" (planned 2026-12-07)
+## 17. v0.3.0: "press Play and it just works" (planned 2026-12-07, released 2026-12-08)
 
-Agreed with the user on 2026-12-07. Nothing below is built yet. The
+Agreed with the user on 2026-12-07; built in three rounds and released on
+2026-12-08 (as-built notes in S17.9). The
 per-item design (current behaviour with file:line refs at 411fafc, the
 change, edge cases, tests, how the user checks it) is in
 docs/plan-v0.3.0.md; this section is the summary and the decisions.
@@ -750,4 +750,64 @@ command's reply (mpv.py MpvClient.command), so the backend watcher (item 6)
 polls mpv every 2 s in-process instead of subscribing to property changes.
 That is the same cadence the Now Playing screen polls at today, but without
 an HTTP round trip, and the screen then reads the watcher's cached state.
+
+### 17.9 As built (v0.3.0, released 2026-12-08)
+
+All 24 items shipped: round 1 PR #19, round 2 PR #20, round 3 PR #21,
+release PR #22. Differences from the plan and the new surface:
+
+- **Data model:**
+  - `downloads.season`, `downloads.error` (migration with a DB backup).
+  - `debrid_state.checked_at` (not-cached entries expire after 6 h).
+  - Settings keys:
+    - `play_button` (top|list), `play_fallback` (list|next);
+    - `audio_lang`, `sub_lang` (a short list), `prefer_original_audio`;
+    - `hdr_auto_switch`, plus the internal `hdr_switched_display` marker.
+  - The sync title doc gains an optional `hidden_at`; `DOC_VERSION` stays 1.
+- **API:**
+  - `POST /play` takes `title_id`, `type`, `season`, `episode`, which start
+    backend progress tracking and choose the languages.
+  - `/play/position` reports the watcher's state (`ended`, `error`).
+  - `POST /shutdown` (the shell's graceful stop).
+  - `POST /sync?reason=quit|close` pushes only what changed on this PC
+    (`leave_sync`); manual and loop syncs stay full and one at a time.
+  - `GET /sources/...` takes `refresh` and echoes `key`, `from_cache`,
+    `age_s`.
+  - `GET /config` adds `log_dir` and `download_bytes`, and `?sizes=false`.
+  - `DELETE /library/{id}/seasons/{s}/episodes/{e}`.
+  - `GET /settings` returns the new keys and `languages`.
+- **Backend modules:**
+  - `playback.py` (PlaybackWatcher);
+  - `source_cache.py` (30 min, 64 entries, keyed by tmdb_id, type, season,
+    episode);
+  - `hdr.py` (HdrSwitcher, WindowsDisplayApi);
+  - `routers/library.py` `continue_watching()` (4 lookups at a time, no
+    IMDb).
+- **Playback:**
+  - mpv commands share one RLock.
+  - Languages are set over IPC (`set_track_prefs`), not as launch options.
+  - The HDR switch is made once the first frame plays.
+- **Shell (lib.rs):**
+  - The window's X hands over to the frontend's `exitAndSync`, with
+    `cancel_close` when the user says no.
+  - `stop_backend` asks `/shutdown` first and kills after 5 s.
+- **Frontend screens:**
+  - Settings is a rail of five categories (Playback: Play button,
+    Fullscreen mode, HDR; Language; Accounts: Torbox, TMDB, Google Drive,
+    Trakt; Storage: Downloads, Cache; About: Updates, Logs). Up/Down move
+    within a card, Left/Right between cards.
+  - The detail page has Play and Sources.
+  - Card menus gain "Choose source…" and "Download".
+  - The source list takes focus, has Refresh, and shows steps and errors
+    per row; one-click Play shows a status box.
+  - Episode cards show air dates.
+  - The update dot is amber and names the version.
+- **Tests and tools:**
+  - `desktop/tests/run_all.py` (10 faked browser tests) runs in
+    build-test.bat.
+  - `scripts/measure_home.py` and `scripts/hdr_check.py`.
+  - Release gate results are in `docs/perf-baseline.md`.
+- **Not done / later:** switching HDR before the first frame; download
+  speed in measure.ps1. Item 11 grew from a check into the HDR switching
+  feature after the user's test.
 

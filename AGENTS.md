@@ -10,10 +10,11 @@ mpv playback, watch tracking with a local SQLite source of truth synced
 across machines via Google Drive (Trakt is a one-time history import).
 
 Full design: PLAN.md. Detailed log: STATE.md. Latest handoff: HANDOFF.md.
-Current work: v0.3.0, planned in PLAN.md S17; per-item design in
-docs/plan-v0.3.0.md (follow its round order).
-Improvement backlog: docs/review-2026-12-07-v0.2.6.md first (review of the
-v0.2.6 quit work), then docs/review-2026-12-05-v0.2.5.md (v0.2.4-v0.2.5),
+v0.3.0 is released (PLAN.md S17, docs/plan-v0.3.0.md: the record of how
+it was planned and built in three rounds).
+Improvement backlog: docs/review-2026-12-08-v0.3.0.md first (review of
+v0.3.0), then docs/review-2026-12-07-v0.2.6.md, then
+docs/review-2026-12-05-v0.2.5.md (v0.2.4-v0.2.5),
 then docs/review-2026-12-05.md (v0.2.3), then
 docs/review-2026-11-28.md (its progress note says what's done; refs are to
 commit 6e27745, so re-check them). Each has a suggested order at the end.
@@ -27,10 +28,14 @@ Playback design and the Kodi comparison: docs/playback-smoothness.md.
               dist/ and stamps content hashes on main.js/styles.css in
               index.html. Rust shell (sidecar spawn/kill, shell.log,
               updater) in desktop/src-tauri/src/lib.rs.
-- scripts/    dev-PC .bat helpers: build-test.bat (build a pushed branch in
+- scripts/    dev-PC helpers: build-test.bat (build a pushed branch in
               the reusable C:\ai\repos\home-media-test worktree),
               sync-main.bat (after a release: main = origin/main, prune
-              merged branches + worktrees, rebuild main).
+              merged branches + worktrees, rebuild main), measure.ps1
+              (memory/CPU per scenario), measure_home.py (Continue Watching
+              load, old vs new), hdr_check.py (HDR state per display).
+              The test worktree has no venv: run Python scripts with
+              C:\ai\repos\home-media\backend\.venv\Scripts\python.
 - desktop/tests/  headless browser tests (Playwright), all faked (no
               backend). run_all.py serves desktop/src on a free port and runs
               every smoke_*.py; build-test.bat runs it as step 3/7 (needs
@@ -60,7 +65,14 @@ Playback design and the Kodi comparison: docs/playback-smoothness.md.
   didn't match its updater files.
 - Local build: PyInstaller (backend.spec) -> copy backend/dist/home-media to
   desktop/src-tauri/resources/home-media -> desktop/src-tauri/build-tauri.bat
-  (it runs `npm run build` and bundles C:\ai\mpv\mpv.exe).
+  (it runs `npm run build` and bundles C:\ai\mpv\mpv.exe, or MPV_SOURCE).
+  build-test.bat also leaves an installer in
+  target\release\bundle\nsis\Home Media_<version>_x64-setup.exe.
+- A release candidate measured against a release (measure.ps1 on the HTPC)
+  must bundle the same mpv as CI: download the pinned build named in
+  release.yml, check its sha256, extract mpv.exe, set MPV_SOURCE to it.
+  On the HTPC, install with "Do not uninstall", and install the official
+  setup by hand after the release (same version: the updater won't).
 - desktop.exe REUSES anything already on 127.0.0.1:8790. "Works on the dev
   PC" proves nothing about the bundled backend unless the dev uvicorn was
   stopped first. Check shell.log: "started backend pid ..." vs "reusing".
