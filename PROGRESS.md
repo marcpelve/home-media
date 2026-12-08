@@ -156,7 +156,7 @@ Round 3:
 - [ ] 10 Faster Home load (measured)
 - [ ] 22 Sync "Remove from Continue Watching"
 - [ ] 11 HDR check on the HTPC
-- [ ] 23 Resource check on the 0.3.0 release candidate (release gate)
+- [ ] 23 Resource check on the 0.3.0 release candidate (investigate anything over the thresholds)
 
 ## Open
 

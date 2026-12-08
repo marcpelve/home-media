@@ -233,6 +233,9 @@ an event per frame, which is heavier, not lighter.
   - The X pressed while the quit sync runs: the second close exits at once.
   - The frontend not loaded yet (`__quitFromShell` missing): the eval no-ops,
     so the second close exits; or fall back after 3 s with a Rust timer.
+  - **A download is running (decided):** the X asks first, with the same
+    "N download(s) in progress will stop. Quit Home Media?" prompt; with no
+    active download it closes without asking.
 - **Tests:**
   - Backend: `POST /shutdown` sets `should_exit`; the startup reset turns
     `downloading`/`queued` into `failed` with the error (DB fixture); a
@@ -935,50 +938,38 @@ an event per frame, which is heavier, not lighter.
   - browsing (rows + detail pages);
   - playing an episode (with backend progress tracking now running);
   - downloading.
-- **Gate** (proposed):
+- **Gate (decided):** not an automatic block. Going over either threshold
+  triggers an investigation (which process grew, in which scenario, and
+  why) before the release goes ahead:
   - total memory of webview + backend + mpv within +15% of the baseline in every scenario;
   - average CPU within +2 percentage points;
   - no new peaks that stutter playback (no dropped frames in mpv stats).
 
-  A regression blocks the release until it's explained or fixed.
+  Anything over a threshold is explained or fixed before releasing.
 - **Record:** a results table next to the baseline in `docs/` (same file), plus a line in STATE.md.
 
-## Open questions for the user
-
-Answer these before the round they belong to starts.
-
-**Round 1**
-
-1. **Closing with the X while a download runs:** today's plan quits without a
-   prompt (you already chose to close). Should the X ask first only when a
-   download is active?
-2. **New download folder layout** (item 15):
-   - movies: `Title (Year)/…`;
-   - shows: `Show/Season 01/Show S01E02.mkv`.
-
-   OK as the layout, or keep everything flat in one folder with unique names?
-
-**Round 2, part A**
-
-3. The detail page's Play button has no context menu. Is a second
-   **"Sources" button** next to Play acceptable as the way into the list
-   (and Download) from there?
-4. Converting `smoke_context_menu.py` to fakes drops its check against a
-   real backend (pytest still covers the backend). Fine, or keep a manual
-   `--dev-backend` mode alongside?
-5. Playwright plus Chromium in the dev PC's backend venv is about 150 MB,
-   installed once. OK?
-
-**Round 2, part B, and round 3**
-
-6. **Forced subtitles in English films** (signs, short foreign-language lines): show them automatically? The plan's `subs-with-matching-audio=forced` does. `no` would hide them too.
-7. **Language lists:** is the short list fine (en, es, fr, de, it, pt, ja, ko, zh), or do you want the full ISO list in a dropdown?
-8. **Release gate:** are +15% memory / +2 pts CPU the right thresholds?
+## Decisions on the open questions (user, 2026-12-07)
+1. **Closing with the X while a download runs: ask first.** The X skips the
+   quit prompt normally, but asks when a download is active (item 8).
+2. **Download folders as proposed** (item 15): movies in `Title (Year)/`,
+   shows in `Show/Season 01/Show S01E02.mkv`.
+3. **A "Sources" button next to Play** on the detail page opens the source
+   list (and Download) (item 1).
+4. **`smoke_context_menu.py` moves to fakes**; pytest keeps covering the
+   backend (item 21).
+5. **Playwright + Chromium** on the dev PC (~150 MB, once) is fine (item 21).
+6. **Forced subtitles show automatically**:
+   `--subs-with-matching-audio=forced` (item 4).
+7. **The short language list** (en, es, fr, de, it, pt, ja, ko, zh) (item 4).
+8. **The resource thresholds don't block the release outright.** Going over
+   +15% memory or +2 points CPU in any scenario triggers an investigation
+   (what grew and why) before the release goes ahead (item 23).
 
 ## Release
 1. All 23 items ticked in PROGRESS.md, each round's release branch merged.
-2. The 0.3.0 resource check (item 23) shows no clear regression against the
-   v0.2.6 baseline on the HTPC.
+2. The 0.3.0 resource check (item 23) against the v0.2.6 baseline on the
+   HTPC: anything over the thresholds is investigated and explained or
+   fixed first.
 3. Bump the five version files to 0.3.0, release PR, the user pushes the
    tag, then check the release (AGENTS.md, "Releasing and wrapping up").
 4. Wrap-up: docs (HANDOFF, STATE, PLAN S17 as-built notes, PROGRESS,

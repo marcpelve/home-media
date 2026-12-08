@@ -727,13 +727,17 @@ scripts\build-test.bat)
 - Round 1, foundations: 6 + 17, 3, 8 + 18, 7 + 15 + 20 + 16.
 - Round 2, settings + playback flow: 21 first, then 12, 14, 2, 9, 13, 1, 4,
   5 + 19. Items 14, 13 and 1 all change the source list, in that order.
-- Round 3: 10, 22, 11, then 23 again on the release candidate (a clear
-  resource regression blocks the release).
+- Round 3: 10, 22, 11, then 23 again on the release candidate (going over
+  +15% memory or +2 points CPU triggers an investigation before release).
 - Then the release: bump to 0.3.0 (AGENTS.md, "Releasing and wrapping up").
 
-### 17.5 Open questions
-Eight questions for the user are listed at the end of docs/plan-v0.3.0.md,
-grouped by round; answer each group before its round starts. One change from
+### 17.5 Answers to the design questions (user, 2026-12-07)
+The X asks first when a download is running; download folders per title
+(`Title (Year)/`, `Show/Season 01/Show S01E02.mkv`); a "Sources" button next
+to Play; the context-menu browser test moves to fakes; Playwright on the dev
+PC is fine; forced subtitles show automatically; the short language list;
+resource thresholds prompt an investigation rather than block. Details at
+the end of docs/plan-v0.3.0.md. One change from
 the first sketch: mpv only delivers events while the app waits for a
 command's reply (mpv.py MpvClient.command), so the backend watcher (item 6)
 polls mpv every 2 s in-process instead of subscribing to property changes.
