@@ -2117,7 +2117,14 @@ function openSourcePickerLoading(d, btn, seasonSel, episodeSel) {
   // else never fills it.
   const t = sourceTarget(d, seasonSel ? Number(seasonSel.value) : null,
                          episodeSel ? Number(episodeSel.value) : null);
-  const handles = { mode: "play", closed: false, moved: false, season: t.season, episode: t.episode };
+  const handles = {
+    mode: "play", closed: false, moved: false, attempt: null,
+    season: t.season, episode: t.episode,
+    // What a pick plays/downloads: the selection as it was (null for a
+    // movie), as pickSource always sent it.
+    pickSeason: seasonSel ? Number(seasonSel.value) : null,
+    pickEpisode: episodeSel ? Number(episodeSel.value) : null,
+  };
   const epLabel = (d._type === "tv" && seasonSel && episodeSel)
     ? ` S${seasonSel.value} E${episodeSel.value}` : "";
   const modeToggle = el("div", "mode-toggle");
@@ -2155,6 +2162,10 @@ function openSourcePickerLoading(d, btn, seasonSel, episodeSel) {
   // through overlay._dismiss).
   function dismiss() {
     if (handles.closed) return;
+    // Once the player is starting there's no cancel: closing now would let
+    // a late /play open mpv behind a closed list.
+    if (handles.attempt && handles.attempt.locked) return;
+    if (handles.attempt) { handles.attempt.controller.abort(); handles.attempt = null; }
     handles.closed = true;
     overlay.remove();
     if (btn) { btn.disabled = false; btn.textContent = playLabelFor(d, seasonSel, episodeSel); }
@@ -2206,14 +2217,16 @@ function onPickerKey(e, handles) {
   else if (e.key === "ArrowUp") goTo(stops[Math.max(i - 1, 0)]);
 }
 
-function fillSourceList(handles, d, sources, seasonSel, episodeSel) {
+// errors: optional Map of row index -> reason, shown inline (one-click
+// Play opens the list this way after its own tries failed).
+function fillSourceList(handles, d, sources, seasonSel, episodeSel, errors) {
   const { sub, list } = handles;
   sub.textContent = seasonSel && episodeSel
     ? `Season ${seasonSel.value}, Episode ${episodeSel.value}  -  ${sources.length} sources`
     : `${sources.length} sources`;
   list.classList.remove("picker-loading");
   list.innerHTML = "";
-  for (const s of sources) {
+  sources.forEach((s, i) => {
     const row = el("div", "src-row");
     row.tabIndex = 0;
     const top = el("div", "src-row-top");
@@ -2232,18 +2245,71 @@ function fillSourceList(handles, d, sources, seasonSel, episodeSel) {
       s.provider || "",
     ].filter(Boolean).join("  \u00b7  ");
     row.appendChild(meta);
-    row.addEventListener("click", async () => {
-      const resolved = await pickSource(d, s, seasonSel, episodeSel, handles.mode);
-      if (resolved) handles.dismiss();
-    });
+    if (errors && errors.has(i)) row.appendChild(el("div", "src-error", errors.get(i)));
+    row.addEventListener("click", () => pickFromRow(handles, d, s, row));
     list.appendChild(row);
-  }
+  });
   // Focus the first row, unless the user already moved somewhere (e.g. to
   // Cancel) while the list was loading.
   const first = list.querySelector(".src-row");
   if (first && !handles.moved && !handles.closed) first.focus({ preventScroll: true });
 }
 
+// One pick from the list. The other rows are disabled before the first
+// await, so a second click (or Enter) can't start a second resolve.
+async function pickFromRow(handles, d, source, row) {
+  if (handles.closed || handles.attempt || row.classList.contains("disabled")) return;
+  const attempt = { controller: new AbortController(), locked: false };
+  handles.attempt = attempt;
+  handles.list.querySelectorAll(".src-row").forEach((r) => { if (r !== row) r.classList.add("disabled"); });
+  const res = await pickSource(d, source, handles.pickSeason, handles.pickEpisode, handles.mode,
+                               rowReporter(handles, row, attempt), attempt.controller.signal);
+  if (handles.attempt !== attempt) return; // cancelled (list closed)
+  handles.attempt = null;
+  if (res.ok) { handles.closed || handles.dismiss(); }
+}
+
+// Progress shown on the picked row: a spinner and the current step, then
+// either success (the caller closes the list) or an inline error with the
+// rows enabled again. Does nothing once the list is closed or the attempt
+// was cancelled.
+function rowReporter(handles, row, attempt) {
+  const live = () => !handles.closed && handles.attempt === attempt;
+  const clear = () => {
+    row.classList.remove("busy");
+    row.querySelectorAll(":scope > .src-busy, :scope > .src-error").forEach((n) => n.remove());
+  };
+  return {
+    // final: from this step on the attempt can't be cancelled.
+    step(text, final) {
+      if (final) attempt.locked = true;
+      if (!live()) return;
+      let line = row.querySelector(":scope > .src-busy");
+      if (!line) {
+        clear();
+        row.classList.add("busy");
+        line = el("div", "src-busy");
+        line.appendChild(el("div", "spinner"));
+        line.appendChild(el("span", "src-status"));
+        row.appendChild(line);
+      }
+      line.querySelector(".src-status").textContent = text;
+    },
+    fail(reason) {
+      attempt.locked = false;
+      if (!live()) return;
+      clear();
+      row.appendChild(el("div", "src-error", reason));
+      handles.attempt = null;
+      handles.list.querySelectorAll(".src-row").forEach((r) => r.classList.remove("disabled"));
+    },
+    done() {
+      if (live()) clear();
+    },
+  };
+}
+
+const NO_REPORTER = { step() {}, fail() {}, done() {} };
 
 function showPickerMessage(handles, msg) {
   const { list } = handles;
@@ -2265,20 +2331,28 @@ async function savedStartSeconds(id, season, episode, type) {
   return 0;
 }
 
-async function pickSource(d, source, seasonSel, episodeSel, mode) {
-  const season = seasonSel ? Number(seasonSel.value) : null;
-  const episode = episodeSel ? Number(episodeSel.value) : null;
-  if (mode === "download") return pickSourceDownload(d, source, season, episode);
+// Play (or, in "download" mode, download) one source. Progress and errors
+// go to `reporter` ({step, fail, done}; no dialogs). `signal` cancels the
+// Torbox step; once "Starting the player..." begins it can't be cancelled.
+// Returns {ok, error, cancelled}.
+async function pickSource(d, source, season, episode, mode, reporter, signal) {
+  const r = reporter || NO_REPORTER;
+  if (mode === "download") return pickSourceDownload(d, source, season, episode, r, signal);
   try {
+    r.step("Getting the stream from Torbox\u2026");
     const resolved = await api("/sources/resolve", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ hash: source.hash, season, episode }),
+      signal,
     });
+    if (signal && signal.aborted) return { ok: false, cancelled: true };
     if (!resolved.download_url) {
-      alert(resolved.error || "Could not get a stream link for this source. Try a cached source.");
-      return false;
+      const error = resolved.error || "Could not get a stream link for this source. Try a cached source.";
+      r.fail(error);
+      return { ok: false, error };
     }
+    r.step("Starting the player\u2026", true);
     const label = (source.title || d.title || d.name) + (episode ? ` S${season}E${episode}` : "");
     const start = await savedStartSeconds(d.id, season, episode, d._type);
     await api("/play", {
@@ -2287,35 +2361,46 @@ async function pickSource(d, source, seasonSel, episodeSel, mode) {
       body: JSON.stringify({ url: resolved.download_url, file_path: label, start_seconds: start,
                              title_id: d.id, type: d._type, season, episode }),
     });
+    r.done();
     navPush("nowplaying", { id: d.id, type: d._type, source, season, episode });
-    return true;
+    return { ok: true };
   } catch (e) {
-    alert("Playback failed: " + e.message);
-    return false;
+    if (e.name === "AbortError" || (signal && signal.aborted)) return { ok: false, cancelled: true };
+    const error = "Playback failed: " + e.message;
+    r.fail(error);
+    return { ok: false, error };
   }
 }
 
 // Download a single resolved source to the library. Dedupes: an episode that
 // is already done is skipped ("Already in library"); one already in progress
-// is skipped ("Already downloading"). Returns true when resolved (so the
-// caller can close the picker), false on failure.
-async function pickSourceDownload(d, source, season, episode) {
+// is skipped ("Already downloading"). Same reporter/signal/result as
+// pickSource.
+async function pickSourceDownload(d, source, season, episode, reporter, signal) {
+  const r = reporter || NO_REPORTER;
   try {
+    r.step("Adding to downloads\u2026");
     const existing = await findDownload(d.id, season, episode, d._type);
-    if (existing && existing.status === "done") { toast("Already in library"); return true; }
+    if (signal && signal.aborted) return { ok: false, cancelled: true };
+    if (existing && existing.status === "done") { r.done(); toast("Already in library"); return { ok: true }; }
     if (existing && (existing.status === "queued" || existing.status === "downloading")) {
+      r.done();
       toast("Already downloading");
-      return true;
+      return { ok: true };
     }
     const resolved = await api("/sources/resolve", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ hash: source.hash, season, episode }),
+      signal,
     });
+    if (signal && signal.aborted) return { ok: false, cancelled: true };
     if (!resolved.download_url) {
-      alert(resolved.error || "Could not get a download link for this source. Try a cached source.");
-      return false;
+      const error = resolved.error || "Could not get a download link for this source. Try a cached source.";
+      r.fail(error);
+      return { ok: false, error };
     }
+    r.step("Adding to downloads\u2026", true);
     // The file the backend picked (the episode's video in a season pack).
     const files = resolved.files || [];
     const target = files.find((f) => f.file_id === resolved.file_id) || files[0] || {};
@@ -2333,11 +2418,14 @@ async function pickSourceDownload(d, source, season, episode) {
         filename: target.name || null,
       }),
     });
+    r.done();
     toast("Download started");
-    return true;
+    return { ok: true };
   } catch (e) {
-    alert("Download failed: " + e.message);
-    return false;
+    if (e.name === "AbortError" || (signal && signal.aborted)) return { ok: false, cancelled: true };
+    const error = "Download failed: " + e.message;
+    r.fail(error);
+    return { ok: false, error };
   }
 }
 

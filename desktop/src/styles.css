@@ -566,6 +566,13 @@ select.focused { outline: 2px solid #fff; outline-offset: 2px; }
   transition: background 0.12s ease, border-color 0.12s ease;
 }
 .src-row:hover { background: #20202a; border-color: var(--accent); }
+/* A pick in progress (item 13): the picked row shows its step, the others
+   ignore clicks and Enter until it finishes or fails. */
+.src-row.disabled { opacity: 0.45; cursor: default; pointer-events: none; }
+.src-busy { display: flex; align-items: center; gap: 10px; font-size: 13px; }
+.src-busy .spinner { width: 16px; height: 16px; border-width: 2px; flex: 0 0 auto; }
+.src-error { color: #ff8a80; font-size: 13px; font-weight: 600; }
+.src-row:focus .src-error { color: #fff; }
 .src-row-top { display: flex; align-items: center; gap: 8px; }
 .src-tags { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex: 1; }
 .src-meta { color: var(--muted); font-size: 13px; }
