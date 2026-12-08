@@ -305,13 +305,24 @@ def build_title_doc(conn: sqlite3.Connection, tmdb_id: int,
         "device": title["device"],
         "updated_at": title["updated_at"],
     }
-    return build_doc(
+    doc = build_doc(
         tmdb_id=tmdb_id,
         type=title["type"],
         title=title_dict,
         watch=watch,
         device=title["device"],
     )
+    # "Remove from Continue Watching" (v0.3.0 item 22). An optional extra key
+    # rather than a DOC_VERSION bump: old clients' doc_is_valid rejects any
+    # other version (which would break their whole sync), and their
+    # _merge_doc ignores keys it doesn't know.
+    hidden = conn.execute(
+        "SELECT hidden_at FROM continue_hidden WHERE title_id = ? AND type = ?",
+        (tmdb_id, media_type),
+    ).fetchone()
+    if hidden is not None and hidden["hidden_at"]:
+        doc["hidden_at"] = normalize_ts(hidden["hidden_at"])
+    return doc
 
 
 def build_local_doc(db_path, key: str) -> dict | None:
@@ -342,7 +353,8 @@ def push_title(backend, db_path, key: str) -> bool:
 
 def doc_data_ts(doc: dict) -> str:
     """The doc's data timestamp: the max (lexicographic, after normalize_ts)
-    of the title row's updated_at and every watch row's updated_at.
+    of the title row's updated_at, every watch row's updated_at and the
+    optional hidden_at (so a hide makes the local doc newer and gets pushed).
 
     Deliberately NOT the doc's top-level updated_at: build_doc stamps that
     with the build time (now_iso), which is not comparable across sides. The
@@ -356,6 +368,8 @@ def doc_data_ts(doc: dict) -> str:
     for w in doc.get("watch") or []:
         if w.get("updated_at"):
             ts.append(normalize_ts(w["updated_at"]))
+    if doc.get("hidden_at"):
+        ts.append(normalize_ts(doc["hidden_at"]))
     return max(ts) if ts else ""
 
 
@@ -535,7 +549,37 @@ def _merge_doc(conn: sqlite3.Connection, doc: dict) -> int:
                 ),
             )
             changed += 1
+
+    changed += _merge_hidden(conn, tmdb_id, media_type, doc.get("hidden_at"))
     return changed
+
+
+def _merge_hidden(conn: sqlite3.Connection, tmdb_id: int, media_type: str,
+                  hidden_at) -> int:
+    """LWW-merge a doc's hidden_at into continue_hidden. Returns rows changed.
+
+    A newer value (or no local row) is stored as the doc has it (only put in
+    SQLite form, which 0.3.0 docs already use), never re-stamped with now,
+    like the watch rows.
+    An older value or none (a doc from a 0.2.x client) leaves the local row
+    alone: sync never deletes, and un-hiding needs no state of its own
+    (watching again makes last_watched newer than hidden_at on both PCs).
+    """
+    if not isinstance(hidden_at, str) or not hidden_at:
+        return 0
+    hidden_at = normalize_ts(hidden_at)
+    local = conn.execute(
+        "SELECT hidden_at FROM continue_hidden WHERE title_id = ? AND type = ?",
+        (tmdb_id, media_type),
+    ).fetchone()
+    if local is not None and hidden_at <= normalize_ts(local["hidden_at"]):
+        return 0
+    conn.execute(
+        "INSERT INTO continue_hidden (title_id, type, hidden_at) VALUES (?, ?, ?) "
+        "ON CONFLICT(title_id, type) DO UPDATE SET hidden_at = excluded.hidden_at",
+        (tmdb_id, media_type, hidden_at),
+    )
+    return 1
 
 
 def record_sync_status(db_path, pending_count: int, last_error: str | None) -> None:

@@ -49,7 +49,8 @@ opens the card, when you let go of the key.
 - **A show:** Open details, Mark show watched / Unmark show watched. On
   Continue Watching it also has Play (the next episode).
 - **Continue Watching** cards also have **Remove from Continue Watching**.
-  This is per PC; the title comes back when you watch something in it again.
+  This syncs to your other PCs through Drive; the title comes back (on every
+  PC) when you watch something in it again.
 - **An episode** (on a show's page): Play, Mark / Unmark episode watched,
   Mark watched up to here, Mark / Unmark season watched.
 
