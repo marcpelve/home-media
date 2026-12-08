@@ -66,6 +66,19 @@ fn stop_backend(app: &tauri::AppHandle) {
     }
 }
 
+/// Quit the app: stop the backend this app started, then exit.
+///
+/// The power button needs this: the frontend has no window API
+/// (withGlobalTauri is off), and WebView2 ignores window.close() on the
+/// main window. app.exit() doesn't go through CloseRequested, so the
+/// backend is stopped here explicitly.
+#[tauri::command]
+fn quit_app(app: tauri::AppHandle) {
+    shell_log("quit requested");
+    stop_backend(&app);
+    app.exit(0);
+}
+
 /// Return the app version string.
 #[tauri::command]
 fn app_get_version(app: tauri::AppHandle) -> Result<String, String> {
@@ -131,7 +144,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .invoke_handler(tauri::generate_handler![check_for_update, install_update, app_get_version, open_url])
+        .invoke_handler(tauri::generate_handler![check_for_update, install_update, app_get_version, open_url, quit_app])
         .setup(|app: &mut App| {
             // If a backend is already serving on :8790 (a previous instance
             // whose sidecar did not clean up), reuse it. Spawning a second
