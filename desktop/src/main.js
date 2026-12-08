@@ -515,7 +515,7 @@ async function exitAndSync() {
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), QUIT_SYNC_TIMEOUT_MS);
     try {
-      const r = await api("/sync", { method: "POST", signal: ctl.signal });
+      const r = await api("/sync?reason=quit", { method: "POST", signal: ctl.signal });
       if (r && r.error) console.warn("[quit] sync:", r.error);
     } catch (err) {
       console.error("[quit] sync failed:", err);

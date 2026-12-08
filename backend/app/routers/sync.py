@@ -1,12 +1,14 @@
 """Cloud sync routes: manual sync + status.
 
 POST /sync          -> pull cloud docs, push all local titles
+                       (?reason=quit from the power button; logged)
 GET  /sync/status   -> storage backend + pending count + last sync result
 """
 
 from __future__ import annotations
 
 import asyncio
+import logging
 import sqlite3
 
 from fastapi import APIRouter, Request
@@ -15,6 +17,7 @@ from app.drive_auth import DRIVE_AUTH_ERROR_KEY, effective_backend, make_cloud_b
 from app.sync import pending_push_count, sync_all_cloud
 
 router = APIRouter(prefix="/sync", tags=["sync"])
+log = logging.getLogger("app.sync")
 
 
 def _db_path(request: Request) -> str:
@@ -31,16 +34,26 @@ def _settings(request: Request) -> dict:
 
 
 @router.post("")
-async def sync(request: Request) -> dict:
+async def sync(request: Request, reason: str | None = None) -> dict:
+    # Only known reasons reach the log: the value comes from a query string.
+    label = "quit" if reason == "quit" else "manual"
     # make_cloud_backend returns None when Drive is unconnected or config
     # is incomplete; report "not configured" instead of erroring the route.
     backend = await asyncio.to_thread(make_cloud_backend, _db_path(request))
     if backend is None:
-        reason = _settings(request).get(DRIVE_AUTH_ERROR_KEY) or "sync not configured"
-        return {"pushed": 0, "pulled": 0, "error": reason}
+        reason_text = _settings(request).get(DRIVE_AUTH_ERROR_KEY) or "sync not configured"
+        log.info("sync (%s) skipped: %s", label, reason_text)
+        return {"pushed": 0, "pulled": 0, "error": reason_text}
     # to_thread: blocking sqlite (and, later, blocking Drive calls) off the
     # event loop.
-    return await asyncio.to_thread(sync_all_cloud, backend, _db_path(request))
+    result = await asyncio.to_thread(sync_all_cloud, backend, _db_path(request))
+    # Logged so a quit sync can be checked afterwards: the access log is
+    # off, and the app is gone by the time anyone looks.
+    (log.warning if result.get("error") else log.info)(
+        "sync (%s): pushed=%s pulled=%s error=%s",
+        label, result.get("pushed"), result.get("pulled"), result.get("error"),
+    )
+    return result
 
 
 @router.get("/status")
