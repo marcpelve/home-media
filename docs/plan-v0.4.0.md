@@ -1,0 +1,225 @@
+# home-media v0.4.0: plan
+
+Scoped with the user on 2026-12-08, after v0.3.1. The headline is anime
+done properly: (A) real seasons where TMDB lumps them into one, and (B)
+anime-specific sources for the shows Cocoscrapers can't find. Other
+improvements can join the release (section C); the user picks which.
+Effort: **S** < 1 hr · **M** a few hours · **L** a day or more. File and
+line references are to `main` @ `0e39237` (v0.3.1); re-check them before
+editing.
+
+Work as in docs/plan-v0.3.0.md, "How to work through it": one release branch
+per round, the user builds it with `scripts\build-test.bat <branch>`, the PR
+opens after they confirm, UI changes get a faked browser test, no new
+runtime dependencies unless an item says so.
+
+## Why
+- Blue Box S1E26 found no sources. TMDB keeps Blue Box as one season of 37
+  episodes: its season 2 (from October 2026) is TMDB's S1E26 onwards.
+  Release groups name those files "Ao no Hako S2 - 01" or "Ao no Hako - 26";
+  Cocoscrapers searches "Blue Box S01E26", which matches neither, and the
+  Torbox file picker (`backend/app/torbox.py`, `pick_file` /
+  `_episode_patterns`) only knows `S01E26` and `1x26`.
+- The detail page shows one "Season 1" of 37 episodes, where the user wants
+  the real seasons with their episodes inside them.
+
+## The survey (2026-12-08)
+`scripts/anime_survey.py` collected, from TMDB, the top 200 Japanese
+animated shows by popularity and by vote count, plus the user's own anime:
+330 shows, each with its seasons, every episode's numbers and air date, all
+episode groups (with their episodes) and the TheTVDB id. The output (about
+10 MB) went to `%LOCALAPPDATA%\HomeMedia\logs\anime_survey.json` on the dev
+PC; it isn't in the repo.
+
+It was compared with a reference built from the community mapping
+(Anime-Lists `anime-list-master.xml`: AniDB entry -> TheTVDB season) and
+manami's anime-offline-database (episodes per AniDB entry). The reference is
+noisy for long runners and for shows still airing; mismatches were checked
+by hand.
+
+- **TMDB is right most of the time.** For 216 of the 289 shows with a
+  reference, TMDB's seasons already matched. Most other mismatches are old
+  or long-running shows (Pokémon, Doraemon, Bleach) where TMDB's layout is
+  reasonable and the reference is the weak side.
+- **The problem is modern seasonal anime that TMDB lumps together.** 29
+  shows had fewer TMDB seasons than the reference. 22 have a community
+  episode group named "Seasons" (or close: "Production Seasons", "Seasonal
+  order") that covers every aired episode once and gives the real seasons:
+  Jujutsu Kaisen 59 -> 24/23/12, Solo Leveling 25 -> 12/13, Blue Lock 38 ->
+  24/14, Frieren 38 -> 28/10, Re:Zero 85 -> 25/25/16/19, Apothecary Diaries
+  58 -> 24/24/10, Blue Box 34 aired -> 25/9, Oshi no Ko, Dan Da Dan, Kaiju
+  No. 8, Hell's Paradise, Dress-Up Darling and others. The other 7 are old
+  shows or reference noise.
+- **The groups are kept current.** Blue Box's group already holds the 9
+  aired season-2 episodes. Groups that lag behind are long runners (One
+  Piece, Boruto, Detective Conan).
+- **Group episodes keep their TMDB numbers.** Every group was matched to
+  the show by TMDB season + episode number, so a group is the conversion
+  table between the real seasons and TMDB's numbering.
+- **Air-date gaps are not a safe automatic rule.** Of the 9 shows a "gap
+  over 60 days" rule would have split, most came out wrong: broadcast
+  breaks and hiatuses (Detective Conan, Boruto, Samurai Champloo) or one
+  season's mid-season break (Sakamoto Days). No lumped modern show needed
+  it.
+- **The mapping's TMDB seasons are out of date.** Anime-Lists still lists
+  a TMDB season 2 for Blue Box, Solo Leveling, Hell's Paradise and Dress-Up
+  Darling, which TMDB now keeps as one season. Its AniDB / TheTVDB / MAL ids
+  are still the best mapping for sources (part B).
+- **The user's anime follow the top-200 pattern.** 15 shows: 11 already
+  right in TMDB (One-Punch Man, Mob Psycho 100, Spy x Family, Call of the
+  Night, ...); 4 lumped (Jujutsu Kaisen, Solo Leveling, Blue Box,
+  Apothecary Diaries), and each has a "Seasons" group that's right.
+
+## A. Real seasons for anime
+
+### Principle: display only, storage stays TMDB
+Watch progress, sync, Continue Watching, "next aired episode", the progress
+bars, downloads and the source cache all keep TMDB's (season, episode).
+Only what the user sees changes. Existing rows need no migration (Blue Box's
+S1E1-25 stay as they are), both PCs stay compatible, and a wrong layout can
+never corrupt progress.
+
+### A1. Pick a layout per show (backend) · M
+- Anime: TMDB genre Animation (16) and Japanese (`original_language` "ja"
+  or "JP" in `origin_country`). Everything else is untouched: no extra
+  requests.
+- For anime, fetch `/tv/{id}/episode_groups` and the details of the
+  candidates (`/tv/episode_group/{gid}`), through the TMDB cache: the
+  group list for TTL_DETAILS, a group's details like an airing show's
+  seasons (a day while airing). Two to four extra cached requests per anime.
+- Choose a group when all of these hold, else keep TMDB's seasons:
+  - its name means seasons: "Season(s)", "Production Seasons", "Seasonal
+    order", "TV Seasons", "Temporadas", "Staffeln", "Saisons" (survey
+    names); prefer type 6 (production) when there are several;
+  - it covers every aired regular episode exactly once;
+  - it has more seasons than TMDB's own layout.
+  Aired episodes the group doesn't hold yet (a lagging group) go on the end
+  of its last season, in TMDB order.
+- The layout: display seasons, each with its number, its name (the group's
+  sub-group name), and its episodes in order: display episode number,
+  TMDB season + episode, name, overview, still, air date. Confirm in A1 that
+  `/tv/episode_group/{gid}` returns the episode fields (name, overview,
+  still_path); if not, fill them from the TMDB season responses.
+- API: the title response (`GET /tmdb/title/{id}?type=tv`) gains `layout`
+  (null when TMDB's seasons are used) and `layout_choices` (TMDB order plus
+  every group that covers all aired episodes, for A2). A helper converts
+  both ways: display (S, E) <-> TMDB (S, E), and TMDB (S, E) -> absolute
+  number.
+- Tests: fixtures cut from the survey (Blue Box, Jujutsu Kaisen, Solo
+  Leveling, One Piece's lagging group, a show with no group, a correct
+  TMDB show, a non-anime show); the rule's choices; the conversions both
+  ways; no extra requests for non-anime.
+
+### A2. Per-show layout choice · S-M
+- Detail page, for anime with more than one choice: "Season layout: TMDB
+  order / <group name> ...". For debatable groups, e.g. Black Clover's
+  "Seasons" follows the English release's 4 seasons.
+- Stored per title (tmdb_id, type) in a small table; the automatic choice
+  applies when there's none. Local only at first (both PCs choose the same
+  automatically); sync it later if overrides turn out to matter.
+
+### A3. Detail page from the layout · M-L
+- The season dropdown, episode grid, air dates, ticks, progress and
+  "Mark season/show watched" read the layout's display seasons.
+- Every action (play, source list and prefetch, mark watched, downloads,
+  delete) uses the episode's TMDB (S, E). The `seasonSel` / `episodeSel`
+  proxies in `openDetail` (main.js ~1311) are the choke point: they return
+  TMDB numbers while the UI shows display numbers.
+- A display season can span TMDB seasons (rare): progress for it comes from
+  each TMDB season involved.
+- Opening a title at an episode (Continue Watching, deep links) converts
+  TMDB -> display to select the right season and card.
+- Test: a browser test with a faked Blue Box layout: Season 2 lists the
+  right episodes, playing "S2 E1" sends TMDB S1E26, marking Season 2
+  watched marks S1E26-34.
+
+### A4. Display numbers everywhere else · M
+Wherever an episode is labelled: Continue Watching card and its menu
+("Play S2 E9"), Now Playing, the Downloads screen, the library title page,
+the play-status messages. The backend adds `display_season` /
+`display_episode` to the items it already returns (Continue Watching,
+downloads, library) for anime with a layout.
+
+### A5. Measure · S
+Home load and Continue Watching (scripts/measure_home.py) and the detail
+page open, before and after: the layout must add no visible delay (cached
+after the first open).
+
+## B. Anime sources
+
+### B1. IDs and numbering · M
+- A local copy of Anime-Lists `anime-list-master.xml` and manami's
+  anime-offline-database (minified), downloaded to the data folder and
+  refreshed weekly in the background (a failed refresh keeps the old copy).
+  They give, per TMDB show and display season: the AniDB id, MAL / AniList
+  / Kitsu ids, the titles (romaji, English, synonyms) and episode counts.
+- Every anime episode then has: display (S, E), absolute number (its place
+  in TMDB order), and its episode within the AniDB entry (a cour).
+- Matching TMDB show + display season to an AniDB entry: by TheTVDB season
+  first, checked against episode counts; this is where the mapping is
+  noisy, so test it on the survey shows.
+
+### B2. Providers · M-L
+Torrent indexes only (they work with Torbox), each written here from the
+approach in Otaku Testing (GPL-3.0; no code copied):
+- **AnimeTosho**: search by AniDB id (+ episode), JSON; exact matches.
+- **nyaa.si**: RSS search by title variants with episode terms ("- 09",
+  "S2 - 09", "S02E09", absolute "- 34"), and complete-season packs for
+  finished seasons.
+- Later, if coverage is thin: SeaDex (curated best releases) and Torrentio's
+  anime mode (Kitsu ids).
+Streaming-site scrapers (HiAnime, Gogoanime, AnimePahe, ...) are out: no
+debrid, they break constantly.
+
+### B3. Search for anime titles · M
+- Anime titles run B2's providers alongside Cocoscrapers; results are
+  merged by hash and go through the same Torbox cached check, ranking and
+  1080p filter. Anime gets a lower seeder minimum (old nyaa releases are
+  thinly seeded; Torbox's cache matters more).
+- Tags from release names: release group, "Dual Audio", "Multi-Subs",
+  batch / season pack.
+- The source cache key stays (tmdb_id, type, TMDB season, TMDB episode),
+  so the background prefetch keeps fetching the right list: the provider
+  choice happens inside the backend's search.
+
+### B4. File picking in packs · S-M
+`pick_file` learns anime names: "- 09", "S2 - 09", "E09", "S02E09" and the
+absolute number, using A's conversions, with the same "not 091" guard.
+Test: real-looking pack listings for Blue Box, Jujutsu Kaisen and a long
+runner.
+
+### B5. Check · S
+Blue Box S2 E1 (TMDB S1E26) finds cached sources and plays; spot checks on
+10 survey shows (new, finished, long-running); one non-anime title shows
+no change.
+
+## C. Other improvements (candidates; the user picks)
+- Review 2026-12-08 §6 (S): quitting gives up before the backend stops
+  waiting (`leave_sync` timeout below the frontend's 15 s).
+- Review §9 (S): the background sync loop hides per-title failures.
+- Review §7 (L): split main.js (now ~4,300 lines). A3 rewrites much of the
+  detail page, so either split first or split the detail page as part of
+  A3.
+- HTPC checks with the 0.3.1 tools: `measure.ps1 -Label downloading` (now
+  with dl_mb_s) and one `HM_TRACEMALLOC=1` session for review §4.
+- Not planned unless asked: review §1 (tests in CI, declined 2026-12-08),
+  §2 (HDR between back-to-back episodes; needs auto-play next).
+
+## Open decisions
+1. Download file and folder names for anime with a layout: display numbers
+   ("Blue Box/Season 02/Blue Box S02E01.mkv") or TMDB's ("Season 01/...
+   S01E26")? Display reads better in Explorer; it touches download naming
+   and dedupe (`backend/app/downloads.py`, `_dest_for`), so it's a
+   deliberate change either way.
+2. Season names: "Season 2" always, or the group's name when it's more than
+   that (e.g. "Culling Game Part 1")?
+3. Should a layout choice (A2) sync between the PCs from the start?
+4. Sources (B3): rank or filter by sub vs dub (Dual Audio), following the
+   Language settings?
+
+## Order
+| Round | Items |
+|-------|-------|
+| 1 | A1, A2, A3, A4, A5 (seasons), plus the chosen small C items |
+| 2 | B1, B2, B3, B4, B5 (sources) |
+| Release | bump to 0.4.0 (AGENTS.md, "Releasing and wrapping up") |
