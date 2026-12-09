@@ -82,6 +82,7 @@ class PlaybackWatcher:
         self._hdr = hdr
         self._hdr_checked = False
         self._slang: list[str] = []
+        self._display: str | None = None
         self._subs_checked = True
         self._hdr_tries = 0
 
@@ -103,7 +104,7 @@ class PlaybackWatcher:
             return dict(self._state)
 
     def start(self, session: PlaybackSession, hdr_checked: bool = False,
-              slang: list[str] | None = None) -> None:
+              slang: list[str] | None = None, display: str | None = None) -> None:
         """Begin watching *session*; ends (and saves) any running one first.
 
         Call it after the new file has been handed to mpv: the previous
@@ -113,6 +114,8 @@ class PlaybackWatcher:
         watcher doesn't check again (it still switches back at the end).
         slang: the subtitle languages, for the one-time "full subtitles over
         Signs & Songs" choice once the file plays (_check_subs).
+        display: the monitor mpv plays on (display.app_monitor), for the
+        HDR check; mpv's display-names is the fallback.
         """
         self.end(save=True)
         with self._lock:
@@ -127,6 +130,7 @@ class PlaybackWatcher:
             self._hdr_checked = hdr_checked
             self._hdr_tries = 0
             self._slang = list(slang or [])
+            self._display = display
             self._subs_checked = not self._slang
             stop_evt = threading.Event()
             self._stop_evt = stop_evt
@@ -247,7 +251,7 @@ class PlaybackWatcher:
         if transfer is None and self._hdr_tries < 5:
             return
         self._hdr_checked = True
-        display = names[0] if names else None
+        display = self._display or (names[0] if names else None)
         if transfer is None:
             log.info("hdr: mpv reported no transfer for this video (video-params keys: %s)",
                      sorted(params)[:20] if isinstance(params, dict) else params)

@@ -34,7 +34,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from app import watch
-from app.display import app_screen_index
+from app.display import app_monitor
 from app.mpv import MpvClient, MpvError
 from app.playback import COMPLETE_FRACTION, PlaybackSession, PlaybackWatcher
 from app.routers.settings import language_settings, playback_mode
@@ -162,11 +162,14 @@ _HDR_PARAMS_WAIT_S = 3.0
 _HDR_SETTLE_S = 1.75
 
 
-def _switch_hdr_before_start(client: MpvClient, hdr) -> bool:
+def _switch_hdr_before_start(client: MpvClient, hdr, display: str | None = None) -> bool:
     """With the file loaded and paused, hand its transfer and display to the
     HDR switcher. Returns True when it decided (switched or not), so the
     watcher needn't check again; False when mpv gave no video params in
-    time (the watcher then checks once it plays). Never raises."""
+    time (the watcher then checks once it plays). display: the app's
+    monitor (app_monitor), which mpv opens on; mpv's display-names is only a
+    fallback, since it can still name the primary while paused. Never
+    raises."""
     deadline = time.monotonic() + _HDR_PARAMS_WAIT_S
     transfer = None
     while True:
@@ -182,12 +185,14 @@ def _switch_hdr_before_start(client: MpvClient, hdr) -> bool:
         log.info("hdr: no video params within %.0f s; checking once it plays",
                  _HDR_PARAMS_WAIT_S)
         return False
+    if display is None:
+        try:
+            names = client.get_property("display-names") or []
+        except MpvError:
+            names = []
+        display = names[0] if names else None
     try:
-        names = client.get_property("display-names") or []
-    except MpvError:
-        names = []
-    try:
-        switched = hdr.video_loaded(transfer, names[0] if names else None)
+        switched = hdr.video_loaded(transfer, display)
     except Exception as e:  # never stop playback over HDR
         log.warning("hdr check before play failed: %s", e)
         return False
@@ -214,7 +219,8 @@ def play(req: PlayRequest, request: Request):
         watcher.end(save=True)
     # Open on the monitor the app is on, not always the primary, in the
     # playback mode chosen in Settings.
-    client.ensure_running(screen=app_screen_index(),
+    screen, display = app_monitor()
+    client.ensure_running(screen=screen,
                           mode=playback_mode(request.app.state.db_path))
     langs = playback_languages(request.app.state.db_path,
                                getattr(request.app.state, "tmdb_client", None),
@@ -241,7 +247,7 @@ def play(req: PlayRequest, request: Request):
         if req.start_seconds and req.start_seconds > 0:
             client.set_position(req.start_seconds)
         if pre_hdr and loaded:
-            hdr_checked = _switch_hdr_before_start(client, hdr)
+            hdr_checked = _switch_hdr_before_start(client, hdr, display)
     except Exception:
         if pre_hdr:
             hdr.restore()  # no session will end to switch it back
@@ -255,7 +261,7 @@ def play(req: PlayRequest, request: Request):
     if watched:
         watcher.start(PlaybackSession(req.title_id, req.type, req.season,
                                       req.episode), hdr_checked=hdr_checked,
-                      slang=langs["slang"])
+                      slang=langs["slang"], display=display)
     request.app.state.play_watched = watched
     return {"playing": target, "position": _safe_position(client)}
 

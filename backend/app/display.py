@@ -27,16 +27,27 @@ APP_WINDOW_TITLE = "Home Media"
 
 def app_screen_index() -> int | None:
     """mpv --screen index of the monitor showing the app window, or None."""
+    return app_monitor()[0]
+
+
+def app_monitor() -> tuple[int | None, str | None]:
+    """(mpv --screen index, Windows device name like \\.\DISPLAY2) of the
+    monitor showing the app window; (None, None) when unknown.
+
+    The device name is what the HDR switcher needs. mpv's own display-names
+    can't be trusted for it at the HDR check: with the file loaded paused,
+    mpv still reported \\.\DISPLAY1 while it was about to play on the
+    second monitor, so the wrong display switched (the user, 2026-12-09)."""
     if sys.platform != "win32":
-        return None
+        return None, None
     try:
-        return _app_screen_index_win32()
+        return _app_monitor_win32()
     except Exception as e:  # never let this break playback
         log.warning("could not work out the app's monitor: %s", e)
-        return None
+        return None, None
 
 
-def _app_screen_index_win32() -> int | None:
+def _app_monitor_win32() -> tuple[int | None, str | None]:
     import ctypes
     from ctypes import wintypes
 
@@ -90,11 +101,11 @@ def _app_screen_index_win32() -> int | None:
             hwnd = h
     if hwnd is None:
         log.info("app window not found; mpv will use its default screen")
-        return None
+        return None, None
 
     target = user32.MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL)
     if not target:
-        return None
+        return None, None
 
     monitors: list[int] = []
 
@@ -107,6 +118,16 @@ def _app_screen_index_win32() -> int | None:
     try:
         index = monitors.index(target)
     except ValueError:
-        return None
-    log.info("app window is on monitor %d of %d", index, len(monitors))
-    return index
+        return None, None
+
+    class MONITORINFOEXW(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
+                    ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD),
+                    ("szDevice", wintypes.WCHAR * 32)]
+
+    user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(MONITORINFOEXW)]
+    info = MONITORINFOEXW()
+    info.cbSize = ctypes.sizeof(MONITORINFOEXW)
+    device = info.szDevice if user32.GetMonitorInfoW(target, ctypes.byref(info)) else None
+    log.info("app window is on monitor %d of %d (%s)", index, len(monitors), device or "?")
+    return index, device or None
