@@ -48,7 +48,20 @@ def test_packs_are_recognised():
     assert A.episode_matches("Jujutsu Kaisen S02E02-E07.1080p AMZN WEB-DL", jjk) == (False, False)
     assert A.episode_matches("[SubsPlease] Jujutsu Kaisen - 25 (1080p) [40737A9B].mkv", jjk) == (True, False)
     assert A.episode_matches("Jujutsu Kaisen Complete Series [1080p]", jjk) == (False, False), \
-        "no numbers: not guessed"
+        "no numbers and no season: not guessed"
+    # nyaa's "Batch"|"Complete" search for Jujutsu Kaisen (2026-12-08):
+    for name, expected in (
+        ("[DKB] Jujutsu Kaisen - (Season 02) [1080p][HEVC x265 10bit][Multi-Subs][Batch]", (True, True)),
+        ("[EMBER] Jujutsu Kaisen (2023) (Season 2) [BDRip] [1080p] [Dual Audio HEVC 10 bits DDP] "
+         "(Jujutsu Kaisen 2nd Season) (Batch)", (True, True)),
+        ("[Yameii] Jujutsu Kaisen - S02 [English Dub] [CR WEB-DL 720p] - Unofficial Batch", (True, True)),
+        ("[Judas] Jujutsu Kaisen (Season 03) [1080p][HEVC x265 10bit][Dual-Audio][Multi-Subs] (Batch)",
+         (False, False)),
+        ("[SubsPlease] Jujutsu Kaisen (48-59) (1080p) [Batch]", (False, False)),
+        ("[Anime Time] Jujutsu Kaisen Season 3 (Episodes 3,4,5 (Fixed),12) [BD] [Dual Audio][1080p]",
+         (False, False)),
+    ):
+        assert A.episode_matches(name, jjk) == expected, name
 
 
 def test_audio_tags():
@@ -65,8 +78,8 @@ def test_titles_and_queries():
     titles = A.search_titles(details, alts)
     assert titles == ["Ao no Hako", "Blue Box"]
     qs = A.queries(titles, {"display": (2, 1), "absolute": 26, "tmdb": (1, 26)})
-    assert qs == ["Ao no Hako S02E01", "Blue Box S02E01", "Ao no Hako 26",
-                  "Ao no Hako 2nd Season 01", "Ao no Hako Season 2 01"]
+    assert qs == ['(Ao no Hako)|(Blue Box) "S02E01"|"S2 - 01"|"2nd Season - 01"|"Season 2 - 01"|"- 26"',
+                  '(Ao no Hako)|(Blue Box) "Batch"|"Complete"']
     # No romaji alternative and a Japanese original name: TMDB's name only.
     assert A.search_titles(details, {"results": []}) == ["Blue Box"]
 
@@ -94,7 +107,7 @@ def test_search_parses_rss_filters_and_shapes_sources():
                                {"display": (2, 1), "absolute": 26, "tmdb": (1, 26)},
                                _parse_capabilities, client))
     asyncio.run(client.aclose())
-    assert len(asked) == 5
+    assert len(asked) == 2
     assert len(out) == 1, "other episode and under-seeded releases dropped, duplicates merged"
     src = out[0]
     assert src["hash"] == "aaaa1111" and src["provider"] == "nyaa" and src["quality"] == "1080p"
@@ -150,6 +163,9 @@ def _anime_env(tmp_path, scrape_results, nyaa_results, settings=None):
         async def check_cached(self, h):
             return h == "nyaa-dual"
 
+        async def check_cached_many(self, hashes):
+            return {h: await self.check_cached(h) for h in hashes}
+
     app = FastAPI()
     app.include_router(router)
     app.state.tmdb_client = Tmdb()
@@ -203,3 +219,19 @@ def test_wanting_a_dub_puts_dual_audio_first(tmp_path):
     with patches[0], patches[1]:
         body = client.post("/sources/207347", json={"media_type": "tv", "season": 1, "episode": 26}).json()
     assert [s["hash"] for s in body["sources"]] == ["nyaa-dual", "nyaa-dub", "plain"]
+
+
+def test_a_slow_nyaa_is_cut_off_at_the_budget(monkeypatch):
+    import time as _time
+
+    monkeypatch.setattr(A, "NYAA_BUDGET_S", 0.3)
+
+    async def slow(request):
+        await asyncio.sleep(5)
+        return httpx.Response(200, content=RSS)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(slow))
+    t = _time.monotonic()
+    out = asyncio.run(A.search(["Ao no Hako"], {"display": (2, 1), "absolute": 26, "tmdb": (1, 26)},
+                               _parse_capabilities, client))
+    assert out == [] and _time.monotonic() - t < 3

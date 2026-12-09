@@ -37,7 +37,10 @@ _DATA_DIR = _get_data_dir()
 
 _LOGGER = logging.getLogger("cocoscrapers")
 
-# All providers enabled; debug off; filters on.
+# Providers on, except two measured off (scripts/scrape_timing.py, five
+# titles on the dev PC, 2026-12-08): bitcq took 7 s every time and found
+# nothing (every list waited for it); mediafusion raised TypeError on every
+# show. Debug off; filters on.
 # control.setting() reads these from the window property on first call.
 _DEFAULT_SETTINGS: dict[str, str] = {
     "debug.enabled": "false",
@@ -46,7 +49,7 @@ _DEFAULT_SETTINGS: dict[str, str] = {
     "filter.undesirables": "true",
     "filter.foreign.single.audio": "true",
     "provider.1337x": "true",
-    "provider.bitcq": "true",
+    "provider.bitcq": "false",
     "provider.bitlord": "true",
     "provider.bitsearch": "true",
     "provider.comet": "true",
@@ -54,7 +57,7 @@ _DEFAULT_SETTINGS: dict[str, str] = {
     "provider.isohunt2": "true",
     "provider.kickass2": "true",
     "provider.knaben": "true",
-    "provider.mediafusion": "true",
+    "provider.mediafusion": "false",
     "provider.nyaa": "true",
     "provider.piratebay": "true",
     "provider.torrentdownload": "true",

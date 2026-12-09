@@ -91,6 +91,23 @@ def _raise_for_torbox(step: str, resp: httpx.Response) -> dict:
     return body
 
 
+# Hashes per checkcached request: Torbox reads them from the query string,
+# which caps a request at about 100 (its docs).
+CHECK_BATCH = 100
+
+
+def _cached_hashes(data) -> set[str]:
+    """The cached hashes in a checkcached answer: format=list gives a list
+    of {hash, name, size}; format=object a dict keyed by hash; nothing
+    cached gives null / empty."""
+    if isinstance(data, dict):
+        return {str(k).lower() for k in data} | {
+            str(v.get("hash", "")).lower() for v in data.values() if isinstance(v, dict)}
+    if isinstance(data, list):
+        return {str(x.get("hash", "")).lower() for x in data if isinstance(x, dict)}
+    return set()
+
+
 def _episode_patterns(season: int, episode: int) -> list[re.Pattern]:
     """Name patterns for one episode: S08E09 / s8e9 / 8x09, not S08E091."""
     return [
@@ -345,6 +362,45 @@ class TorboxClient:
         cached = bool(data)
         self._state_upsert(hash, 1 if cached else 0, 0, None)
         return cached
+
+    async def check_cached_many(self, hashes: list[str]) -> dict[str, bool]:
+        """check_cached for a whole source list in one request per 100 new
+        hashes (Torbox takes a comma-separated list; format=list returns
+        the cached ones), instead of one request per source: an anime list
+        is 30-60 sources, and those requests queued behind each other.
+        Known answers short-circuit through debrid_state as in
+        check_cached. If a batch request fails, its hashes are checked one
+        by one, and a hash whose check fails counts as not cached."""
+        out: dict[str, bool] = {}
+        ask: list[str] = []
+        for h in dict.fromkeys(hashes):
+            row = self._state_get(h)
+            if row is not None and row["cached"]:
+                out[h] = True
+            elif row is not None and self._not_cached_is_fresh(row["checked_at"]):
+                out[h] = False
+            else:
+                ask.append(h)
+        for i in range(0, len(ask), CHECK_BATCH):
+            chunk = ask[i:i + CHECK_BATCH]
+            try:
+                data = await self._get("/v1/api/torrents/checkcached",
+                                       params={"hash": ",".join(chunk), "format": "list"})
+            except Exception as e:
+                log.warning("torbox: batch cached check of %d failed (%s); one by one",
+                            len(chunk), type(e).__name__)
+                for h in chunk:
+                    try:
+                        out[h] = await self.check_cached(h)
+                    except Exception:
+                        out[h] = False
+                continue
+            cached = _cached_hashes(data)
+            for h in chunk:
+                c = h.lower() in cached
+                self._state_upsert(h, 1 if c else 0, 0, None)
+                out[h] = c
+        return out
 
     async def find_in_account(self, hash: str, bypass_cache: bool = False) -> dict | None:
         """Find a torrent in our account by hash (case-insensitive).

@@ -174,16 +174,14 @@ async def get_sources(tmdb_id: int, query: SourceQuery, request: Request):
         # Per response, so a change to the Language settings applies at once.
         results = rank_sources(results, _want_dub(request.app.state.db_path))
     # Annotate each source with whether it is already cached on the Torbox
-    # debrid (cached = instant download). Checks run concurrently, so the
-    # wall time is ~one API call; repeated hashes short-circuit through the
-    # debrid_state cache. Recomputed on cache hits too, so a "not cached"
-    # answer's expiry (torbox.NOT_CACHED_TTL_H) applies.
+    # debrid (cached = instant download): one request for the new hashes;
+    # known ones short-circuit through the debrid_state cache. Recomputed on
+    # cache hits too, so a "not cached" answer's expiry
+    # (torbox.NOT_CACHED_TTL_H) applies.
     torbox = request.app.state.torbox_client
-    cached_flags = await asyncio.gather(
-        *(torbox.check_cached(s["hash"]) for s in results)
-    )
-    for s, c in zip(results, cached_flags):
-        s["cached"] = bool(c)
+    flags = await torbox.check_cached_many([s["hash"] for s in results])
+    for s in results:
+        s["cached"] = bool(flags.get(s["hash"]))
     return {
         "sources": results,
         "count": len(results),

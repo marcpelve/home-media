@@ -36,9 +36,12 @@ NYAA_URL = "https://nyaa.si/"
 NYAA_NS = {"nyaa": "https://nyaa.si/xmlns/nyaa"}
 # Anime - English-translated: where subbed and dual-audio releases live.
 NYAA_CATEGORY = "1_2"
-# Two at a time: a few queries per episode, without bursting nyaa.
-NYAA_CONCURRENCY = 2
-TIMEOUT_S = 15.0
+# Short connect timeout and a cap on the whole search: on 2026-12-08 nyaa
+# connections timed out now and then (15 s each, ~30 s for one list). A
+# slow nyaa now costs at most NYAA_BUDGET_S; Cocoscrapers' torrentio still
+# finds most anime.
+TIMEOUT = httpx.Timeout(8.0, connect=4.0)
+NYAA_BUDGET_S = 9.0
 # nyaa releases are thinner seeded than general sites, and TorBox's cache
 # matters more than seeds; Cocoscrapers keeps its own minimum of 10.
 MIN_SEEDERS = 2
@@ -79,18 +82,24 @@ def search_titles(details: dict, alternative_titles: dict | None) -> list[str]:
 
 
 def queries(titles: list[str], numbers: dict) -> list[str]:
-    """nyaa searches for one episode: S02E01 under each title; the absolute
-    number under the romaji title (absolute-numbered releases and batches);
-    and "2nd Season" / "Season 2" (Erai-raws style) after season 1."""
+    """Two nyaa searches, in its OR syntax ("(A)|(B)" for the titles,
+    "x"|"y" for the episode's names); checked by hand on 2026-12-08, one
+    returned only Jujutsu Kaisen S2E2, in every naming style:
+      1. the episode: "S02E02", "S2 - 02", "2nd Season - 02",
+         "Season 2 - 02" and the absolute "- 26";
+      2. packs: "Batch" | "Complete" (whole-season and range packs).
+    nyaa ignores bare numbers ("Jujutsu Kaisen 26" just lists the newest
+    uploads), so every number is in a quoted phrase."""
+    if not titles:
+        return []
     s, e = numbers["display"]
-    absolute = numbers.get("absolute")
-    out = [f"{t} S{s:02d}E{e:02d}" for t in titles]
-    if titles and absolute:
-        out.append(f"{titles[0]} {absolute:02d}")
-    if titles and s > 1:
-        out.append(f"{titles[0]} {ordinal(s)} Season {e:02d}")
-        out.append(f"{titles[0]} Season {s} {e:02d}")
-    return list(dict.fromkeys(out))
+    absolute = numbers.get("absolute") or e
+    show = "|".join(f"({t})" for t in titles)
+    names = [f'"S{s:02d}E{e:02d}"', f'"S{s} - {e:02d}"', f'"{ordinal(s)} Season - {e:02d}"',
+             f'"Season {s} - {e:02d}"', f'"- {absolute:02d}"']
+    if s == 1 and absolute != e:
+        names.append(f'"- {e:02d}"')
+    return [f"{show} {'|'.join(names)}", f'{show} "Batch"|"Complete"']
 
 
 # -- matching a release name to the wanted episode ---------------------------
@@ -102,6 +111,7 @@ _DASH = re.compile(r"(?:^|[\s_\]\)])-\s*(\d{1,4})(?:v\d+)?(?:\s*(?:~|-)\s*(\d{1,
 # "(25-47)", "[01-12]", "(01 ~ 23)"
 _PAREN_RANGE = re.compile(r"[\(\[]\s*(\d{1,4})\s*(?:-|~)\s*(\d{1,4})\s*[\)\]]")
 # Numbers that are never episodes.
+_PACK_WORDS = re.compile(r"(?<![a-z])(?:batch|complete)(?![a-z])", re.I)
 _NOT_EP = re.compile(r"\b(?:\d{3,4}p|x26[45]|h\.?26[45]|\d+bit|\d+(?:\.\d)?\s*(?:gib|mib|gb|mb)|19\d\d|20\d\d)\b", re.I)
 
 
@@ -140,6 +150,10 @@ def episode_matches(name: str, numbers: dict) -> tuple[bool, bool]:
     ranges = [(int(a), int(b) if b else int(a)) for a, b in _DASH.findall(clean)]
     ranges += [(int(a), int(b)) for a, b in _PAREN_RANGE.findall(clean)]
     if not ranges:
+        # A whole-season pack names the season but no episodes:
+        # "(Season 02) [Batch]", "S02 [English Dub] - Unofficial Batch".
+        if s in marks and _PACK_WORDS.search(clean):
+            return True, True
         return False, False
     if marks:
         if s not in marks:
@@ -235,36 +249,48 @@ def to_sources(items: list[dict], numbers: dict, capabilities) -> list[dict]:
     return list(best.values())
 
 
+_client: httpx.AsyncClient | None = None
+
+
+def _shared_client() -> httpx.AsyncClient:
+    """One client for the app's life: kept-alive connections mean fewer
+    fresh TLS handshakes with nyaa, which is where its timeouts happened."""
+    global _client
+    if _client is None or _client.is_closed:
+        _client = httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=True,
+                                    headers={"User-Agent": "home-media (personal media app)"})
+    return _client
+
+
 async def search(titles: list[str], numbers: dict, capabilities,
                  client: httpx.AsyncClient | None = None) -> list[dict]:
-    """Every matching nyaa release for one episode. A failed query is
-    logged and skipped: nyaa being down must not cost the Cocoscrapers
-    results."""
-    own = client is None
-    client = client or httpx.AsyncClient(
-        timeout=TIMEOUT_S, follow_redirects=True,
-        headers={"User-Agent": "home-media (personal media app)"})
-    gate = asyncio.Semaphore(NYAA_CONCURRENCY)
+    """Every matching nyaa release for one episode. A failed or slow query
+    is logged and skipped (the whole search stops after NYAA_BUDGET_S):
+    nyaa being down must not cost the Cocoscrapers results."""
+    client = client or _shared_client()
+    started = asyncio.get_running_loop().time()
 
     async def one(q):
-        async with gate:
-            try:
-                r = await client.get(NYAA_URL, params={"page": "rss", "q": q,
-                                                       "c": NYAA_CATEGORY, "f": "0"})
-                r.raise_for_status()
-                return parse_rss(r.content)
-            except Exception as e:
-                log.warning("nyaa: %r failed: %s", q, type(e).__name__)
-                return []
+        try:
+            r = await client.get(NYAA_URL, params={"page": "rss", "q": q, "c": NYAA_CATEGORY,
+                                                   "f": "0", "s": "seeders", "o": "desc"})
+            r.raise_for_status()
+            return parse_rss(r.content)
+        except Exception as e:
+            log.warning("nyaa: %r failed: %s", q, type(e).__name__)
+            return []
 
-    try:
-        qs = queries(titles, numbers)
-        found = await asyncio.gather(*(one(q) for q in qs))
-    finally:
-        if own:
-            await client.aclose()
-    items = [it for batch in found for it in batch]
+    qs = queries(titles, numbers)
+    tasks = [asyncio.ensure_future(one(q)) for q in qs]
+    done, pending = await asyncio.wait(tasks, timeout=NYAA_BUDGET_S)
+    for t in pending:
+        t.cancel()
+    if pending:
+        log.warning("nyaa: %d of %d queries still running after %.0f s, dropped",
+                    len(pending), len(qs), NYAA_BUDGET_S)
+    items = [it for t in tasks if t in done for it in t.result()]
     sources = to_sources(items, numbers, capabilities)
-    log.info("nyaa: S%sE%s, %d queries, %d results, %d match",
-             numbers["display"][0], numbers["display"][1], len(qs), len(items), len(sources))
+    log.info("nyaa: S%sE%s, %d queries, %d results, %d match, %.1f s",
+             numbers["display"][0], numbers["display"][1], len(qs), len(items), len(sources),
+             asyncio.get_running_loop().time() - started)
     return sources

@@ -9,7 +9,8 @@ from __future__ import annotations
 import re
 import sys
 import threading
-from concurrent.futures import ThreadPoolExecutor
+import logging
+from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 
 # Make cocoscrapers importable as a top-level package before importing it.
@@ -177,6 +178,9 @@ def _scrape_source(name: str, source_class, data: dict) -> list[tuple[str, dict]
 MIN_QUALITY_RANK = _QUALITY_RANK["1080p"]
 # Minimum seeders to surface. Torrents with fewer are dropped as unreliable.
 MIN_SEEDERS = 10
+SCRAPE_BUDGET_S = 5.0
+
+log = logging.getLogger("app.coco_driver")
 
 
 _providers: list | None = None
@@ -217,24 +221,36 @@ def scrape(data: dict) -> list[dict]:
     source_list = _provider_list()
 
     best_by_hash: dict[str, dict] = {}
-    with ThreadPoolExecutor(max_workers=max(1, len(source_list))) as pool:
-        futures = [pool.submit(_scrape_source, name, cls, data) for name, cls in source_list]
-        for fut in futures:
-            for name, r in fut.result():
-                h = str(r.get("hash", "")).lower()  # normalize for dedupe
-                seeders = _as_int(r.get("seeders", 0))
-                prev = best_by_hash.get(h)
-                if prev is None or seeders > prev.get("seeders", 0):
-                    best_by_hash[h] = {
-                        "hash": h,
-                        "magnet": r.get("magnet") or r.get("url", ""),
-                        "quality": r.get("quality", "SD"),
-                        "size": r.get("size", ""),
-                        "seeders": seeders,
-                        "provider": name,
-                        "name": r.get("name", ""),
-                        "tags": _parse_capabilities(r.get("name_info", ""), r.get("name", "")),
-                    }
+    # A list waits for its slowest provider, so the whole scrape stops after
+    # SCRAPE_BUDGET_S and keeps what came in. Measured on the dev PC
+    # (scripts/scrape_timing.py): every useful provider answered within
+    # ~2 s; one dead one took 7 s every time. A late provider's thread
+    # finishes on its own (its HTTP timeout); its results are dropped.
+    pool = ThreadPoolExecutor(max_workers=max(1, len(source_list)))
+    futures = {pool.submit(_scrape_source, name, cls, data): name for name, cls in source_list}
+    done, late = wait(futures, timeout=SCRAPE_BUDGET_S)
+    pool.shutdown(wait=False, cancel_futures=True)
+    if late:
+        log.info("scrape: %d provider(s) still running after %.0f s, dropped: %s",
+                 len(late), SCRAPE_BUDGET_S, ", ".join(sorted(futures[f] for f in late)))
+    for fut in futures:  # provider order, so ties keep the same provider
+        if fut not in done:
+            continue
+        for name, r in fut.result():
+            h = str(r.get("hash", "")).lower()  # normalize for dedupe
+            seeders = _as_int(r.get("seeders", 0))
+            prev = best_by_hash.get(h)
+            if prev is None or seeders > prev.get("seeders", 0):
+                best_by_hash[h] = {
+                    "hash": h,
+                    "magnet": r.get("magnet") or r.get("url", ""),
+                    "quality": r.get("quality", "SD"),
+                    "size": r.get("size", ""),
+                    "seeders": seeders,
+                    "provider": name,
+                    "name": r.get("name", ""),
+                    "tags": _parse_capabilities(r.get("name_info", ""), r.get("name", "")),
+                }
 
     ranked = [
         s for s in best_by_hash.values()
