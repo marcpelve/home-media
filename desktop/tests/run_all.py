@@ -17,6 +17,13 @@ Tests run JOBS at a time (each is its own browser): one after another they
 took ~2.5 min of every build-test.bat run. HM_TEST_JOBS=1 runs them one by
 one again (to rule out interference when chasing a flaky test).
 
+Several tests wait fixed times (debounces, the 1.4 s hold), so with four
+browsers at once a loaded PC can make one miss: smoke_context_menu did on
+the dev PC (2026-12-09), smoke_settings here with six. A test that fails in
+the parallel run is run again on its own; passing then counts, and the
+summary names it as "passed alone" so a test that keeps needing it can be
+fixed. A real regression fails both times.
+
 Needs Playwright once per Python:
   python -m pip install playwright
   python -m playwright install chromium
@@ -113,13 +120,27 @@ def main(argv: list[str]) -> int:
                     # Show the failing checks (and any traceback), not the passes.
                     shown = [ln for ln in out.splitlines() if not ln.startswith("PASS ")]
                     print("      " + "\n      ".join(shown[-40:]), flush=True)
+        retry = [t for t in tests if (t.stem, "fail") in results]
+        if retry and JOBS > 1:
+            print(f"Running {len(retry)} failed test(s) again, one at a time:", flush=True)
+            for t in retry:
+                status, summary, secs, out = run_one(t, url)
+                print(f"{status.upper():4}  {t.stem}  alone ({summary}, {secs:.0f} s)", flush=True)
+                if status == "pass":
+                    results[results.index((t.stem, "fail"))] = (t.stem, "alone")
+                else:
+                    shown = [ln for ln in out.splitlines() if not ln.startswith("PASS ")]
+                    print("      " + "\n      ".join(shown[-40:]), flush=True)
     finally:
         server.shutdown()
     print(f"({time.monotonic() - started:.0f} s in all)")
-    passed = sum(1 for _, s in results if s == "pass")
+    alone = [n for n, s in results if s == "alone"]
+    passed = sum(1 for _, s in results if s in ("pass", "alone"))
     failed = [n for n, s in results if s == "fail"]
     skipped = [n for n, s in results if s == "skip"]
     line = f"Browser tests: {passed} passed"
+    if alone:
+        line += f" ({', '.join(alone)} only when run alone)"
     if failed:
         line += f", {len(failed)} failed ({', '.join(failed)})"
     if skipped:
