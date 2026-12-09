@@ -3347,18 +3347,24 @@ function settingsDropdown(id, label, options, current, onPick) {
     items[idx].scrollIntoView({ block: "nearest" });
   });
   items.forEach((it) => it.addEventListener("click", () => pick(it.dataset.value)));
-  // A click elsewhere closes it, like the season list.
-  document.addEventListener("click", (e) => {
-    if (list.classList.contains("open") && !wrap.contains(e.target)) {
-      list.classList.remove("open");
-      btn.setAttribute("aria-expanded", "false");
-    }
-  });
   wrap.appendChild(btn);
   wrap.appendChild(list);
   field.appendChild(wrap);
   return field;
 }
+
+// A click elsewhere closes an open settings dropdown, like the season list.
+// One handler for all of them: a listener per dropdown was added on every
+// Settings > Language visit and never removed (review 2026-12-08 §3).
+document.addEventListener("click", (e) => {
+  for (const list of document.querySelectorAll(".set-dropdown .season-list.open")) {
+    const wrap = list.parentElement;
+    if (wrap.contains(e.target)) continue;
+    list.classList.remove("open");
+    const btn = wrap.querySelector(".season-btn");
+    if (btn) btn.setAttribute("aria-expanded", "false");
+  }
+});
 
 /* Settings > Playback: what the Play button does (v0.3.0 item 1). */
 const PLAY_BUTTON_INFO = [
