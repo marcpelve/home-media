@@ -91,6 +91,23 @@ def _raise_for_torbox(step: str, resp: httpx.Response) -> dict:
     return body
 
 
+# Hashes per checkcached request: Torbox reads them from the query string,
+# which caps a request at about 100 (its docs).
+CHECK_BATCH = 100
+
+
+def _cached_hashes(data) -> set[str]:
+    """The cached hashes in a checkcached answer: format=list gives a list
+    of {hash, name, size}; format=object a dict keyed by hash; nothing
+    cached gives null / empty."""
+    if isinstance(data, dict):
+        return {str(k).lower() for k in data} | {
+            str(v.get("hash", "")).lower() for v in data.values() if isinstance(v, dict)}
+    if isinstance(data, list):
+        return {str(x.get("hash", "")).lower() for x in data if isinstance(x, dict)}
+    return set()
+
+
 def _episode_patterns(season: int, episode: int) -> list[re.Pattern]:
     """Name patterns for one episode: S08E09 / s8e9 / 8x09, not S08E091."""
     return [
@@ -99,14 +116,41 @@ def _episode_patterns(season: int, episode: int) -> list[re.Pattern]:
     ]
 
 
+def _anime_patterns(numbers: dict) -> list[list[re.Pattern]]:
+    """Name patterns for an anime episode, most specific first (v0.4.0):
+      1. S02E01 / 2x01 for the real and TMDB numbering;
+      2. "S2 - 01" (season + dash, a common fansub style);
+      3. the absolute number: "- 26", "E26", "EP26" (a whole-series pack);
+      4. the plain episode number, "- 01", "E01", for a one-season pack.
+    Each tier is tried in turn, so a whole-series pack numbered 01-37 finds
+    "- 26" before "- 01" (which there is season 1's first episode)."""
+    ds, de = numbers["display"]
+    ts, te = numbers["tmdb"]
+    absolute = numbers.get("absolute")
+
+    def dash_or_e(n):
+        return [
+            re.compile(rf"(?:^|[ _.\])\]])-[ _.]*0*{n}(?:v\d+)?(?=$|[ _.\[\(])", re.I),
+            re.compile(rf"(?<![a-z0-9])(?:e|ep|episode)[ ._]?0*{n}(?:v\d+)?(?!\d)", re.I),
+        ]
+
+    tiers = [_episode_patterns(ds, de) + _episode_patterns(ts, te),
+             [re.compile(rf"(?<![a-z0-9])s0*{ds}[ _.]*-[ _.]*0*{de}(?:v\d+)?(?!\d)", re.I)]]
+    if absolute and absolute != de:
+        tiers.append(dash_or_e(absolute))
+    tiers.append(dash_or_e(de))
+    return tiers
+
+
 def pick_file(files: list[dict], season: int | None = None,
-              episode: int | None = None) -> dict | None:
+              episode: int | None = None, numbers: dict | None = None) -> dict | None:
     """The file to play or download from a torrent's file list.
 
     Only video files count, and samples/extras are skipped. With an episode,
     a file whose name matches it wins (largest if several); otherwise the
     largest video file. Falls back to the first file if nothing looks like a
-    video (the old behaviour).
+    video (the old behaviour). numbers (an anime episode's
+    seasons.episode_numbers) adds the anime name styles, in order.
     """
     if not files:
         return None
@@ -120,15 +164,25 @@ def pick_file(files: list[dict], season: int | None = None,
     if not videos:
         return files[0]
     by_size = sorted(videos, key=lambda f: f.get("size") or 0, reverse=True)
-    if season is not None and episode is not None:
-        pats = _episode_patterns(season, episode)
+    def leaf(f):
         # Match on the file's own name, not its folder (a season-pack folder
         # name like "Show.S08" must not decide the episode).
-        matches = [f for f in by_size
-                   if any(p.search(name(f).replace("\\", "/").rsplit("/", 1)[-1])
-                          for p in pats)]
+        return name(f).replace("\\", "/").rsplit("/", 1)[-1]
+
+    tiers = []
+    if numbers is not None:
+        tiers = _anime_patterns(numbers)
+    elif season is not None and episode is not None:
+        tiers = [_episode_patterns(season, episode)]
+    for pats in tiers:
+        matches = [f for f in by_size if any(p.search(leaf(f)) for p in pats)]
         if matches:
             return matches[0]
+    if numbers is not None and len(videos) > 1:
+        # An anime pack without the episode: never play another one. A pack
+        # named "Season 3" held episodes 3, 4, 5 and 12 only, and the
+        # largest file (S03E05) played for S3E2 (the user, 2026-12-09).
+        return None
     return by_size[0]
 
 
@@ -313,6 +367,45 @@ class TorboxClient:
         cached = bool(data)
         self._state_upsert(hash, 1 if cached else 0, 0, None)
         return cached
+
+    async def check_cached_many(self, hashes: list[str]) -> dict[str, bool]:
+        """check_cached for a whole source list in one request per 100 new
+        hashes (Torbox takes a comma-separated list; format=list returns
+        the cached ones), instead of one request per source: an anime list
+        is 30-60 sources, and those requests queued behind each other.
+        Known answers short-circuit through debrid_state as in
+        check_cached. If a batch request fails, its hashes are checked one
+        by one, and a hash whose check fails counts as not cached."""
+        out: dict[str, bool] = {}
+        ask: list[str] = []
+        for h in dict.fromkeys(hashes):
+            row = self._state_get(h)
+            if row is not None and row["cached"]:
+                out[h] = True
+            elif row is not None and self._not_cached_is_fresh(row["checked_at"]):
+                out[h] = False
+            else:
+                ask.append(h)
+        for i in range(0, len(ask), CHECK_BATCH):
+            chunk = ask[i:i + CHECK_BATCH]
+            try:
+                data = await self._get("/v1/api/torrents/checkcached",
+                                       params={"hash": ",".join(chunk), "format": "list"})
+            except Exception as e:
+                log.warning("torbox: batch cached check of %d failed (%s); one by one",
+                            len(chunk), type(e).__name__)
+                for h in chunk:
+                    try:
+                        out[h] = await self.check_cached(h)
+                    except Exception:
+                        out[h] = False
+                continue
+            cached = _cached_hashes(data)
+            for h in chunk:
+                c = h.lower() in cached
+                self._state_upsert(h, 1 if c else 0, 0, None)
+                out[h] = c
+        return out
 
     async def find_in_account(self, hash: str, bypass_cache: bool = False) -> dict | None:
         """Find a torrent in our account by hash (case-insensitive).

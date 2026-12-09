@@ -42,6 +42,9 @@ class FakeTorbox:
     async def check_cached(self, h):
         return h in self.cached
 
+    async def check_cached_many(self, hashes):
+        return {h: await self.check_cached(h) for h in hashes}
+
 
 @pytest.fixture
 def env():

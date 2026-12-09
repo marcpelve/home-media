@@ -131,7 +131,7 @@ def test_save_progress_seek_back_keeps_completed(tmp_path):
 
 
 def test_play_opens_mpv_on_the_apps_monitor(monkeypatch):
-    monkeypatch.setattr("app.routers.play.app_screen_index", lambda: 1)
+    monkeypatch.setattr("app.routers.play.app_monitor", lambda: (1, None))
     with TestClient(app) as client:
         fake = FakeMpv()
         app.state.mpv = fake
@@ -141,7 +141,7 @@ def test_play_opens_mpv_on_the_apps_monitor(monkeypatch):
 
 
 def test_play_uses_the_saved_playback_mode(monkeypatch, tmp_path):
-    monkeypatch.setattr("app.routers.play.app_screen_index", lambda: None)
+    monkeypatch.setattr("app.routers.play.app_monitor", lambda: (None, None))
     db_path = tmp_path / "test.db"
     init_db(db_path)
     with TestClient(app) as client:

@@ -36,7 +36,9 @@ Playback design and the Kodi comparison: docs/playback-smoothness.md.
               merged branches + worktrees, rebuild main), measure.ps1
               (memory/CPU per scenario), measure_home.py (Continue Watching
               load, old vs new), hdr_check.py (HDR state per display),
-              anime_survey.py (how TMDB lays out anime seasons).
+              anime_survey.py (how TMDB lays out anime seasons),
+              anime_source_probe.py (which anime sources answer),
+              scrape_timing.py (time per source provider).
               The test worktree has no venv: run Python scripts with
               C:\ai\repos\home-media\backend\.venv\Scripts\python.
 - desktop/tests/  headless browser tests (Playwright), all faked (no

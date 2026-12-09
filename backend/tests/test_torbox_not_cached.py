@@ -152,3 +152,43 @@ def test_upsert_refreshes_checked_at(tb):
     old = _row(db_path)[1]
     client._state_upsert(HASH, 1, 1, None)
     assert _row(db_path)[1] > old
+
+
+def test_many_hashes_are_checked_in_one_request(tmp_path: Path):
+    """v0.4.0: a source list's hashes go to checkcached together (format=list,
+    comma-separated) instead of one request each; known answers aren't asked."""
+    db_path = tmp_path / "many.db"
+    init_db(db_path)
+    client = TorboxClient(api_key="k", db_path=db_path, client=object())
+    calls = []
+    a, b, c = "a" * 40, "b" * 40, "c" * 40
+
+    async def fake_get(path, params=None):
+        calls.append(params)
+        # Torbox's list format: the cached ones, with their hash.
+        return [{"hash": b.upper(), "name": "x", "size": 1}]
+
+    client._get = fake_get
+    flags = asyncio.run(client.check_cached_many([a, b, a]))
+    assert flags == {a: False, b: True}
+    assert len(calls) == 1 and calls[0]["format"] == "list"
+    assert sorted(calls[0]["hash"].split(",")) == [a, b]
+    # Both answers are stored: a second list only asks about the new hash.
+    flags = asyncio.run(client.check_cached_many([a, b, c]))
+    assert flags == {a: False, b: True, c: False}
+    assert len(calls) == 2 and calls[1]["hash"] == c
+
+
+def test_a_failed_batch_falls_back_to_one_by_one(tmp_path: Path):
+    db_path = tmp_path / "fb.db"
+    init_db(db_path)
+    client = TorboxClient(api_key="k", db_path=db_path, client=object())
+    a, b = "a" * 40, "b" * 40
+
+    async def fake_get(path, params=None):
+        if "," in params["hash"]:
+            raise RuntimeError("batch refused")
+        return {params["hash"]: {"name": "x"}} if params["hash"] == a else {}
+
+    client._get = fake_get
+    assert asyncio.run(client.check_cached_many([a, b])) == {a: True, b: False}

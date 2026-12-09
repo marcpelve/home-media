@@ -9,7 +9,8 @@ from __future__ import annotations
 import re
 import sys
 import threading
-from concurrent.futures import ThreadPoolExecutor
+import logging
+from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 
 # Make cocoscrapers importable as a top-level package before importing it.
@@ -143,7 +144,10 @@ def _cap_tier(tags):
     return 2
 
 
-def _size_gb(size_str: str) -> float:
+def _size_gb(size_str) -> float:
+    # Cocoscrapers' providers give a number of GB; "1.50 GB" strings too.
+    if isinstance(size_str, (int, float)):
+        return float(size_str)
     m = _SIZE_RE.search(str(size_str or ""))
     return float(m.group(1)) if m else 0.0
 
@@ -174,6 +178,9 @@ def _scrape_source(name: str, source_class, data: dict) -> list[tuple[str, dict]
 MIN_QUALITY_RANK = _QUALITY_RANK["1080p"]
 # Minimum seeders to surface. Torrents with fewer are dropped as unreliable.
 MIN_SEEDERS = 10
+SCRAPE_BUDGET_S = 5.0
+
+log = logging.getLogger("app.coco_driver")
 
 
 _providers: list | None = None
@@ -214,37 +221,71 @@ def scrape(data: dict) -> list[dict]:
     source_list = _provider_list()
 
     best_by_hash: dict[str, dict] = {}
-    with ThreadPoolExecutor(max_workers=max(1, len(source_list))) as pool:
-        futures = [pool.submit(_scrape_source, name, cls, data) for name, cls in source_list]
-        for fut in futures:
-            for name, r in fut.result():
-                h = str(r.get("hash", "")).lower()  # normalize for dedupe
-                seeders = _as_int(r.get("seeders", 0))
-                prev = best_by_hash.get(h)
-                if prev is None or seeders > prev.get("seeders", 0):
-                    best_by_hash[h] = {
-                        "hash": h,
-                        "magnet": r.get("magnet") or r.get("url", ""),
-                        "quality": r.get("quality", "SD"),
-                        "size": r.get("size", ""),
-                        "seeders": seeders,
-                        "provider": name,
-                        "name": r.get("name", ""),
-                        "tags": _parse_capabilities(r.get("name_info", ""), r.get("name", "")),
-                    }
+    # A list waits for its slowest provider, so the whole scrape stops after
+    # SCRAPE_BUDGET_S and keeps what came in. Measured on the dev PC
+    # (scripts/scrape_timing.py): every useful provider answered within
+    # ~2 s; one dead one took 7 s every time. A late provider's thread
+    # finishes on its own (its HTTP timeout); its results are dropped.
+    pool = ThreadPoolExecutor(max_workers=max(1, len(source_list)))
+    futures = {pool.submit(_scrape_source, name, cls, data): name for name, cls in source_list}
+    done, late = wait(futures, timeout=SCRAPE_BUDGET_S)
+    pool.shutdown(wait=False, cancel_futures=True)
+    if late:
+        log.info("scrape: %d provider(s) still running after %.0f s, dropped: %s",
+                 len(late), SCRAPE_BUDGET_S, ", ".join(sorted(futures[f] for f in late)))
+    for fut in futures:  # provider order, so ties keep the same provider
+        if fut not in done:
+            continue
+        for name, r in fut.result():
+            h = str(r.get("hash", "")).lower()  # normalize for dedupe
+            seeders = _as_int(r.get("seeders", 0))
+            prev = best_by_hash.get(h)
+            if prev is None or seeders > prev.get("seeders", 0):
+                best_by_hash[h] = {
+                    "hash": h,
+                    "magnet": r.get("magnet") or r.get("url", ""),
+                    "quality": r.get("quality", "SD"),
+                    "size": r.get("size", ""),
+                    "seeders": seeders,
+                    "provider": name,
+                    "name": r.get("name", ""),
+                    "tags": _parse_capabilities(r.get("name_info", ""), r.get("name", "")),
+                }
 
     ranked = [
         s for s in best_by_hash.values()
         if _quality_rank(s["quality"]) >= MIN_QUALITY_RANK and s["seeders"] >= MIN_SEEDERS
     ]
-    # Quality (4K before 1080p) is primary; within each tier, Dolby Vision
-    # beats HDR beats no-HDR, then seeders, then size.
-    ranked.sort(
-        key=lambda x: (
-            -_quality_rank(x["quality"]),
-            _cap_tier(x["tags"]),
-            -x["seeders"],
-            -_size_gb(x["size"]),
-        )
-    )
-    return ranked
+    return rank_sources(ranked)
+
+
+def _subs_tier(tags, want_dub: bool) -> int:
+    """Anime subtitles (anime_sources.subtitle_tags), when they matter (no
+    dub wanted): English named (0), unknown (1), other languages only (2)."""
+    if want_dub:
+        return 0
+    return 0 if "EN Subs" in tags else 2 if "No EN Subs" in tags else 1
+
+
+def _audio_tier(tags, want_dub: bool) -> int:
+    """Anime audio (anime_sources.audio_tags): wanting a dub, Dual Audio (0)
+    beats dub-only (1) beats Japanese-only (2); otherwise a dub-only release
+    (no Japanese track) goes last (1) and the rest tie (0)."""
+    if want_dub:
+        return 0 if "Dual Audio" in tags else 1 if "Dub" in tags else 2
+    return 1 if "Dub" in tags else 0
+
+
+def rank_sources(sources: list[dict], want_dub: bool = False) -> list[dict]:
+    """Sources best first: quality (4K before 1080p), then for anime
+    English subtitles (unless a dub is wanted) and the audio the user wants, then Dolby Vision before HDR before no HDR, then
+    seeders, then size. Non-anime sources have no audio tags, so the audio
+    tier never changes their order."""
+    return sorted(sources, key=lambda x: (
+        -_quality_rank(x["quality"]),
+        _subs_tier(x.get("tags") or [], want_dub),
+        _audio_tier(x.get("tags") or [], want_dub),
+        _cap_tier(x.get("tags") or []),
+        -x["seeders"],
+        -_size_gb(x["size"]),
+    ))

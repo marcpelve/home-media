@@ -1,0 +1,160 @@
+{
+ "_about": "Release names returned by nyaa.si's RSS search for these episodes, captured by anime_source_probe.py on 2026-12-08 (seeders/size suffix removed).",
+ "cases": [
+  {
+   "case": "Blue Box S2E1",
+   "display": [
+    2,
+    1
+   ],
+   "absolute": 26,
+   "names": [
+    "[ToonsHub] Blue Box S02E09 1080p NF WEB-DL DUAL DDP5.1 H.264 (Ao no Hako, Dual-Audio, Multi-Subs)",
+    "[ToonsHub] Blue Box S02E08 1080p NF WEB-DL DUAL DDP5.1 H.264 (Ao no Hako, Dual-Audio, Multi-Subs)",
+    "Blue Box S02E07 I Need to Tell You Something 1080p NF WEB-DL DUAL DDP5.1 H.264-VARYG (Ao no Hako Sea",
+    "Blue Box S02E09 Lets Keep It a Secret 1080p NF WEB-DL DUAL DDP5.1 H.264-VARYG (Ao no Hako Season 2,",
+    "[ToonsHub] Blue Box S02E04 1080p NF WEB-DL DUAL DDP5.1 H.264 (Ao no Hako, Dual-Audio, Multi-Subs)",
+    "[ToonsHub] Blue Box S02E05 1080p NF WEB-DL DUAL DDP5.1 H.264 (Ao no Hako, Dual-Audio, Multi-Subs)",
+    "[Judas] Ao no Hako (Blue Box) - S02E09 [1080p][HEVC x265 10bit][Dual-Audio][Multi-Subs] (Weekly)",
+    "[ToonsHub] Blue Box S02E03 1080p NF WEB-DL DUAL DDP5.1 H.264 (Ao no Hako, Dual-Audio, Multi-Subs)",
+    "[ToonsHub] Blue Box S02E01 1080p NF WEB-DL DUAL DDP5.1 H.264 (Ao no Hako, Dual-Audio, Multi-Subs)",
+    "[Judas] Ao no Hako (Blue Box) - S02E01 [1080p][HEVC x265 10bit][Dual-Audio][Multi-Subs] (Weekly)",
+    "[Trix] Blue Box S02E01 1080p NF WEB-DL Opus2.0 AV1 (Multi-Audio / Dual-Audio, Multi-Subs) (Ao no Hak",
+    "Blue Box S02E01 Deja Vu 1080p NF WEB-DL MULTi DDP5.1 H.264-VARYG (Ao no Hako Season 2, Multi-Audio,",
+    "Blue Box S02E01 Deja Vu 1080p NF WEB-DL DUAL DDP5.1 H.264-VARYG (Ao no Hako Season 2, Dual-Audio, Mu",
+    "[DKB] Ao no Hako - S02E01 [1080p][HEVC x265 10bit][Dual-Audio][Multi-Subs][weekly]",
+    "[whomst] Blue Box - S02E01 [WEB 1080p x264 EAC3] [Dual Audio] | Ao no Hako",
+    "[Feibanyama] Blue Box S02E01 [BILIBILI WebRip 2160p H265 Veryslow EAC3 Dual-Audio Multi-Subs] (Ao no",
+    "[ToonsHub] Blue Box S02E01 1080p AMZN WEB-DL DUAL DDP5.1 H.264 (Ao no Hako, Dual-Audio, Multi-Subs)"
+   ]
+  },
+  {
+   "case": "Solo Leveling S2E1",
+   "display": [
+    2,
+    1
+   ],
+   "absolute": 13,
+   "names": [
+    "[Yameii] Solo Leveling - S02E01 [English Dub] [CR WEB-DL 720p] [0108735F] (Ore dake Level Up na Ken:",
+    "[Raze] Solo Leveling (Ore dake Level Up na Ken) S2 - 01 x265 10bit 1080p 143.8561fps.mkv",
+    "[Erai-raws] Ore dake Level Up na Ken Season 2: Arise from the Shadow - 11 [1080p CR WEB-DL AVC AAC][",
+    "[Erai-raws] Ore dake Level Up na Ken Season 2: Arise from the Shadow - 13 [1080p CR WEB-DL AVC AAC][",
+    "[Yameii] Solo Leveling - S02E13 [English Dub] [CR WEB-DL 1080p] [93CA9D52] (Ore dake Level Up na Ken",
+    "[Judas] Ore dake Level Up na Ken (Solo Leveling) - S02E13 [1080p][HEVC x265 10bit][Multi-Subs] (Week",
+    "Solo Leveling S02E13 On to the Next Target 1080p CR WEB-DL DUAL AAC2.0 H 264-VARYG (Ore dake Level U",
+    "[Erai-raws] Ore dake Level Up na Ken Season 2: Arise from the Shadow - 13 [1080p CR WEBRip HEVC EAC3",
+    "[Tenrai-Sensei] Solo Leveling - S02E13 - On to the Next Target [Web][1080p][HEVC 10bit x265] Ore dak",
+    "Solo Leveling S02E13 On to the Next Target 1080p CR WEB-DL AAC2.0 H 264-VARYG (Ore dake Level Up na",
+    "[EMBER] Ore dake Level Up na Ken S02E01 [1080p] [HEVC WEBRip DDP] (Solo Leveling Season 2: Arise fro",
+    "[Yameii] Solo Leveling - S02E01 [English Dub] [CR WEB-DL 1080p] [5586710B] (Ore dake Level Up na Ken",
+    "Solo Leveling S02E01 You Arent E-Rank Are You 1080p CR WEB-DL AAC2.0 H 264 DUAL-VARYG (Ore dake Leve",
+    "Solo Leveling S02E01 You Arent E-Rank Are You 1080p CR WEB-DL AAC2.0 H 264-VARYG (Ore dake Level Up",
+    "[Tenrai-Sensei] Solo Leveling - S02E01 - You Aren't E-Rank, Are You [Web][1080p][HEVC 10bit x265] Or",
+    "[Anime Time] Solo Leveling - S02E01 [1080p][HEVC 10bit x265][AAC][Multi Sub] [Weekly] Ore dake Level",
+    "[ToonsHub] Solo Leveling S02E01 1080p B-Global WEB-DL AAC2.0 H.264 (Ore dake Level Up na Ken, Multi-",
+    "[ToonsHub] Solo Leveling S02E01 1080p NF WEB-DL AAC2.0 H.264 (Ore dake Level Up na Ken, Multi-Subs)"
+   ]
+  },
+  {
+   "case": "Jujutsu Kaisen S2E1",
+   "display": [
+    2,
+    1
+   ],
+   "absolute": 25,
+   "names": [
+    "[MiniDual] Jujutsu Kaisen S2 (Season 2 - Jujutsu Kaisen) - 01 (Dual Audio) [1080p HEVC x265 10Bit][A",
+    "[Raze] Jujutsu Kaisen S2 - 01 x265 10bit 1080p 143.8561fps.mkv",
+    "[sekkusu&ok&OECUF0] JUJUTSU KAISEN S2 - 01 [Multi-Subs] [1080p].mkv",
+    "[SubsPlease] Jujutsu Kaisen (25-47) (1080p) [Batch]",
+    "[SubsPlease] Jujutsu Kaisen - 25 (1080p) [40737A9B].mkv",
+    "[LostYears] Jujutsu Kaisen - S02E01 [25] (WEB 1080p HEVC AAC E-AC-3) [Dual-Audio] | Season 2 | S2",
+    "[SubsPlease] Jujutsu Kaisen - 51 (720p) [255FFD64].mkv",
+    "[SubsPlease] Jujutsu Kaisen (25-47) (720p) [Batch]",
+    "[ASW] Jujutsu Kaisen - 25 [1080p HEVC x265 10Bit][AAC]",
+    "[SubsPlease] Jujutsu Kaisen - 25 (720p) [5EB6AFDB].mkv",
+    "[SubsPlease] Jujutsu Kaisen - 41 (720p) [849F253A].mkv",
+    "[EMBER] Jujutsu Kaisen S02E01 [1080p] [HEVC WEBRip] (Jujutsu Kaisen 2nd Season)",
+    "[Yameii] Jujutsu Kaisen - S02E01 [English Dub] [CR WEB-DL 1080p] [102AE8C4] (Jujutsu Kaisen Season 2",
+    "Jujutsu Kaisen S02E01-E07.1080p AMZN WEB-DL DDP2.0 H 264-VARYG (Multi-Subs)",
+    "Jujutsu Kaisen S02E01 2160p WEB H.264 AAC -Tsundere-Raws (B-Global)",
+    "[Judas] Jujutsu Kaisen - S02E01 [1080p][HEVC x265 10bit][Multi-Subs] (Weekly)",
+    "[Yameii] Jujutsu Kaisen - S02E01 [English Dub] [CR WEB-DL 720p] [E00A2887] (Jujutsu Kaisen Season 2",
+    "[ToonsHub] JUJUTSU KAISEN - S02E01 (Japanese 2160p x264 AAC) [Multi-Subs]",
+    "[Erai-raws] Jujutsu Kaisen 2nd Season - 01 ~ 23 [1080p][HEVC][BATCH][Multiple Subtitle] [ENG][POR-BR",
+    "[Erai-raws] Jujutsu Kaisen 2nd Season - 01 ~ 23 [1080p][BATCH][Multiple Subtitle] [ENG][POR-BR][SPA-",
+    "[Erai-raws] Jujutsu Kaisen 2nd Season - 01 [1080p][Multiple Subtitle] [ENG][POR-BR][SPA-LA][SPA][ARA",
+    "[Erai-raws] Jujutsu Kaisen 2nd Season - 01 ~ 23 [720p][BATCH][Multiple Subtitle] [ENG][POR-BR][SPA-L",
+    "[Erai-raws] Jujutsu Kaisen 2nd Season - 01 ~ 19 [1080p][HEVC][BATCH][Multiple Subtitle] [ENG][POR-BR",
+    "[Erai-raws] Jujutsu Kaisen 2nd Season - 01 [720p][Multiple Subtitle] [ENG][POR-BR][SPA-LA][SPA][ARA]",
+    "[Erai-raws] Jujutsu Kaisen 2nd Season - 01 [1080p][HEVC][Multiple Subtitle] [ENG][POR-BR][SPA-LA][SP",
+    "[Erai-raws] Jujutsu Kaisen 2nd Season - 01 ~ 23 [480p][BATCH][Multiple Subtitle] [ENG][POR-BR][SPA-L"
+   ]
+  },
+  {
+   "case": "Apothecary Diaries S2E1",
+   "display": [
+    2,
+    1
+   ],
+   "absolute": 25,
+   "names": [
+    "[SubsPlease] Kusuriya no Hitorigoto (25-48) (1080p) [Batch]",
+    "[SubsPlease] Kusuriya no Hitorigoto - 25 (1080p) [E13EC489].mkv",
+    "[Erai-raws] Kusuriya no Hitorigoto 3rd Season - 06 [720p CR WEB-DL AVC AAC][MultiSub][255CA94A]",
+    "[SubsPlease] Kusuriya no Hitorigoto (25-48) (720p) [Batch]",
+    "[SubsPlease] Kusuriya no Hitorigoto - 52 (480p) [2565BF7B].mkv",
+    "[ASW] Kusuriya no Hitorigoto - 25 [1080p HEVC x265 10Bit][AAC]",
+    "[SubsPlease] Kusuriya no Hitorigoto (25-48) (480p) [Batch]",
+    "[Yameii] The Apothecary Diaries - S02E18 [English Dub] [CR WEB-DL 1080p] [8CB25DD5] (Kusuriya no Hit",
+    "[ToonsHub] The Apothecary Diaries S02E01 1080p NF WEB-DL AAC2.0 H.264 (Kusuriya no Hitorigoto, Multi",
+    "The Apothecary Diaries S02E01 Maomao and Maomao 1080p CR WEB-DL AAC2.0 H 264 DUAL-VARYG (Kusuriya no",
+    "[Yameii] The Apothecary Diaries - S02E01 [English Dub] [CR WEB-DL 1080p] [48FB86B0] (Kusuriya no Hit",
+    "[EMBER] Kusuriya no Hitorigoto S02E01 [1080p] [HEVC WEBRip DDP] (The Apothecary Diaries Season 2)",
+    "The Apothecary Diaries S02E01 Maomao and Maomao 1080p CR WEB-DL AAC2.0 H 264 MULTi-VARYG (Kusuriya n",
+    "The Apothecary Diaries S02E01 Maomao and Maomao 1080p CR WEB-DL AAC2.0 H 264-VARYG (Kusuriya no Hito",
+    "[KawaSubs] The Apothecary Diaries - S02E01 (CR DUAL 1080p AVC EAC3) [Dual-Audio] [English-Sub] | Kus",
+    "[DKB] Kusuriya no Hitorigoto - S02E01 [1080p][HEVC x265 10bit][Multi-Subs][weekly]",
+    "[Erai-raws] Kusuriya no Hitorigoto 2nd Season - 01 [1080p CR WEBRip HEVC EAC3][MultiSub][1671E518]",
+    "[Erai-raws] Kusuriya no Hitorigoto 2nd Season - 01 [1080p CR WEB-DL AVC AAC][MultiSub][6BCD2C5A]",
+    "[Erai-raws] Kusuriya no Hitorigoto 2nd Season - 01 [720p CR WEB-DL AVC AAC][MultiSub][C97D4EC4]",
+    "[Erai-raws] Kusuriya no Hitorigoto 2nd Season - 01 [480p CR WEB-DL AVC AAC][MultiSub][38A2020E]",
+    "The Apothecary Diaries S02E01 Maomao and Maomao 1080p NF WEB-DL AAC2.0 H 264-VARYG (Kusuriya no Hito"
+   ]
+  },
+  {
+   "case": "Spy x Family S3E2 (TMDB already right)",
+   "display": [
+    3,
+    2
+   ],
+   "absolute": 39,
+   "names": [
+    "[SubsPlease] Spy x Family - 39 (1080p) [6D68CA67].mkv",
+    "[Erai-raws] Spy x Family Season 3 - 04 [1080p CR WEBRip HEVC AAC][MultiSub][988F3911]",
+    "[ASW] Spy x Family - 39 [1080p HEVC x265 10Bit][AAC]",
+    "[SubsPlease] Spy x Family - 39 (720p) [AB5D4F17].mkv",
+    "[SubsPlease] Spy x Family - 34 (720p) [CC9BF398].mkv",
+    "[Yameii] SPY x FAMILY - S03E08 [English Dub] [CR WEB-DL 720p] [7C39433E] (SPY x FAMILY Season 3 | S3",
+    "[SubsPlease] Spy x Family - 42 (480p) [39CCBC02].mkv",
+    "[Yameii] SPY x FAMILY - S02E03 [English Dub] [CR WEB-DL 720p] [3979CAF6] (SPY x FAMILY Season 2 | S2",
+    "SPY x FAMILY S03E02 Avoid Getting Tonitrus Bolts-s Memories I 1080p NF WEB-DL AAC2.0 H 264-VARYG (SP",
+    "[ToonsHub] SPY x FAMILY S03E02 1080p NF WEB-DL AAC2.0 H.264 (SPY×FAMILY, Multi-Subs)",
+    "SPY x FAMILY S03E02 Avoid Getting Tonitrus Bolts s Memories I 1080p CR WEB-DL DUAL AAC2.0 H 264-VARY",
+    "[Yameii] SPY x FAMILY - S03E02 [English Dub] [CR WEB-DL 1080p] [56026494] (SPY x FAMILY Season 3 | S",
+    "[Judas] Spy X Family  - S03E02 [1080p][HEVC x265 10bit][Multi-Subs] (Weekly)",
+    "[ToonsHub] Spy x Family S03E02 1080p AMZN WEB-DL DDP2.0 H.264 (SPY×FAMILY Season 3, English-Sub)",
+    "[ToonsHub] SPY x FAMILY S03E02 1080p CR WEB-DL AAC2.0 H.264 (SPY×FAMILY, Dual-Audio, Multi-Subs)",
+    "[EMBER] Spy x Family S03E02 [1080p] [HEVC WEBRip DDP] (Spy x Family Season 3)",
+    "[Erai-raws] Spy x Family Season 3 - 02 [1080p CR WEB-DL AVC AAC][MultiSub][1A987240]",
+    "[Erai-raws] Spy x Family Season 3 - 02 [1080p CR WEBRip HEVC AAC][MultiSub][C3A8B2BF]",
+    "[Erai-raws] Spy x Family Season 3 - 02 [720p CR WEB-DL AVC AAC][MultiSub][C7CB585E]",
+    "[Erai-raws] Spy x Family Season 3 - 02 [480p CR WEB-DL AVC AAC][MultiSub][83F3D71D]",
+    "[Yameii] SPY x FAMILY - S03E02 [English Dub] [CR WEB-DL 720p] [A5F71D65] (SPY x FAMILY Season 3 | S3",
+    "SPY x FAMILY S03E02 Avoid Getting Tonitrus Bolts s Memories I 1080p CR WEB-DL AAC2.0 H 264-VARYG (SP",
+    "SPY x FAMILY S03E02 Avoid Getting Tonitrus Bolts s Memories I 1080p BILI WEB-DL AAC2.0 H 264-VARYG ("
+   ]
+  }
+ ]
+}

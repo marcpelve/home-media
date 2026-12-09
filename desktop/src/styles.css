@@ -664,6 +664,12 @@ select.focused { outline: 2px solid #fff; outline-offset: 2px; }
 .badge.cap-dd { background: #1b4f9c; color: #fff; }
 .badge.cap-dts { background: #ad1414; color: #fff; }
 .badge.cap-10-bit { background: #3a3a4a; color: #e8e8ee; }
+/* Anime sources (v0.4.0): audio and pack tags from nyaa release names. */
+.badge.cap-dual-audio { background: #0f766e; color: #fff; }
+.badge.cap-dub { background: #9a3412; color: #fff; }
+.badge.cap-season-pack { background: #4b5563; color: #fff; }
+.badge.cap-en-subs { background: #1d4ed8; color: #fff; }
+.badge.cap-no-en-subs { background: #b91c1c; color: #fff; }
 .picker-loading {
   display: flex;
   align-items: center;

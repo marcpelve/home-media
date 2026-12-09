@@ -223,6 +223,31 @@ def to_tmdb(layout: dict | None, season: int, episode: int) -> tuple[int, int] |
     return None
 
 
+def absolute_number(details: dict, season: int, episode: int) -> int | None:
+    """An episode's place in the whole show (specials left out), from TMDB's
+    season episode counts: what anime releases often number by ("- 26").
+    None when TMDB doesn't list that season."""
+    total = 0
+    for s in sorted((s for s in details.get("seasons") or []
+                     if isinstance(s, dict) and isinstance(s.get("season_number"), int)
+                     and s["season_number"] > 0),
+                    key=lambda s: s["season_number"]):
+        if s["season_number"] == season:
+            return total + episode
+        total += s.get("episode_count") or 0
+    return None
+
+
+def episode_numbers(details: dict, layout: dict | None, season: int,
+                    episode: int) -> dict:
+    """Every way one episode may be numbered in release and file names:
+    TMDB's (season, episode), the real one from the layout (same as TMDB's
+    without one) and the absolute number."""
+    shown = to_display(layout, season, episode) or (season, episode)
+    return {"tmdb": (season, episode), "display": shown,
+            "absolute": absolute_number(details, season, episode)}
+
+
 # -- the stored choice (synced in the title doc, see sync.py) ---------------
 
 def stored_choice(db_path: str, tmdb_id: int, media_type: str = "tv") -> str:

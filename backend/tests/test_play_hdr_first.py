@@ -94,7 +94,7 @@ class FakeWatcher:
     def end(self, save=True):
         pass
 
-    def start(self, session, hdr_checked=False):
+    def start(self, session, hdr_checked=False, slang=None, display=None):
         self.started.append((session, hdr_checked))
 
     def state(self):
@@ -253,3 +253,14 @@ def test_watcher_skips_its_check_when_play_already_decided(tmp_path):
         w._tick(s)
     w.end()
     assert Sw.restores == 1  # still switches back at the end
+
+
+def test_hdr_switches_the_monitor_mpv_plays_on_not_the_one_it_names(env, monkeypatch):
+    """The user, 2026-12-09: playing on the second monitor, mpv (loaded,
+    paused) still said \\\\.\\DISPLAY1 and the first monitor switched. The
+    app's own monitor (display.app_monitor), which mpv is opened on, wins."""
+    monkeypatch.setattr(play_router, "app_monitor", lambda: (1, "\\\\.\\DISPLAY2"))
+    mpv, sw = FakeMpv("pq"), FakeSwitcher()
+    _setup(mpv, sw)
+    assert _play(env).status_code == 200
+    assert sw.loaded == [("pq", "\\\\.\\DISPLAY2")]

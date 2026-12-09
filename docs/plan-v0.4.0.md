@@ -193,6 +193,33 @@ Blue Box S2 E1 (TMDB S1E26) finds cached sources and plays; spot checks on
 10 survey shows (new, finished, long-running); one non-anime title shows
 no change.
 
+### As built (round 2, 2026-12-08)
+`scripts/anime_source_probe.py` asked every candidate about five episodes
+(Blue Box, Solo Leveling, Jujutsu Kaisen and Apothecary Diaries S2E1, plus
+Spy x Family S3E2):
+- **nyaa.si's RSS search found all five**, 10-75 results per query, in
+  every naming style: "Blue Box S02E01", "2nd Season - 01" (Erai-raws),
+  absolute "- 25" and "(25-47) [Batch]" (SubsPlease).
+- **TorBox's Search API** (search-api.torbox.app, which searches nyaa and
+  AnimeTosho by anime id) and **AnimeTosho's feed** didn't resolve on the
+  dev PC's network (DNS), so neither is used. TorBox's search would be the
+  lighter option if it becomes reachable.
+
+So B1-B3 became one module, `backend/app/anime_sources.py`, with no ID
+mapping download:
+- titles from TMDB (the "Romaji" alternative title, then TMDB's name);
+- numbers from the season layout (`seasons.episode_numbers`: real,
+  absolute, TMDB);
+- up to five nyaa queries per episode (two at a time); every result's name
+  is parsed and kept only if it holds the episode, packs included
+  (`episode_matches`, tested on the probe's 105 real names);
+- Cocoscrapers searches by the real numbers too, and both lists are merged
+  by hash, 1080p and up, nyaa's seeder minimum 2;
+- audio tags "Dual Audio" / "Dub" and "Season Pack"; ranking puts Dual
+  Audio first only when a dub is wanted (audio language not Japanese and
+  "prefer original audio" off), and otherwise sinks dub-only releases.
+B4 (file picking in packs) is in `torbox.pick_file`.
+
 ## C. Other improvements (candidates; the user picks)
 - Review 2026-12-08 §6 (S): quitting gives up before the backend stops
   waiting (`leave_sync` timeout below the frontend's 15 s).

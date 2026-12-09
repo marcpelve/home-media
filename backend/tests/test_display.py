@@ -14,8 +14,9 @@ def test_lookup_failure_returns_none(monkeypatch):
     def boom():
         raise OSError("no user32")
 
-    monkeypatch.setattr(display, "_app_screen_index_win32", boom)
+    monkeypatch.setattr(display, "_app_monitor_win32", boom)
     assert display.app_screen_index() is None
+    assert display.app_monitor() == (None, None)
 
 
 def test_real_lookup_does_not_raise():

@@ -2042,7 +2042,7 @@ async function pickSource(d, source, season, episode, mode, reporter, signal) {
     const resolved = await api("/sources/resolve", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ hash: source.hash, season, episode }),
+      body: JSON.stringify({ hash: source.hash, season, episode, title_id: d.id, type: d._type }),
       signal,
     });
     if (signal && signal.aborted) return { ok: false, cancelled: true };
@@ -2091,7 +2091,7 @@ async function pickSourceDownload(d, source, season, episode, reporter, signal) 
     const resolved = await api("/sources/resolve", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ hash: source.hash, season, episode }),
+      body: JSON.stringify({ hash: source.hash, season, episode, title_id: d.id, type: d._type }),
       signal,
     });
     if (signal && signal.aborted) return { ok: false, cancelled: true };
