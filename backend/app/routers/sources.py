@@ -13,6 +13,7 @@ Scrapes are cached for 30 minutes per (tmdb_id, type, season, episode)
 from __future__ import annotations
 
 import asyncio
+import contextlib
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
@@ -172,14 +173,23 @@ async def get_sources(tmdb_id: int, query: SourceQuery, request: Request):
             aliases=aliases,
         )
 
+    # Downloads stop reading while the scrape runs (review 2026-12-09 §2):
+    # with two of them at full speed, every provider timed out.
+    mgr = getattr(request.app.state, "downloads", None)
+
+    def paused():
+        return mgr.paused_for_lookup() if mgr is not None else contextlib.nullcontext()
+
     if numbers is not None:
         titles = await _anime_titles(client, tmdb_id, details)
 
         async def factory():
-            return await _scrape_anime(data, titles, numbers)
+            with paused():
+                return await _scrape_anime(data, titles, numbers)
     else:
-        def factory():
-            return asyncio.to_thread(scrape, data)
+        async def factory():
+            with paused():
+                return await asyncio.to_thread(scrape, data)
     results, from_cache, age_s = await _get_source_cache(request).get_or_scrape(
         key, factory, refresh=query.refresh)
     if numbers is not None:

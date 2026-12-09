@@ -15,6 +15,7 @@ used to merge two downloads into one corrupted file.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import errno
 import logging
 import re
@@ -35,6 +36,10 @@ log = logging.getLogger("app.downloads")
 # the event loop, stalling every other request while a download ran.
 PROGRESS_WRITE_INTERVAL_S = 1.0
 CHUNK_BYTES = 1 << 20
+# The longest downloads wait for one source lookup (paused_for_lookup). A
+# lookup takes about 5 s (the scrape limit), nyaa's up to 9 s; servers drop
+# a connection that isn't read for much longer (nginx: 60 s).
+LOOKUP_PAUSE_MAX_S = 15.0
 ERROR_MAX_CHARS = 200
 STOPPED_ON_CLOSE = "Stopped when the app closed"
 
@@ -102,6 +107,12 @@ class DownloadManager:
         # Why a task was cancelled, set before t.cancel(); a cancel without
         # one is the app shutting down.
         self._cancel_reasons: dict[int, str] = {}
+        # Cleared while a source lookup runs (paused_for_lookup): downloads
+        # stop reading until it's set again.
+        self._go = asyncio.Event()
+        self._go.set()
+        self._lookups = 0
+        self._paused_since = 0.0
 
     async def __aenter__(self) -> "DownloadManager":
         if self._client is None:
@@ -300,6 +311,27 @@ class DownloadManager:
         while self._tasks:
             await asyncio.gather(*list(self._tasks.values()), return_exceptions=True)
 
+    @contextlib.contextmanager
+    def paused_for_lookup(self):
+        """Downloads stop reading while a source lookup runs (review
+        2026-12-09 §2). Two downloads at ~110 MB/s together left the
+        scrapers no bandwidth: every provider timed out and the lookup
+        found nothing. Not reading fills the socket's buffer, so the server
+        stops sending within a moment; the connection stays open and the
+        download carries on afterwards. Never longer than LOOKUP_PAUSE_MAX_S
+        in all, so a stuck lookup can't stall downloads (or let a server
+        time the connection out)."""
+        if self._lookups == 0:
+            self._paused_since = time.monotonic()
+        self._lookups += 1
+        self._go.clear()
+        try:
+            yield
+        finally:
+            self._lookups -= 1
+            if self._lookups == 0:
+                self._go.set()
+
     def row_state(self, dl_id: int) -> dict | None:
         """A download's status and error, or None once its row is gone."""
         conn = get_db(self._db_path)
@@ -482,6 +514,15 @@ class DownloadManager:
                     last_speed_bytes = 0
                     last_write = time.monotonic()
                     async for chunk in resp.aiter_bytes(CHUNK_BYTES):
+                        left = LOOKUP_PAUSE_MAX_S - (time.monotonic() - self._paused_since)
+                        if not self._go.is_set() and left > 0:
+                            try:
+                                await asyncio.wait_for(self._go.wait(), left)
+                            except asyncio.TimeoutError:
+                                pass
+                            # The pause isn't download time: keep the speed honest.
+                            last_speed_time = time.monotonic()
+                            last_speed_bytes = 0
                         # Off the event loop: a slow disk must not stall the API.
                         await asyncio.to_thread(f.write, chunk)
                         written += len(chunk)

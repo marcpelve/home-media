@@ -660,3 +660,29 @@ def test_cocoscrapers_syntax_warnings_are_ignored():
         coco_driver._quiet_cocoscrapers_warnings()
         compile(text, str(src), "exec")
     assert [w for w in seen if w.category is SyntaxWarning] == []
+
+
+def test_downloads_are_paused_while_sources_are_scraped(sources_app):
+    """Review 2026-12-09 §2: a lookup during fast downloads found nothing."""
+    import contextlib
+
+    state = {"paused": 0, "during_scrape": None}
+
+    class _Downloads:
+        @contextlib.contextmanager
+        def paused_for_lookup(self):
+            state["paused"] += 1
+            try:
+                yield
+            finally:
+                state["paused"] -= 1
+
+    def _scrape(data):
+        state["during_scrape"] = state["paused"]
+        return FAKE_SCRAPE_RESULT
+
+    sources_app.state.downloads = _Downloads()
+    with patch("app.routers.sources.scrape", side_effect=_scrape):
+        resp = TestClient(sources_app).post("/sources/550", json={})
+    assert resp.status_code == 200
+    assert state == {"paused": 0, "during_scrape": 1}
