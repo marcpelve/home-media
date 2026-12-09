@@ -59,7 +59,7 @@ function seasonView(d) {
     return {
       layout: true,
       seasons: seasons.map((s) => ({
-        n: s.n, subtitle: seasonSubtitle(s),
+        n: s.n, subtitle: seasonSubtitle(s, d.name || d.title),
         year: ((s.episodes.find((ep) => ep.air_date) || {}).air_date || "").slice(0, 4),
       })),
       episodes: async (n) => epsOf(n),
@@ -79,7 +79,8 @@ function seasonView(d) {
     };
   }
   const seasons = (d.seasons || []).filter((s) => s.season_number !== 0)
-    .map((s) => ({ n: s.season_number, subtitle: seasonSubtitle({ n: s.season_number, name: s.name }),
+    .map((s) => ({ n: s.season_number,
+                   subtitle: seasonSubtitle({ n: s.season_number, name: s.name }, d.name || d.title),
                    year: (s.air_date || "").slice(0, 4) }));
   return {
     layout: false,
@@ -99,12 +100,16 @@ function seasonView(d) {
 }
 
 // A season's own name (a layout's, or TMDB's), shown under "Season N" unless
-// it only says that ("Season 2", "Season 02").
-function seasonSubtitle(s) {
+// it only says that ("Season 2", "Season 02") or repeats the show's name.
+function seasonSubtitle(s, showName) {
   const name = (s.name || "").trim();
   if (!name) return "";
   const m = /^season\s*0*(\d+)$/i.exec(name);
-  return m && Number(m[1]) === s.n ? "" : name;
+  if (m && Number(m[1]) === s.n) return "";
+  // Nor the show's own name again ("Bleach" season 1: 39 of the 368 named
+  // seasons in the anime survey, review 2026-12-09 §3).
+  if (showName && name.toLowerCase() === String(showName).trim().toLowerCase()) return "";
+  return name;
 }
 
 // How long the mouse rests on an episode card before it is selected.
