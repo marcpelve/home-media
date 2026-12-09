@@ -1,6 +1,6 @@
 [package]
 name = "desktop"
-version = "0.3.1"
+version = "0.4.0"
 description = "Home Media desktop shell"
 edition = "2021"
 
