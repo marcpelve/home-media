@@ -9,7 +9,10 @@ and Season 2 (S1E26-37). What it checks:
   Season 2, E2), and the Play button says so;
 - Season 2's cards are E1-E12, and their progress comes from TMDB season 1;
 - playing a card asks for sources with TMDB's numbers (S1E26);
-- "Mark season watched" on Season 2 marks only its aired episodes, S1E26-34;
+- the season's own name ("Second Summer") is a heading over its episodes,
+  with its aired episode count and year (plan B), and no heading when the
+  name is just "Season 1";
+- Watched > "Season 2" marks only its aired episodes, S1E26-34;
 - "Download season 2" (episode menu, v0.4.0) sends Season 2's aired
   episodes with TMDB's numbers and the numbers shown, after a confirm; the
   Downloads page shows the job, its failures and a Stop button;
@@ -154,6 +157,9 @@ def main():
               page.inner_text(".ep-picker .season-btn") == "Season 2"
               and page.inner_text(".play-btn") == "Play S2 E2",
               (page.inner_text(".ep-picker .season-btn"), page.inner_text(".play-btn")))
+        head = page.inner_text(".season-head")
+        check("the season's own name over its episodes",
+              head.split("\n") == ["Second Summer", "9 episodes \u00b7 2025"], head)
         labels = page.eval_on_selector_all(".ep-card .ep-name", "els => els.map(e => e.textContent)")
         check("Season 2 has E1-E12", len(labels) == 12 and labels[0].startswith("E1 ")
               and labels[-1].startswith("E12 "), labels[:2])
@@ -179,8 +185,8 @@ def main():
             page.wait_for_selector(".ep-card")
 
         # Mark season watched (Season 2): only its aired episodes, TMDB numbers.
-        page.evaluate("""() => [...document.querySelectorAll('.btn')]
-            .find(b => /season watched/.test(b.textContent)).click()""")
+        page.click(".ep-picker .group-toggle:has-text('Watched')")
+        page.click(".ep-picker .btn-group.open .group-item:has-text('Season 2')")
         page.wait_for_timeout(500)
         marks = fake.posts("/watch/complete")
         check("Mark season watched marks TMDB S1E27-34 (E26 already watched)",
@@ -239,6 +245,8 @@ def main():
                                "document.querySelectorAll('.ep-card').length === 37", timeout=5000)
         check("choice saved as tmdb", fake.posts("/tmdb/layout/207347")[-1:] == [{"choice": "tmdb"}],
               fake.posts("/tmdb/layout/207347"))
+        check("no season name heading for a plain Season 1",
+              page.inner_text(".season-head") == "", page.inner_text(".season-head"))
         items = season_items(page)
         check("TMDB order: one season of 37", [i["n"] for i in items] == ["1"]
               and page.inner_text(".play-btn") == "Play S1 E27",

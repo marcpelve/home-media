@@ -172,7 +172,8 @@ with sync_playwright() as p:
           if rq.method == "POST" else None)
     pg.route("http://127.0.0.1:8790/**", route)
     pg.goto(FRONTEND)
-    pg.wait_for_selector(".row .card", timeout=10000)
+    # Generous: the first page of a browser started next to three others.
+    pg.wait_for_selector(".row .card", timeout=30000)
 
     # --- Home: show card menu (right-click) ---
     cards = pg.locator(".row").filter(has_text="Continue Watching").locator(".card")
@@ -243,16 +244,49 @@ with sync_playwright() as p:
     def checked():
         return pg.eval_on_selector_all(".ep-card", "els => els.filter(e => e.querySelector('.card-check')).map(e => +e.dataset.ep)")
     check("E1-9 ticked on load", checked() == list(range(1, 10)), checked())
-    ep_btn = pg.locator(".btn-row .btn").nth(0)
-    season_btn = pg.locator(".btn-row .btn").nth(1)
-    show_btn = pg.locator(".btn-row .btn").nth(2)
-    check("selected E10 -> Mark episode", ep_btn.inner_text() == "Mark episode watched", ep_btn.inner_text())
+    # The row (v0.4.0): Download and Watched groups, closed; no episode button.
+    play = pg.locator(".ep-picker .play-btn")
+    toggles = pg.locator(".ep-picker .group-toggle")
+    check("two groups, closed", [t.inner_text().strip() for t in toggles.all()] == ["Download", "Watched"]
+          and pg.locator(".ep-picker .group-item:visible").count() == 0,
+          [t.inner_text() for t in toggles.all()])
+    check("no Mark episode button", pg.locator(".ep-picker button", has_text="episode").count() == 0)
+    check("Play names E10", play.inner_text() == "Play S8 E10", play.inner_text())
+    # Hover selects only once the mouse rests (crossing a card doesn't).
     pg.mouse.move(5, 5)
     pg.locator(".ep-card[data-ep='9']").hover()
-    pg.wait_for_timeout(150)
-    check("hover E9 -> Unmark episode", ep_btn.inner_text() == "Unmark episode watched", ep_btn.inner_text())
-    check("season/show labels", (season_btn.inner_text(), show_btn.inner_text())
-          == ("Mark season watched", "Mark show watched"), (season_btn.inner_text(), show_btn.inner_text()))
+    pg.wait_for_timeout(100)
+    check("crossing E9 doesn't select it", play.inner_text() == "Play S8 E10", play.inner_text())
+    pg.wait_for_timeout(400)
+    check("resting on E9 selects it; Play says so", play.inner_text() == "Play S8 E9", play.inner_text())
+    watch_toggle = toggles.nth(1)
+    watch_toggle.click()
+    season_btn = pg.locator(".ep-picker .btn-group.open .group-item").nth(0)
+    show_btn = pg.locator(".ep-picker .btn-group.open .group-item").nth(1)
+    check("Watched opens: season, show", (season_btn.inner_text(), show_btn.inner_text())
+          == ("Season 8", "Show"), (season_btn.inner_text(), show_btn.inner_text()))
+    toggles.nth(0).click()
+    items = [b.inner_text() for b in pg.locator(".ep-picker .btn-group.open .group-item").all()]
+    check("Download opens (and Watched closes): episode, season", items == ["S8 E9", "Season 8"], items)
+    # Watched sits right of Download's open choices; clicking it must land
+    # even though Download closes (and Watched slides left) on the way.
+    watch_toggle.click()
+    open_now = [g.inner_text().split("\n")[0].strip() for g in pg.locator(".ep-picker .btn-group.open").all()]
+    check("clicking Watched with Download open opens Watched", open_now == ["Watched"], open_now)
+    toggles.nth(0).click()
+    pg.mouse.click(5, 500)
+    check("a click elsewhere closes it", pg.locator(".ep-picker .btn-group.open").count() == 0)
+    watch_toggle.focus()
+    pg.keyboard.press("Enter")
+    check("Enter opens Watched and focuses its first choice",
+          pg.evaluate("document.activeElement.textContent") == "Season 8",
+          pg.evaluate("document.activeElement.textContent"))
+    pg.keyboard.press("ArrowRight")
+    check("Right moves to Show", pg.evaluate("document.activeElement.textContent") == "Show")
+    pg.keyboard.press("Escape")
+    check("Escape closes it, back on Watched",
+          pg.locator(".ep-picker .btn-group.open").count() == 0
+          and pg.evaluate("document.activeElement.textContent").startswith("Watched"))
 
     # Right-click E12: up to here.
     pg.locator(".ep-card[data-ep='12']").click(button="right")
@@ -273,12 +307,14 @@ with sync_playwright() as p:
     click_item(pg, "Unmark episode watched")
     pg.wait_for_timeout(500)
     check("E5 unticked", 5 not in checked() and 4 in checked(), checked())
-    # Season button marks all aired.
+    # Watched > Season 8 marks all aired.
+    watch_toggle.click()
     season_btn.click()
     pg.wait_for_timeout(800)
     check("season marked", checked() == list(range(1, 19)), checked())
-    check("season label flips", season_btn.inner_text() == "Unmark season watched", season_btn.inner_text())
-    check("show still Mark (S7 unwatched)", show_btn.inner_text() == "Mark show watched", show_btn.inner_text())
+    check("season label flips", season_btn.inner_text() == "Unmark season 8", season_btn.inner_text())
+    check("show still Mark (S7 unwatched)", show_btn.inner_text() == "Show", show_btn.inner_text())
+    check("the group stays open after marking", pg.locator(".ep-picker .btn-group.open").count() == 1)
     # Hold Enter on a focused episode card.
     pg.locator(".ep-card[data-ep='3']").focus()
     pg.keyboard.down("Enter")

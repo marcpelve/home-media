@@ -43,7 +43,7 @@ async function openDetail(id, type, season, episode, autoplay, pick) {
 // app/seasons.py: TMDB's "Seasons" episode group): the real seasons, each
 // episode carrying its TMDB numbers. Everything else uses TMDB's seasons.
 // A view hides the difference from renderDetail:
-//   seasons            [{n, subtitle}] as listed in the season picker
+//   seasons            [{n, subtitle, year}] as listed in the season picker
 //   episodes(n)        the season's episodes: {e, s_tmdb, e_tmdb, name, ...}
 //   toTmdb(n, e)       shown -> TMDB {season, episode} (what the API uses)
 //   toDisplay(s, e)    TMDB -> shown {season, episode}, or null
@@ -58,7 +58,10 @@ function seasonView(d) {
     const epsOf = (n) => (byN.get(n) || { episodes: [] }).episodes;
     return {
       layout: true,
-      seasons: seasons.map((s) => ({ n: s.n, subtitle: seasonSubtitle(s) })),
+      seasons: seasons.map((s) => ({
+        n: s.n, subtitle: seasonSubtitle(s),
+        year: ((s.episodes.find((ep) => ep.air_date) || {}).air_date || "").slice(0, 4),
+      })),
       episodes: async (n) => epsOf(n),
       toTmdb: (n, e) => {
         const x = epsOf(n).find((ep) => ep.e === e);
@@ -76,7 +79,8 @@ function seasonView(d) {
     };
   }
   const seasons = (d.seasons || []).filter((s) => s.season_number !== 0)
-    .map((s) => ({ n: s.season_number, subtitle: "" }));
+    .map((s) => ({ n: s.season_number, subtitle: seasonSubtitle({ n: s.season_number, name: s.name }),
+                   year: (s.air_date || "").slice(0, 4) }));
   return {
     layout: false,
     seasons,
@@ -94,14 +98,68 @@ function seasonView(d) {
   };
 }
 
-// A layout season's own name, shown under "Season N" unless it only says
-// that ("Season 2", "Season 02").
+// A season's own name (a layout's, or TMDB's), shown under "Season N" unless
+// it only says that ("Season 2", "Season 02").
 function seasonSubtitle(s) {
   const name = (s.name || "").trim();
   if (!name) return "";
   const m = /^season\s*0*(\d+)$/i.exec(name);
   return m && Number(m[1]) === s.n ? "" : name;
 }
+
+// How long the mouse rests on an episode card before it is selected.
+const HOVER_SELECT_MS = 250;
+
+// A button that opens its choices beside it (the picker row's Download and
+// Watched). One group is open at a time; a click elsewhere, Escape, or
+// opening another closes it. Keyboard: Enter opens it and focuses the first
+// choice; the row's Left/Right then move through the choices.
+function buttonGroup(label) {
+  const wrap = el("span", "btn-group");
+  const toggle = el("button", "btn btn-ghost group-toggle", label);
+  toggle.setAttribute("aria-expanded", "false");
+  const items = el("span", "group-items");
+  wrap.appendChild(toggle);
+  wrap.appendChild(items);
+  const g = {
+    el: wrap,
+    add(text) {
+      const b = el("button", "btn btn-ghost group-item", text);
+      items.appendChild(b);
+      return b;
+    },
+    open(focusFirst) {
+      for (const other of document.querySelectorAll(".btn-group.open")) {
+        if (other !== wrap) other._group.close();
+      }
+      wrap.classList.add("open");
+      toggle.setAttribute("aria-expanded", "true");
+      const first = items.querySelector("button:not(:disabled)");
+      if (focusFirst && first) first.focus();
+    },
+    close(focusToggle) {
+      wrap.classList.remove("open");
+      toggle.setAttribute("aria-expanded", "false");
+      if (focusToggle) toggle.focus();
+    },
+  };
+  wrap._group = g;
+  toggle.addEventListener("click", (e) => {
+    if (wrap.classList.contains("open")) g.close();
+    // A click from the keyboard (detail 0) moves focus into the choices.
+    else g.open(e.detail === 0);
+  });
+  return g;
+}
+
+// A click outside an open group closes it (one listener for the page). Not
+// on mousedown over another group: closing this one would slide that
+// group's button left before the mouse comes up, and the click would miss
+// it. Its own click closes this one (open() closes the others).
+document.addEventListener("mousedown", (e) => {
+  if (e.target.closest && e.target.closest(".btn-group")) return;
+  for (const g of document.querySelectorAll(".btn-group.open")) g._group.close();
+});
 
 // The per-show "Season layout" choice (anime with more than one): TMDB
 // order or one of the show's episode groups. PUT /tmdb/layout stores it
@@ -253,8 +311,22 @@ function renderDetail(d, currentEp, autoplay, pick) {
     picker.appendChild(seasonBtn);
     picker.appendChild(seasonList);
     wrap.appendChild(picker);
+    // The season's own name over its episodes (v0.4.0, plan B): only when
+    // it says more than "Season N".
+    const seasonHead = el("div", "season-head");
+    wrap.appendChild(seasonHead);
     grid = el("div", "ep-grid");
     wrap.appendChild(grid);
+    const showSeasonHead = (n) => {
+      seasonHead.innerHTML = "";
+      const info = view.seasons.find((x) => x.n === n);
+      if (!info || !info.subtitle) return;
+      seasonHead.appendChild(el("div", "season-head-name", info.subtitle));
+      const count = view.aired(n).length;
+      const sub = [count ? `${count} episode${count === 1 ? "" : "s"}` : "", info.year || ""]
+        .filter(Boolean).join(" \u00b7 ");
+      if (sub) seasonHead.appendChild(el("div", "season-head-sub", sub));
+    };
 
     const setEp = (n) => {
       selectedEp = n;
@@ -453,10 +525,18 @@ function renderDetail(d, currentEp, autoplay, pick) {
           // real mouse move re-arms pointerMoved so hover-to-select still works.
           if (!pointerMoved || Date.now() < scrollLockUntil) return;
           pointerMoved = false;
-          card.focus();
-          setEp(ep.e);
-          scrollLockUntil = Date.now() + 120;
+          // Selected only once the mouse rests on the card: on the way up
+          // to the buttons it crosses other cards, which used to become the
+          // episode Play played.
+          clearTimeout(card._hoverTimer);
+          card._hoverTimer = setTimeout(() => {
+            if (ctxMenuEl) return;
+            card.focus();
+            setEp(ep.e);
+            scrollLockUntil = Date.now() + 120;
+          }, HOVER_SELECT_MS);
         });
+        card.addEventListener("mouseleave", () => clearTimeout(card._hoverTimer));
         grid.appendChild(card);
       }
       // Default to the user's current episode if it's in this season, else E1.
@@ -482,6 +562,7 @@ function renderDetail(d, currentEp, autoplay, pick) {
       seasonBtn.setAttribute("aria-expanded", "false");
       curSeason = n;
       seasonBtn.textContent = `Season ${n}`;
+      showSeasonHead(n);
       renderEpisodes(n);
     };
     seasonBtn.addEventListener("keydown", (e) => {
@@ -521,6 +602,7 @@ function renderDetail(d, currentEp, autoplay, pick) {
       curEp = (shownCurrent.episode && shownCurrent.episode >= 1) ? shownCurrent.episode : 1;
     }
     seasonBtn.textContent = `Season ${curSeason}`;
+    showSeasonHead(curSeason);
     // Set now, not when the season's episodes load, so Play (and autoplay
     // from a Continue Watching card) targets the right episode at once.
     selectedEp = curEp;
@@ -543,25 +625,35 @@ function renderDetail(d, currentEp, autoplay, pick) {
   btn._sourcesBtn = srcBtn;
   ensurePlayPrefs();
 
-  // Mark-as-watched controls (manual). A movie marks the title; a show marks
-  // the selected episode, its season, or the whole show. Each label says
-  // what a click will do (Mark or Unmark) for the current selection.
+  // Mark-as-watched controls (manual). A movie marks the title. A show has
+  // two groups in the picker row (v0.4.0), each a button that opens its
+  // choices beside it: Download (this episode, the season) and Watched (the
+  // season, the show). Marking one episode is in its card's menu only: a
+  // button for "the selected episode" marked whichever card the mouse last
+  // crossed on its way to the button.
   const actionRow = el("div", "btn-row");
-  let epBtn = null, markSeasonBtn = null, markShowBtn = null;
+  let dlGroup = null, watchGroup = null, dlEpBtn = null, markSeasonBtn = null, markShowBtn = null;
   if (d._type === "tv") {
-    epBtn = el("button", "btn btn-ghost", "Mark episode watched");
-    markSeasonBtn = el("button", "btn btn-ghost", "Mark season watched");
-    markShowBtn = el("button", "btn btn-ghost", "Mark show watched");
+    dlGroup = buttonGroup("Download");
+    dlEpBtn = dlGroup.add("");
+    const dlSeasonBtn = dlGroup.add("");
+    watchGroup = buttonGroup("Watched");
+    markSeasonBtn = watchGroup.add("");
+    markShowBtn = watchGroup.add("");
     updateMarkLabels = () => {
-      if (!epBtn.disabled) {
-        epBtn.textContent = watchedShown(curSeason, selectedEp) ? "Unmark episode watched" : "Mark episode watched";
+      const se = shownEp(seasonSel, episodeSel);
+      dlEpBtn.textContent = `S${se.season} E${se.episode}`;
+      dlSeasonBtn.textContent = `Season ${curSeason}`;
+      dlSeasonBtn.disabled = !view.aired(curSeason).length;
+      if (!markSeasonBtn.classList.contains("saving")) {
+        markSeasonBtn.textContent = seasonDoneShown(curSeason)
+          ? `Unmark season ${curSeason}` : `Season ${curSeason}`;
       }
-      if (!markSeasonBtn.disabled) {
-        markSeasonBtn.textContent = seasonDoneShown(curSeason) ? "Unmark season watched" : "Mark season watched";
+      if (!markShowBtn.classList.contains("saving")) {
+        markShowBtn.textContent = showAllWatched(d, wm) ? "Unmark show" : "Show";
       }
-      if (!markShowBtn.disabled) {
-        markShowBtn.textContent = showAllWatched(d, wm) ? "Unmark show watched" : "Mark show watched";
-      }
+      // Play names the episode it will play, as the selection moves.
+      if (!btn.disabled) btn.textContent = playLabelFor(d, seasonSel, episodeSel);
     };
     const repaint = () => { paintAllEpisodes(); updateMarkLabels(); };
     const clearShownProgress = () => {
@@ -569,30 +661,35 @@ function renderDetail(d, currentEp, autoplay, pick) {
         seasonProgress[e] = { ...seasonProgress[e], position_ms: 0, completed: false };
       }
     };
-    epBtn.addEventListener("click", () => {
-      const s = curSeason, n = selectedEp, w = !watchedShown(s, n);
-      runMarkButton(epBtn, async () => {
-        await markEps(s, [n], w);
-        if (!w && seasonProgress[n]) seasonProgress[n] = { ...seasonProgress[n], position_ms: 0 };
-      }, repaint);
+    const runMark = (b, fn) => {
+      b.classList.add("saving");
+      runMarkButton(b, fn, () => { b.classList.remove("saving"); repaint(); });
+    };
+    dlEpBtn.addEventListener("click", () => {
+      dlGroup.close();
+      startPlayback(d, btn, seasonSel, episodeSel, { download: true });
+    });
+    dlSeasonBtn.addEventListener("click", () => {
+      dlGroup.close();
+      downloadSeason(d, view, curSeason);
     });
     markSeasonBtn.addEventListener("click", () => {
       const s = curSeason, w = !seasonDoneShown(s);
-      runMarkButton(markSeasonBtn, async () => {
+      runMark(markSeasonBtn, async () => {
         await markSeason(s, w);
         if (!w) clearShownProgress();
-      }, repaint);
+      });
     });
     markShowBtn.addEventListener("click", () => {
       const w = !showAllWatched(d, wm);
-      runMarkButton(markShowBtn, async () => {
+      runMark(markShowBtn, async () => {
         await setShowWatched(d, wm, w);
         if (!w) clearShownProgress();
-      }, repaint);
+      });
     });
-    actionRow.appendChild(epBtn);
-    actionRow.appendChild(markSeasonBtn);
-    actionRow.appendChild(markShowBtn);
+    actionRow.appendChild(dlGroup.el);
+    actionRow.appendChild(watchGroup.el);
+    updateMarkLabels();
   } else {
     const mBtn = el("button", "btn btn-ghost", "Mark as watched");
     let movieDone = false;
@@ -613,14 +710,24 @@ function renderDetail(d, currentEp, autoplay, pick) {
     picker.appendChild(btn);
     picker.appendChild(srcBtn);
     picker.appendChild(actionRow);
-    const rowBtns = [seasonBtn, btn, srcBtn, epBtn, markSeasonBtn, markShowBtn];
+    // The row's buttons as shown: a group's choices only while it's open.
+    const rowBtnsNow = () => [...picker.querySelectorAll("button")]
+      .filter((b) => !b.closest(".season-list") && !b.disabled && b.offsetParent !== null);
     pickerActiveEl = seasonBtn;
-    rowBtns.forEach((b) => b.addEventListener("focus", () => { pickerActiveEl = b; }));
+    picker.addEventListener("focusin", (e) => {
+      if (e.target.tagName === "BUTTON") pickerActiveEl = e.target;
+    });
     picker.addEventListener("keydown", (e) => {
       if (["ArrowLeft", "ArrowRight", "ArrowDown", "ArrowUp", "Enter", " ", "Spacebar"].includes(e.key)) {
         e.stopPropagation();
       }
+      const rowBtns = rowBtnsNow();
       const idx = rowBtns.indexOf(document.activeElement);
+      if (e.key === "Escape") {
+        const g = document.activeElement && document.activeElement.closest(".btn-group.open");
+        if (g) { e.stopPropagation(); g._group.close(true); }
+        return;
+      }
       if (e.key === "ArrowRight") { e.preventDefault(); const n = rowBtns[Math.min(idx + 1, rowBtns.length - 1)]; if (n) n.focus(); }
       else if (e.key === "ArrowLeft") { e.preventDefault(); const n = rowBtns[Math.max(idx - 1, 0)]; if (n) n.focus(); }
       else if (e.key === "ArrowDown") { e.preventDefault(); const cards = [...grid.querySelectorAll(".ep-card")]; if (cards.length) cards[0].focus(); }
