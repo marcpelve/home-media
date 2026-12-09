@@ -11,7 +11,9 @@ across machines via Google Drive (Trakt is a one-time history import).
 
 Full design: PLAN.md. Detailed log: STATE.md. Latest handoff: HANDOFF.md.
 v0.3.0 is released (PLAN.md S17, docs/plan-v0.3.0.md: the record of how
-it was planned and built in three rounds).
+it was planned and built in three rounds); v0.3.1 followed (faster launch,
+progress on every card). Next: v0.4.0, anime seasons and sources
+(docs/plan-v0.4.0.md).
 Improvement backlog: docs/review-2026-12-08-v0.3.0.md first (review of
 v0.3.0), then docs/review-2026-12-07-v0.2.6.md, then
 docs/review-2026-12-05-v0.2.5.md (v0.2.4-v0.2.5),
@@ -33,7 +35,8 @@ Playback design and the Kodi comparison: docs/playback-smoothness.md.
               sync-main.bat (after a release: main = origin/main, prune
               merged branches + worktrees, rebuild main), measure.ps1
               (memory/CPU per scenario), measure_home.py (Continue Watching
-              load, old vs new), hdr_check.py (HDR state per display).
+              load, old vs new), hdr_check.py (HDR state per display),
+              anime_survey.py (how TMDB lays out anime seasons).
               The test worktree has no venv: run Python scripts with
               C:\ai\repos\home-media\backend\.venv\Scripts\python.
 - desktop/tests/  headless browser tests (Playwright), all faked (no

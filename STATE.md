@@ -849,6 +849,16 @@ Full design: PLAN.md. This file tracks multi-session progress.
   browser tests.
 - (2026-12-08) Release prep v0.3.1 (branch release/v0.3.1): version
   bumped in the five files.
+- (2026-12-08) v0.3.1 released by CI (tag on 0e39237): published, workflow
+  green, setup .exe + .sig, .nsis.zip + .sig, latest.json (0.3.1, signed,
+  url downloads). GitHub has only main.
+- (2026-12-08) v0.4.0 scoped: anime seasons and sources
+  (docs/plan-v0.4.0.md). scripts/anime_survey.py surveyed 330 anime on
+  TMDB: TMDB's seasons are right for most; 29 shows are lumped into fewer
+  seasons, and 22 of those (all the modern ones, including the user's
+  Jujutsu Kaisen, Solo Leveling, Blue Box and Apothecary Diaries) have a
+  "Seasons" episode group that gives the real seasons. Air-date gaps are
+  not a safe rule; Anime-Lists' TMDB seasons are out of date.
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 
