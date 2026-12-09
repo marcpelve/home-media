@@ -13,6 +13,10 @@ A test that needs a real dev backend declares `REQUIRES_DEV_BACKEND = True`
 and is skipped here. Each test gets TEST_TIMEOUT_S; a hung test is killed
 and counted as a failure.
 
+Tests run JOBS at a time (each is its own browser): one after another they
+took ~2.5 min of every build-test.bat run. HM_TEST_JOBS=1 runs them one by
+one again (to rule out interference when chasing a flaky test).
+
 Needs Playwright once per Python:
   python -m pip install playwright
   python -m playwright install chromium
@@ -28,11 +32,13 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 TESTS_DIR = Path(__file__).resolve().parent
 SRC_DIR = TESTS_DIR.parent / "src"
 TEST_TIMEOUT_S = 120
+JOBS = max(1, int(os.environ.get("HM_TEST_JOBS") or min(4, os.cpu_count() or 1)))
 
 
 class _QuietHandler(http.server.SimpleHTTPRequestHandler):
@@ -92,19 +98,24 @@ def main(argv: list[str]) -> int:
         print("No smoke tests found.")
         return 1
     server, url = serve()
-    print(f"Serving {SRC_DIR} at {url}")
+    print(f"Serving {SRC_DIR} at {url}, {JOBS} test(s) at a time")
     results = []
+    started = time.monotonic()
     try:
-        for t in tests:
-            status, summary, secs, out = run_one(t, url)
-            results.append((t.stem, status))
-            print(f"{status.upper():4}  {t.stem}  ({summary}, {secs:.0f} s)")
-            if status == "fail":
-                # Show the failing checks (and any traceback), not the passes.
-                shown = [ln for ln in out.splitlines() if not ln.startswith("PASS ")]
-                print("      " + "\n      ".join(shown[-40:]))
+        with ThreadPoolExecutor(max_workers=JOBS) as pool:
+            futures = {pool.submit(run_one, t, url): t for t in tests}
+            for fut in as_completed(futures):
+                t = futures[fut]
+                status, summary, secs, out = fut.result()
+                results.append((t.stem, status))
+                print(f"{status.upper():4}  {t.stem}  ({summary}, {secs:.0f} s)", flush=True)
+                if status == "fail":
+                    # Show the failing checks (and any traceback), not the passes.
+                    shown = [ln for ln in out.splitlines() if not ln.startswith("PASS ")]
+                    print("      " + "\n      ".join(shown[-40:]), flush=True)
     finally:
         server.shutdown()
+    print(f"({time.monotonic() - started:.0f} s in all)")
     passed = sum(1 for _, s in results if s == "pass")
     failed = [n for n, s in results if s == "fail"]
     skipped = [n for n, s in results if s == "skip"]

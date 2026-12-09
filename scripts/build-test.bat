@@ -13,6 +13,13 @@ rem %TEMP%\home-media-build-test.log.
 rem
 rem Result: C:\ai\repos\home-media-test\desktop\src-tauri\target\release\desktop.exe
 rem Close Home Media (and any dev backend on port 8790) first.
+rem
+rem Unchanged parts are skipped (v0.4.0). When backend\ is the same as the
+rem backend staged by an earlier build here, its tests, PyInstaller and
+rem staging are skipped. When desktop\src and desktop\tests are the same as
+rem at the last passing browser test run, the browser tests are skipped.
+rem Each step prints the time it started, so the log shows where a build
+rem spends it. FORCE=1 runs every step.
 setlocal
 set "REPO=C:\ai\repos\home-media"
 set "WT=C:\ai\repos\home-media-test"
@@ -36,6 +43,8 @@ if /i "%SELF_ROOT%"=="%WT%" (
 )
 set "PY=%REPO%\backend\.venv\Scripts\python.exe"
 set "LOG=%TEMP%\home-media-build-test.log"
+set "LAST_BACKEND_FILE=%TEMP%\home-media-build-test.backend"
+set "LAST_FRONTEND_FILE=%TEMP%\home-media-build-test.frontend"
 if "%MPV_SOURCE%"=="" set "MPV_SOURCE=C:\ai\mpv\mpv.exe"
 
 echo Build of %BRANCH% started %DATE% %TIME% > "%LOG%"
@@ -70,13 +79,34 @@ if exist "%WT%\.git" (
 cd /d "%WT%" || exit /b 1
 git log -1 --oneline
 
-echo === [2/7] Backend tests
-cd /d "%WT%\backend" || exit /b 1
-"%PY%" -m pytest tests -q -p no:cacheprovider || exit /b 1
+rem What changed since the last successful build here (git tree hashes).
+for /f %%h in ('git rev-parse HEAD:backend') do set "BACKEND_TREE=%%h"
+for /f %%h in ('git rev-parse HEAD:desktop/src') do set "SRC_TREE=%%h"
+for /f %%h in ('git rev-parse HEAD:desktop/tests') do set "TESTS_TREE=%%h"
+set "FRONTEND_TREE=%SRC_TREE%-%TESTS_TREE%"
+set "LAST_BACKEND="
+set "LAST_FRONTEND="
+if exist "%LAST_BACKEND_FILE%" set /p LAST_BACKEND=<"%LAST_BACKEND_FILE%"
+if exist "%LAST_FRONTEND_FILE%" set /p LAST_FRONTEND=<"%LAST_FRONTEND_FILE%"
+set "RES=%WT%\desktop\src-tauri\resources\home-media"
+set "BACKEND_SAME=0"
+if not "%FORCE%"=="1" if "%BACKEND_TREE%"=="%LAST_BACKEND%" if exist "%RES%\home-media.exe" set "BACKEND_SAME=1"
+set "FRONTEND_SAME=0"
+if not "%FORCE%"=="1" if "%FRONTEND_TREE%"=="%LAST_FRONTEND%" set "FRONTEND_SAME=1"
 
-echo === [3/7] Browser tests (desktop\tests\run_all.py)
+echo === [2/7] Backend tests (%TIME%)
+if "%BACKEND_SAME%"=="1" (
+  echo SKIPPED: backend\ is the same as the staged one; its tests passed then.
+) else (
+  cd /d "%WT%\backend" || exit /b 1
+  "%PY%" -m pytest tests -q -p no:cacheprovider || exit /b 1
+)
+
+echo === [3/7] Browser tests, desktop\tests\run_all.py (%TIME%)
 if "%SKIP_BROWSER_TESTS%"=="1" (
   echo SKIPPED: SKIP_BROWSER_TESTS=1 is set.
+) else if "%FRONTEND_SAME%"=="1" (
+  echo SKIPPED: desktop\src and desktop\tests unchanged since they last passed.
 ) else (
   "%PY%" -c "import playwright" > nul 2>&1 || (
     echo ERROR: Playwright is not installed in %REPO%\backend\.venv. Install it once:
@@ -86,28 +116,40 @@ if "%SKIP_BROWSER_TESTS%"=="1" (
     exit /b 1
   )
   "%PY%" "%WT%\desktop\tests\run_all.py" || exit /b 1
+  > "%LAST_FRONTEND_FILE%" echo %FRONTEND_TREE%
 )
 
-echo === [4/7] PyInstaller backend
-cd /d "%WT%\backend" || exit /b 1
-if exist dist\home-media rmdir /s /q dist\home-media
-"%PY%" -m PyInstaller backend.spec --noconfirm --distpath dist || exit /b 1
+echo === [4/7] PyInstaller backend (%TIME%)
+if "%BACKEND_SAME%"=="1" (
+  echo SKIPPED: backend\ unchanged; the staged backend is reused.
+) else (
+  rem Forget the staged backend until the new one is staged.
+  if exist "%LAST_BACKEND_FILE%" del "%LAST_BACKEND_FILE%"
+  cd /d "%WT%\backend" || exit /b 1
+  if exist dist\home-media rmdir /s /q dist\home-media
+  "%PY%" -m PyInstaller backend.spec --noconfirm --distpath dist || exit /b 1
+)
 
-echo === [5/7] Staging backend + mpv into resources\home-media
-set "RES=%WT%\desktop\src-tauri\resources\home-media"
-if exist "%RES%" rmdir /s /q "%RES%"
-xcopy /e /i /q /y "%WT%\backend\dist\home-media" "%RES%" > nul || exit /b 1
+echo === [5/7] Staging backend + mpv into resources\home-media (%TIME%)
+if "%BACKEND_SAME%"=="1" (
+  echo SKIPPED: already staged.
+) else (
+  if exist "%RES%" rmdir /s /q "%RES%"
+  xcopy /e /i /q /y "%WT%\backend\dist\home-media" "%RES%" > nul || exit /b 1
+  rem The backend in resources\ is now this tree's, and its tests passed.
+  > "%LAST_BACKEND_FILE%" echo %BACKEND_TREE%
+)
 if exist "%MPV_SOURCE%" (copy /y "%MPV_SOURCE%" "%RES%\mpv.exe" > nul) else (echo WARNING: %MPV_SOURCE% not found - no bundled mpv)
 
-echo === [6/7] Frontend (src -^> dist)
+echo === [6/7] Frontend, src -^> dist (%TIME%)
 cd /d "%WT%\desktop" || exit /b 1
 call npm run build || exit /b 1
 
-echo === [7/7] Tauri build (first build in a new worktree compiles all Rust crates)
+echo === [7/7] Tauri build, the first in a new worktree compiles all Rust crates (%TIME%)
 call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" > nul || exit /b 1
 cd /d "%WT%\desktop\src-tauri" || exit /b 1
-call npx --yes @tauri-apps/cli@2 build
+call npx --yes @tauri-apps/cli@2 build || exit /b 1
 if not exist "%WT%\desktop\src-tauri\target\release\desktop.exe" exit /b 1
 echo.
-echo Built: %WT%\desktop\src-tauri\target\release\desktop.exe
+echo Built: %WT%\desktop\src-tauri\target\release\desktop.exe (%TIME%)
 exit /b 0

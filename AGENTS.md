@@ -97,6 +97,12 @@ Playback design and the Kodi comparison: docs/playback-smoothness.md.
    the backend and browser tests first). Run it from the main checkout,
    never from C:\ai\repos\home-media-test: the checkout in step 1 would
    replace the running script (it now refuses). build-tauri.bat only builds the main checkout.
+   It skips what hasn't changed: the backend tests, PyInstaller and staging
+   when backend/ is the tree already staged in the worktree, and the browser
+   tests when desktop/src and desktop/tests last passed as they are (tree
+   hashes in %TEMP%\home-media-build-test.backend/.frontend). `set FORCE=1`
+   runs every step. run_all.py runs the browser tests 4 at a time
+   (HM_TEST_JOBS=1 runs them one by one).
 3. The user tests the build on the dev PC. Close Home Media and any dev
    uvicorn first.
 4. Open the PR only after the user confirms, with the results in it.
