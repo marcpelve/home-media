@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 import sys
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -175,6 +176,31 @@ MIN_QUALITY_RANK = _QUALITY_RANK["1080p"]
 MIN_SEEDERS = 10
 
 
+_providers: list | None = None
+_providers_lock = threading.Lock()
+
+
+def _provider_list() -> list:
+    """The enabled providers, loaded once per process.
+
+    cocoscrapers.sources() re-runs every provider module (load_module) on each
+    call. With the v0.3.0 prefetch that means every title page visited, and a
+    re-run can swap a module's globals while another scrape's threads are
+    still using them. The enabled set comes from kodi_stub's fixed defaults,
+    so it can't change while the app runs. An empty list (sources() failed)
+    isn't kept, so the next scrape tries again.
+    """
+    global _providers
+    if _providers is None:
+        with _providers_lock:
+            if _providers is None:
+                found = cocoscrapers.sources(ret_all=False)
+                if not found:
+                    return []
+                _providers = found
+    return _providers
+
+
 def scrape(data: dict) -> list[dict]:
     """Run all enabled Cocoscrapers sources and return a ranked source list.
 
@@ -185,7 +211,7 @@ def scrape(data: dict) -> list[dict]:
     capability labels parsed from the release name (Dolby Vision, HDR10, HEVC,
     BluRay, ...).
     """
-    source_list = cocoscrapers.sources(ret_all=False)
+    source_list = _provider_list()
 
     best_by_hash: dict[str, dict] = {}
     with ThreadPoolExecutor(max_workers=max(1, len(source_list))) as pool:

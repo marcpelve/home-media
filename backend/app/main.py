@@ -20,6 +20,7 @@ from fastapi.responses import JSONResponse
 from app.config import load_config
 from app.db import init_db
 from app.drive_auth import make_cloud_backend
+from app import memtrace
 from app.sync import BUSY, ProgressPusher, run_full_sync, startup_pull
 from app.tmdb import TmdbClient
 from app.torbox import TorboxClient
@@ -180,6 +181,8 @@ async def lifespan(app: FastAPI):
     # Always started: the loop builds a fresh backend each iteration, so a
     # Drive connection made after startup is picked up on the next tick.
     cloud_task = asyncio.create_task(_cloud_sync_loop(app))
+    # Opt-in (HM_TRACEMALLOC=1): top allocation sites to backend.log.
+    memtrace_task = asyncio.create_task(memtrace.run()) if memtrace.start() else None
     try:
         async with (
             app.state.tmdb_client,
@@ -196,6 +199,8 @@ async def lifespan(app: FastAPI):
         await app.state.pusher.flush()
         cloud_task.cancel()
         startup_task.cancel()
+        if memtrace_task:
+            memtrace_task.cancel()
     app.state.mpv.stop()
 
 

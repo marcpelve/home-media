@@ -241,6 +241,37 @@ class TestCocoDriverBuildData:
         assert _parse_capabilities(".some.obscure.release.", "") == []
 
 
+@pytest.fixture(autouse=True)
+def _fresh_provider_list():
+    # scrape() loads the provider list once per process; each test patches
+    # cocoscrapers.sources() with its own list.
+    import app.coco_driver as cd
+    cd._providers = None
+    yield
+    cd._providers = None
+
+
+class TestProviderList:
+    def test_providers_load_once(self):
+        from app.coco_driver import scrape, build_movie_data
+
+        class Src:
+            def sources(self, data, host):
+                return []
+        with patch("app.coco_driver.cocoscrapers.sources",
+                   return_value=[("one", Src)]) as m:
+            for _ in range(3):
+                scrape(build_movie_data("Movie", "2020", "tt1"))
+        assert m.call_count == 1
+
+    def test_an_empty_list_is_tried_again(self):
+        from app.coco_driver import scrape, build_movie_data
+        with patch("app.coco_driver.cocoscrapers.sources", return_value=[]) as m:
+            scrape(build_movie_data("Movie", "2020", "tt1"))
+            scrape(build_movie_data("Movie", "2020", "tt1"))
+        assert m.call_count == 2
+
+
 class TestCocoDriverScrape:
     """Test scrape() with a mocked cocoscrapers.sources()."""
 
