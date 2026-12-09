@@ -8,6 +8,8 @@ What it checks:
 - After progress changes (progressChanged), the cards are asked again and
   updated in place.
 - Search results are decorated too.
+- Library cards are decorated too (v0.4.0), and the library title page shows
+  a bar per episode from its own position.
 
 Fully faked: every backend call is answered in the browser and the Tauri
 bridge is a stub, so no backend, DB or keys are needed.
@@ -38,6 +40,21 @@ POPULAR = {
     "tv": [{"id": 79744, "name": "The Rookie", "poster_path": "/c.jpg"},
            {"id": 8, "name": "Done Show", "poster_path": "/d.jpg"}],
 }
+
+
+# Shaped like GET /library (backend/app/library.py).
+LIBRARY = [
+    {"tmdb_id": 79744, "type": "tv", "title": "The Rookie", "poster_path": "/c.jpg",
+     "file_count": 2, "episodes": [
+         {"season": 1, "episode": 1, "completed": True, "position_ms": 0, "duration_ms": 0},
+         {"season": 1, "episode": 2, "completed": False, "position_ms": 600000,
+          "duration_ms": 2400000},
+         {"season": 1, "episode": 3, "completed": False, "position_ms": 0, "duration_ms": 0}]},
+    {"tmdb_id": 7, "type": "movie", "title": "Unwatched Film", "poster_path": "/b.jpg",
+     "file_count": 1, "episodes": [
+         {"season": None, "episode": None, "completed": False, "position_ms": 0,
+          "duration_ms": 0}]},
+]
 
 
 def check(name, ok, detail=""):
@@ -79,6 +96,8 @@ class Fake:
             return r.fulfill(json={"movie": [], "show": []})
         if path == "/tmdb/search":
             return r.fulfill(json={"movie": [POPULAR["movie"][0]], "tv": [POPULAR["tv"][1]]})
+        if path == "/library":
+            return r.fulfill(json={"titles": LIBRARY})
         if path == "/sync/startup":
             return r.fulfill(json={"done": True, "changed": 0})
         return r.fulfill(json={})
@@ -89,9 +108,10 @@ class Fake:
 
 def card_state(page):
     return page.evaluate("""() => Object.fromEntries([...document.querySelectorAll('#app .card')]
-        .filter(c => c._item).map(c => {
+        .filter(c => c._item || c._statusItem).map(c => {
+            const it = c._item || c._statusItem;
             const fill = c.querySelector('.card-progress > i');
-            return [c._item.type + ':' + c._item.id, {
+            return [it.type + ':' + it.id, {
                 bar: fill ? fill.style.width : null,
                 check: !!c.querySelector('.card-check'),
             }];
@@ -154,6 +174,26 @@ def main():
               and st.get("movie:79744") == {"bar": "100%", "check": True}, st)
         check("search reused the answers (no new request)",
               len(fake.status_posts()) == 2, len(fake.status_posts()))
+
+        # Library cards.
+        page.evaluate("navPush('library', {})")
+        page.wait_for_selector("#app .grid .card .card-progress", timeout=5000)
+        page.wait_for_timeout(100)
+        st = card_state(page)
+        check("library show card has its bar",
+              st.get("tv:79744") == {"bar": "50%", "check": False}, st.get("tv:79744"))
+        check("library card with nothing watched has none",
+              st.get("movie:7") == {"bar": None, "check": False}, st.get("movie:7"))
+        check("library trash button still there",
+              page.locator("#app .grid .card .lib-trash").count() == 2)
+
+        # Library title page: a bar per episode with progress.
+        page.evaluate("navPush('librarytitle', {id: 79744, type: 'tv'})")
+        page.wait_for_selector("#app .ep-row", timeout=5000)
+        bars = page.evaluate("""() => [...document.querySelectorAll('#app .ep-row')]
+            .map(r => { const i = r.querySelector('.lib-ep-progress > i');
+                        return i ? i.style.width : null; })""")
+        check("episode bars: done, quarter, none", bars == ["100%", "25%", None], bars)
         browser.close()
 
     failed = [r for r in results if not r[1]]

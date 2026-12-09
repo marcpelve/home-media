@@ -237,3 +237,36 @@ def test_subtitles_are_chosen_once_after_the_first_frame(tmp_path):
         _tick(w, EP)
     assert asked == [["en"]]
     w.end(save=False)
+
+
+def test_a_rewatch_is_in_progress_again_once_it_gets_going(tmp_path):
+    """The user, 2026-12-09: rewatching something watched kept it "watched",
+    so stopping halfway lost the place and cards showed it finished. After
+    REWATCH_RESET_MS of playing it's in progress again; at the end it's
+    watched again."""
+    w, mpv, pusher, db = _setup(tmp_path)
+    watch.upsert_progress(db, MOVIE.title_id, 7000_000, 7200_000, completed=True,
+                          media_type="movie")
+    w.start(MOVIE)
+    mpv.push(time_pos=30.0, duration=7200.0)  # a peek: still watched
+    _tick(w, MOVIE)
+    assert _progress(db, MOVIE)["completed"] == 1
+    mpv.push(time_pos=130.0, duration=7200.0)  # really rewatching
+    _tick(w, MOVIE)
+    row = _progress(db, MOVIE)
+    assert (row["completed"], row["position_ms"]) == (0, 130000)
+    mpv.push(time_pos=6600.0, duration=7200.0)  # reaches the end again
+    _tick(w, MOVIE)
+    assert _progress(db, MOVIE)["completed"] == 1
+    w.end(save=False)
+
+
+def test_a_first_watch_never_restarts_and_completed_stays_monotonic(tmp_path):
+    w, mpv, _, db = _setup(tmp_path)
+    w.start(MOVIE)
+    mpv.push(time_pos=6600.0, duration=7200.0)
+    _tick(w, MOVIE)
+    mpv.push(time_pos=300.0, duration=7200.0)  # seek back in the same session
+    _tick(w, MOVIE)
+    assert _progress(db, MOVIE)["completed"] == 1
+    w.end(save=False)

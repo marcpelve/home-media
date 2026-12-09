@@ -1,7 +1,7 @@
 """Headless browser test of the downloads and library UI (seasons, reasons).
 
 What it checks: the Downloads screen's Failed list shows why a download
-failed; starting a download sends the season along with the episode; the
+failed, with one Clear all however often it refreshes; starting a download sends the season along with the episode; the
 library title page labels episodes "S1 E3" (and "Episode 4" when the season
 is unknown); removing an episode deletes by season and episode.
 
@@ -109,6 +109,10 @@ def main():
         check("failed list shows the reason", err.strip() == "Disk full", err)
         name = page.text_content(".dl-item-failed .dl-name") or ""
         check("failed row named by its file", name.strip() == "Show S02E05.mkv", name)
+        # The list refreshes every 3 s: still one Clear all after two refreshes.
+        page.wait_for_timeout(6500)
+        n_clear = page.locator(".dl-failed-header .dl-clear-all").count()
+        check("one Clear all after refreshes", n_clear == 1, n_clear)
         page.close()
 
         # Starting a download sends the season.

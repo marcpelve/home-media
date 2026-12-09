@@ -270,6 +270,18 @@ body.full-hero main { padding-top: 8px; }
 .ep-picker { margin: 18px 0 14px; position: relative; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .ep-picker .btn { margin-top: 0; }
 .ep-picker .btn-row { margin-top: 0; }
+/* Download / Watched groups: a button that opens its choices beside it. */
+.btn-group { display: inline-flex; align-items: center; gap: 6px; }
+.btn-group .group-items { display: none; gap: 6px; }
+.btn-group.open .group-items { display: inline-flex; }
+.btn-group .group-toggle::after { content: " \25B8"; font-size: 12px; }
+.btn-group.open .group-toggle::after { content: " \25C2"; }
+.btn-group.open .group-toggle { color: var(--text); }
+.btn-group .group-item { padding: 12px 18px; }
+/* The season's own name over its episodes (anime layouts, named seasons). */
+.season-head:not(:empty) { margin: 4px 0 12px; }
+.season-head-name { font-size: 18px; font-weight: 700; }
+.season-head-sub { font-size: 13px; color: var(--muted); margin-top: 2px; }
 .season-btn {
   display: inline-flex;
   align-items: center;
@@ -894,6 +906,9 @@ select.focused { outline: 2px solid #fff; outline-offset: 2px; }
 .card:hover .lib-trash,
 .lib-trash:focus { opacity: 1; }
 .lib-trash:hover { color: #ff5b64; background: rgba(11, 11, 15, 0.9); }
+.lib-ep-progress { width: 80px; margin-top: 0; flex: none; }
+.dl-season-sum { font-size: 13px; margin-top: 8px; }
+.dl-seasons:not(:empty) { margin-bottom: 10px; }
 .ep-trash {
   width: 30px;
   height: 30px;

@@ -36,6 +36,11 @@ log = logging.getLogger("app.playback")
 POLL_S = 2.0
 SAVE_EVERY_S = 10.0
 COMPLETE_FRACTION = 0.90
+# Playing something already watched (it starts from the beginning) turns it
+# back into "in progress" once this much has played, so a rewatch stopped
+# halfway resumes there and shows its own progress (the user, 2026-12-09).
+# Opening it for a moment to check a scene doesn't un-watch it.
+REWATCH_RESET_MS = 120_000
 # A file that never starts playing: mpv goes back to idle after a failed
 # load. Before giving up on a silent load (no end-file error seen), wait this
 # long, since slow remote streams can take a while to open.
@@ -83,6 +88,7 @@ class PlaybackWatcher:
         self._hdr_checked = False
         self._slang: list[str] = []
         self._display: str | None = None
+        self._rewatch = False
         self._subs_checked = True
         self._hdr_tries = 0
 
@@ -131,6 +137,7 @@ class PlaybackWatcher:
             self._hdr_tries = 0
             self._slang = list(slang or [])
             self._display = display
+            self._rewatch = self._was_watched(session)
             self._subs_checked = not self._slang
             stop_evt = threading.Event()
             self._stop_evt = stop_evt
@@ -260,6 +267,14 @@ class PlaybackWatcher:
         except Exception as e:  # never let HDR break progress tracking
             log.warning("hdr check failed: %s", e)
 
+    def _was_watched(self, session: PlaybackSession) -> bool:
+        try:
+            row = watch.get_progress(self._db_path, session.title_id, session.season,
+                                     session.episode, session.type)
+        except Exception:
+            return False
+        return bool(row and row.get("completed"))
+
     def _save(self, session: PlaybackSession, final: bool = False) -> None:
         pos = self._last_pos
         if not pos or pos.get("time_pos") is None:
@@ -268,15 +283,19 @@ class PlaybackWatcher:
         duration_ms = int((pos.get("duration") or 0) * 1000)
         # Unknown duration (a stalled stream): never mark watched.
         completed = duration_ms > 0 and position_ms >= COMPLETE_FRACTION * duration_ms
+        restart = self._rewatch and not completed and position_ms >= REWATCH_RESET_MS
         try:
             row = watch.upsert_progress(
                 self._db_path, session.title_id, position_ms, duration_ms,
                 completed=completed, season=session.season,
-                episode=session.episode, media_type=session.type,
+                episode=session.episode, media_type=session.type, restart=restart,
             )
         except Exception as e:
             log.warning("saving progress for %s failed: %s", _describe(session), e)
             return
+        if restart:
+            self._rewatch = False
+            log.info("rewatch: %s is in progress again", _describe(session))
         self._last_saved_pos = pos["time_pos"]
         log.debug("saved %s pos=%.0fs/%.0fs", _describe(session),
                   pos["time_pos"], pos.get("duration") or 0)

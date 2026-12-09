@@ -9,7 +9,14 @@ and Season 2 (S1E26-37). What it checks:
   Season 2, E2), and the Play button says so;
 - Season 2's cards are E1-E12, and their progress comes from TMDB season 1;
 - playing a card asks for sources with TMDB's numbers (S1E26);
-- "Mark season watched" on Season 2 marks only its aired episodes, S1E26-34;
+- Blue Box's group names its seasons only "Season N", so there is no
+  subtitle or heading; Mob Psycho 100's TMDB seasons have their own names
+  ("Mob Psycho II"), shown under "Season 2" in the list and as a heading
+  over its episodes with the aired count and year (plan B);
+- Watched > "Season 2" marks only its aired episodes, S1E26-34;
+- "Download season 2" (episode menu, v0.4.0) sends Season 2's aired
+  episodes with TMDB's numbers and the numbers shown, after a confirm; the
+  Downloads page shows the job, its failures and a Stop button;
 - the Season layout choice saves "tmdb" and redraws with TMDB's one season.
 A non-anime show (no layout) is covered by the other detail-page tests.
 
@@ -47,7 +54,9 @@ LAYOUT = {
     "group_id": "g-seasons", "group_name": "Seasons",
     "seasons": [
         {"n": 1, "name": "Season 1", "episodes": [ep(1, e, e) for e in range(1, 26)]},
-        {"n": 2, "name": "Second Summer", "episodes": [ep(2, e, 25 + e) for e in range(1, 13)]},
+        # TMDB's "Seasons" group names them just "Season 1" / "Season 2"
+        # (scripts/anime_survey.py, 2026-12-09).
+        {"n": 2, "name": "Season 2", "episodes": [ep(2, e, 25 + e) for e in range(1, 13)]},
     ],
 }
 BASE = {
@@ -62,6 +71,19 @@ TITLE = dict(BASE, layout=LAYOUT, layout_choice="auto", layout_choices=[
 ])
 
 
+# Mob Psycho 100 as TMDB has it (scripts/anime_survey.py, 2026-12-09): its
+# own seasons carry names and it has no "Seasons" group, so no layout.
+MOB = {
+    "id": 67075, "name": "Mob Psycho 100", "_type": "tv", "overview": "",
+    "genres": [{"id": 16, "name": "Animation"}],
+    "seasons": [{"season_number": 0, "name": "Specials", "episode_count": 9, "air_date": "2016-09-28"},
+                {"season_number": 1, "name": "Mob Psycho", "episode_count": 12, "air_date": "2016-07-12"},
+                {"season_number": 2, "name": "Mob Psycho II", "episode_count": 13, "air_date": "2019-01-07"},
+                {"season_number": 3, "name": "Mob Psycho III", "episode_count": 12, "air_date": "2022-10-06"}],
+    "last_episode_to_air": {"season_number": 3, "episode_number": 12},
+}
+
+
 def check(name, ok, detail=""):
     results.append((name, bool(ok), detail))
     print(("PASS " if ok else "FAIL ") + name + (f"  [{detail}]" if detail else ""))
@@ -70,6 +92,7 @@ def check(name, ok, detail=""):
 class Fake:
     def __init__(self):
         self.calls = []
+        self.seasons = []  # GET /downloads "seasons" (app/season_downloads.py)
 
     def posts(self, path):
         return [c[2] for c in self.calls if c[0] in ("POST", "PUT") and c[1] == path]
@@ -86,6 +109,16 @@ class Fake:
         self.calls.append((method, path, body))
         if path == "/tmdb/title/207347":
             return r.fulfill(json=TITLE)
+        if path == "/tmdb/title/67075":
+            return r.fulfill(json=MOB)
+        if path.startswith("/tmdb/season/67075/"):
+            n = int(path.rsplit("/", 1)[1])
+            count = {1: 12, 2: 13, 3: 12}.get(n, 0)
+            return r.fulfill(json={"episodes": [
+                {"episode_number": e, "name": f"Episode {e}", "air_date": "2019-01-07"}
+                for e in range(1, count + 1)]})
+        if path == "/watch/progress/67075":
+            return r.fulfill(json={"season": 2, "episode": 1})
         if path == "/tmdb/layout/207347":
             return r.fulfill(json={"layout": None, "layout_choice": body.get("choice"),
                                    "layout_choices": TITLE["layout_choices"]})
@@ -111,8 +144,13 @@ class Fake:
             return r.fulfill(json={"items": []})
         if path in ("/tmdb/popular", "/tmdb/latest"):
             return r.fulfill(json={"movie": [], "tv": []})
+        if path == "/downloads/season" and method == "POST":
+            return r.fulfill(json={"id": 1, "status": "running"})
+        if path.startswith("/downloads/season/") and method == "DELETE":
+            self.seasons = []
+            return r.fulfill(json={"deleted": 1})
         if path == "/downloads":
-            return r.fulfill(json={"downloads": []})
+            return r.fulfill(json={"downloads": [], "seasons": self.seasons})
         return r.fulfill(json={})
 
 
@@ -139,12 +177,14 @@ def main():
         items = season_items(page)
         check("two real seasons listed",
               [(i["n"], i["text"]) for i in items] == [("1", "Season 1"), ("2", "Season 2")], items)
-        check("a season's own name only when it says more",
-              [i["sub"] for i in items] == ["", "Second Summer"], items)
+        check("no own name when the group only says \"Season N\"",
+              [i["sub"] for i in items] == ["", ""], items)
         check("opens on the episode the user is on, as shown",
               page.inner_text(".ep-picker .season-btn") == "Season 2"
               and page.inner_text(".play-btn") == "Play S2 E2",
               (page.inner_text(".ep-picker .season-btn"), page.inner_text(".play-btn")))
+        head = page.inner_text(".season-head")
+        check("no heading over the episodes either", head == "", head)
         labels = page.eval_on_selector_all(".ep-card .ep-name", "els => els.map(e => e.textContent)")
         check("Season 2 has E1-E12", len(labels) == 12 and labels[0].startswith("E1 ")
               and labels[-1].startswith("E12 "), labels[:2])
@@ -170,13 +210,56 @@ def main():
             page.wait_for_selector(".ep-card")
 
         # Mark season watched (Season 2): only its aired episodes, TMDB numbers.
-        page.evaluate("""() => [...document.querySelectorAll('.btn')]
-            .find(b => /season watched/.test(b.textContent)).click()""")
+        page.click(".ep-picker .group-toggle:has-text('Watched')")
+        page.click(".ep-picker .btn-group.open .group-item:has-text('Season 2')")
         page.wait_for_timeout(500)
         marks = fake.posts("/watch/complete")
         check("Mark season watched marks TMDB S1E27-34 (E26 already watched)",
               marks and marks[-1].get("season") == 1
               and marks[-1].get("episodes") == list(range(27, 35)), marks[-1:] if marks else marks)
+
+        # Download season 2: its aired episodes (S1E26-34), both numberings.
+        dialogs = []
+        page.on("dialog", lambda d: (dialogs.append(d.message), d.accept()))
+        page.locator(".ep-card[data-ep='3']").click(button="right")
+        page.wait_for_function("() => { const m = document.querySelector('.ctx-menu'); "
+                               "return m && !m.textContent.includes('Loading'); }", timeout=5000)
+        page.locator(".ctx-menu .ctx-item", has_text="Download season 2").first.click()
+        for _ in range(50):
+            if fake.posts("/downloads/season"):
+                break
+            page.wait_for_timeout(100)
+        sent = fake.posts("/downloads/season")
+        body = sent[-1] if sent else {}
+        check("asked first, with the episode count",
+              dialogs and "Season 2 (9 episodes)" in dialogs[-1], dialogs)
+        check("season download sends TMDB S1E26-34 shown as S2E1-9",
+              body.get("title_id") == 207347 and body.get("label") == "Season 2"
+              and body.get("episodes") == [{"season": 1, "episode": 25 + e, "display_season": 2,
+                                            "display_episode": e} for e in range(1, 10)],
+              body)
+
+        # The Downloads page shows the job.
+        fake.seasons = [{"id": 1, "title_id": 207347, "title": "Blue Box", "label": "Season 2",
+                         "total": 9, "started": 3, "skipped": 1,
+                         "failed": [{"episode": "S02E03", "error": "No sources found."}],
+                         "current": "S02E06: finding sources", "status": "running"}]
+        page.evaluate("() => navPush('downloads', {})")
+        page.wait_for_selector(".dl-season")
+        text = page.inner_text(".dl-season")
+        check("Downloads shows the season job",
+              "Blue Box \u00b7 Season 2" in text and "S02E06: finding sources" in text
+              and "3 of 9 episodes started" in text and "1 already downloaded" in text
+              and "S02E03: No sources found." in text, text)
+        check("its bar: handled of total",
+              page.eval_on_selector(".dl-season .dl-progress", "e => e.style.width") == "56%")
+        page.click(".dl-season .dl-cancel:has-text('Stop')")
+        page.wait_for_function("() => !document.querySelector('.dl-season')", timeout=5000)
+        check("Stop asks the backend", any(c[0] == "DELETE" and c[1] == "/downloads/season/1"
+                                           for c in fake.calls))
+        page.evaluate("() => navPush('detail', { id: 207347, type: 'tv' })")
+        page.wait_for_selector(".ep-card")
+        page.wait_for_timeout(300)
 
         # Season layout choice -> TMDB order.
         check("Season layout choice shown", page.query_selector("#layout-choice") is not None)
@@ -187,10 +270,25 @@ def main():
                                "document.querySelectorAll('.ep-card').length === 37", timeout=5000)
         check("choice saved as tmdb", fake.posts("/tmdb/layout/207347")[-1:] == [{"choice": "tmdb"}],
               fake.posts("/tmdb/layout/207347"))
+        check("no season name heading for a plain Season 1",
+              page.inner_text(".season-head") == "", page.inner_text(".season-head"))
         items = season_items(page)
         check("TMDB order: one season of 37", [i["n"] for i in items] == ["1"]
               and page.inner_text(".play-btn") == "Play S1 E27",
               (items, page.inner_text(".play-btn")))
+
+        # A show whose TMDB seasons have their own names.
+        page.evaluate("() => navPush('detail', { id: 67075, type: 'tv' })")
+        page.wait_for_function("document.querySelector('.ep-picker .season-btn') && "
+                               "document.querySelector('.ep-picker .season-btn').textContent === 'Season 2'",
+                               timeout=5000)
+        page.wait_for_selector(".ep-card")
+        items = season_items(page)
+        check("TMDB season names under Season N",
+              [i["sub"] for i in items] == ["Mob Psycho", "Mob Psycho II", "Mob Psycho III"], items)
+        head = page.inner_text(".season-head")
+        check("named season: heading with count and year",
+              head.split("\n") == ["Mob Psycho II", "13 episodes \u00b7 2019"], head)
         browser.close()
 
     failed = [r for r in results if not r[1]]

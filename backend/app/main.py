@@ -25,6 +25,7 @@ from app.sync import BUSY, ProgressPusher, run_full_sync, startup_pull
 from app.tmdb import TmdbClient
 from app.torbox import TorboxClient
 from app.downloads import DownloadManager
+from app.season_downloads import SeasonJobs
 from app.mpv import MpvClient
 from app.hdr import HdrSwitcher, default_api
 from app.playback import PlaybackWatcher
@@ -143,6 +144,8 @@ async def lifespan(app: FastAPI):
         db_path=_config.db_path, dest_dir=_config.download_dir
     )
     app.state.downloads.reset_interrupted()
+    # Whole-season downloads (v0.4.0), stopped before the manager closes.
+    app.state.season_jobs = SeasonJobs(app.state.downloads)
     # Local DB path for routers that persist (e.g. watch progress).
     app.state.db_path = _config.db_path
     # Download + poster dirs for the /config router (readout + clear cache).
@@ -200,6 +203,7 @@ async def lifespan(app: FastAPI):
             app.state.tmdb_client,
             app.state.torbox_client,
             app.state.downloads,
+            app.state.season_jobs,
             app.state.trakt,
         ):
             yield

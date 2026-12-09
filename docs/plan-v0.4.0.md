@@ -220,6 +220,56 @@ mapping download:
   "prefer original audio" off), and otherwise sinks dub-only releases.
 B4 (file picking in packs) is in `torbox.pick_file`.
 
+## D. Round 3 (2026-12-09)
+Picked by the user from a list of improvements:
+- **Rewatch resets progress.** Playing something already watched puts it
+  back in progress once you're 2 minutes in (`REWATCH_RESET_MS`,
+  `watch.upsert_progress(restart=True)`).
+- **Faster test builds.** build-test.bat skips the backend tests,
+  PyInstaller and staging when backend/ is the tree already staged, and the
+  browser tests when desktop/src and desktop/tests last passed unchanged
+  (git tree hashes in %TEMP%); `FORCE=1` runs everything. run_all.py runs
+  the browser tests 4 at a time (66 s instead of ~165 s).
+- **Library cards show progress**, like Home and search cards; the library
+  title page shows a bar per episode.
+- **Download season** (episode menu): the top source of each aired episode,
+  like one-click Download. A backend job (`app/season_downloads.py`,
+  `POST /downloads/season`) finds and starts each episode; it skips
+  episodes already downloaded or downloading, keeps at most two downloads
+  running (it resolves an episode only when a slot is free, so the link is
+  fresh), and tries up to three sources per episode. Jobs live in memory:
+  quitting stops one, and running it again picks up where it stopped. The
+  Downloads page shows each job with its failures, and Stop / Dismiss.
+  First test (The Apothecary Diaries S3, 10 episodes): 9 downloaded; E01's
+  download got an HTTP 400 a second after its torrent was added to TorBox,
+  and E10's lookup found nothing because every provider timed out while
+  two downloads (~110 MB/s together) took the bandwidth. So once its
+  downloads are done, a job now tries every episode that isn't there once
+  more, and a download's HTTP error body goes to backend.log.
+- **Picker row** (the user found it crowded): Play, Sources, then two
+  groups that open their choices beside them: Download (this episode, the
+  season) and Watched (the season, the show). The "Mark episode watched"
+  button is gone (it is in the episode's menu): it acted on whichever card
+  the mouse last crossed on the way up. Episode cards are now selected
+  only after the mouse rests on one for 250 ms, and Play's label follows
+  the selection (it kept the episode the page opened on).
+- **Season name** (plan B, approved): a heading over the episodes with the
+  season's own name, its aired episode count and year, only when the name
+  says more than "Season N" (anime layouts, and TMDB's named seasons).
+- run_all.py runs a test that failed in the parallel run again on its own
+  (smoke_context_menu timed out on the dev PC with four browsers at once).
+
+### Decided for later releases (2026-12-09)
+- **0.5.0, play next and skip intro:** a bundled mpv Lua script draws the
+  buttons and talks to the backend over the IPC pipe. Auto-play on by
+  default, a 10 s countdown in the credits, "Still watching?" after 2
+  episodes in a row. Next button at the credits chapter or 90%, prefetch
+  at 85%, HDR kept only when the next file is HDR too, pressing Next marks
+  the episode watched. Skip intro only when its times are known (chapters;
+  AniSkip for anime, to be probed).
+- **0.6.0, refactor and workflow:** tests in GitHub Actions, main.js split
+  into files by area, other code and workflow cleanups.
+
 ## C. Other improvements (candidates; the user picks)
 - Review 2026-12-08 §6 (S): quitting gives up before the backend stops
   waiting (`leave_sync` timeout below the frontend's 15 s).
