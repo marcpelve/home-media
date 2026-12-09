@@ -1016,3 +1016,12 @@ select.focused { outline: 2px solid #fff; outline-offset: 2px; }
   z-index: 2;
 }
 @keyframes hold-fill { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+
+/* An anime season's own name under "Season N" in the season list (v0.4.0). */
+.season-item .season-sub {
+  display: block;
+  font-size: 12px;
+  font-weight: 400;
+  opacity: 0.7;
+  margin-top: 2px;
+}

@@ -53,6 +53,20 @@ _config = load_config()
 CLOUD_SYNC_INTERVAL_S = 300
 
 
+def _log_loop_sync(result: dict) -> None:
+    """One loop sync's outcome. Per-title push/pull failures come back in
+    result["error"] rather than raising, so without this a title that keeps
+    failing (a bad doc, a Drive quota) was silent (review 2026-12-08 §9).
+    Clean runs aren't logged: every 5 minutes would drown the file."""
+    error = result.get("error")
+    if error == BUSY:
+        # Sync now or a quit sync is running; the next tick catches up.
+        log.debug("cloud sync tick skipped: %s", BUSY)
+    elif error:
+        log.warning("sync (loop): pushed=%s pulled=%s error=%s",
+                    result.get("pushed", 0), result.get("pulled", 0), error)
+
+
 async def _cloud_sync_loop(app: FastAPI) -> None:
     """Periodic full cloud sync (push + pull); failures are logged, never
     fatal.
@@ -72,9 +86,7 @@ async def _cloud_sync_loop(app: FastAPI) -> None:
                 continue
             result = await asyncio.to_thread(
                 run_full_sync, backend, app.state.db_path, False)
-            if result.get("error") == BUSY:
-                # Sync now or a quit sync is running; the next tick catches up.
-                log.debug("cloud sync tick skipped: %s", BUSY)
+            _log_loop_sync(result)
         except Exception as e:
             # Must never escape: an exception here ends the task, and cloud
             # sync would silently stop for the rest of the session.

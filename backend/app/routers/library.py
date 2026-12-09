@@ -15,7 +15,7 @@ import time
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel
 
-from app import watch
+from app import seasons, watch
 from app.sync import normalize_ts, push_key_for
 from app.title_identity import TYPES, resolve_type_db
 
@@ -193,6 +193,17 @@ async def continue_watching(db_path: str, client, concurrency: int = CW_CONCURRE
 
     details_list = await asyncio.gather(*(lookup(t, m) for t, m, _, _ in candidates))
 
+    # Anime with a season layout (v0.4.0): the cards' labels use its numbers.
+    # Only anime look anything up (cached episode groups).
+    async def layout_for(title_id, media_type, details):
+        if details is None or media_type != "tv" or not seasons.is_anime(details):
+            return None
+        async with gate:
+            return (await seasons.season_layout(client, db_path, details))["layout"]
+
+    layouts = await asyncio.gather(*(layout_for(t, m, det) for (t, m, _, _), det
+                                     in zip(candidates, details_list)))
+
     # Pass 3: the cards, in pass-1 order, then sorted.
     items = []
     for (title_id, media_type, resume, next_up), details in zip(candidates, details_list):
@@ -227,12 +238,24 @@ async def continue_watching(db_path: str, client, concurrency: int = CW_CONCURRE
             "completed": bool(resume["completed"]),
             "updated_at": resume["updated_at"],
         })
+    for it, layout in _with_layouts(items, candidates, details_list, layouts):
+        shown = seasons.to_display(layout, it["season"], it["episode"])
+        if shown:
+            it["display_season"], it["display_episode"] = shown
     items.sort(key=lambda it: last_watched[(it["title_id"], it["type"])],
                reverse=True)
     log.info("continue watching: %d titles, %d TMDB fetches, %d ms",
              len(candidates), getattr(client, "network_fetches", 0) - fetches_before,
              (time.monotonic() - started) * 1000)
     return items
+
+
+def _with_layouts(items, candidates, details_list, layouts):
+    """(item, its title's layout) for the items that have one."""
+    by_title = {(t, m): lay for (t, m, _, _), det, lay in zip(candidates, details_list, layouts)
+                if lay}
+    return [(it, by_title[(it["title_id"], it["type"])]) for it in items
+            if (it["title_id"], it["type"]) in by_title]
 
 
 def _watched_at(row) -> str:

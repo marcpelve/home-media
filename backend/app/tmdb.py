@@ -430,6 +430,22 @@ class TmdbClient:
         tv_reviews = await _try_reviews("tv")
         return {"results": tv_reviews, "type": "tv"}
 
+    async def episode_groups_full(self, tmdb_id: int, details: dict) -> list[dict]:
+        """A show's episode groups with each group's details (sub-groups and
+        their episodes), for app.seasons. The list rarely changes
+        (TTL_DETAILS); a group's details follow the show (a day or less
+        while it airs, so new episodes appear in it)."""
+        listing = await self._fetch(f"tv/{tmdb_id}/episode_groups", TTL_DETAILS)
+        ttl = airing_ttl(details)
+        out = []
+        for g in listing.get("results") or []:
+            gid = g.get("id")
+            if not gid:
+                continue
+            detail = await self._fetch(f"tv/episode_group/{gid}", ttl)
+            out.append({**g, "groups": detail.get("groups") or []})
+        return out
+
     async def season_episodes(self, tmdb_id: int, season: int) -> dict:
         """Episodes for a season; each carries still_path, name, overview."""
         return await self._fetch(

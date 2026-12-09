@@ -266,3 +266,38 @@ def test_leave_sync_waits_for_a_running_full_sync(tmp_path):
     assert order == ["full sync done", "flush"]
     assert result["pulled"] == 0 and result["error"] is None
     assert not sync_mod._full_sync_lock.locked()
+
+
+def test_leave_sync_answers_before_the_frontend_gives_up():
+    """Review 2026-12-08 §6: a loop sync holding the lock longer than the
+    frontend's 15 s quit timeout must not keep leave_sync waiting past it.
+    The pusher still flushes."""
+    import threading
+    import time
+    from app import sync as sync_mod
+
+    assert sync_mod.LEAVE_SYNC_WAIT_S < 15
+
+    class P:
+        unsynced: set = set()
+
+        async def flush(self):
+            return 2
+
+    release = threading.Event()
+
+    def stuck_full_sync():
+        with sync_mod._full_sync_lock:
+            release.wait(5)
+
+    t = threading.Thread(target=stuck_full_sync)
+    t.start()
+    time.sleep(0.05)
+    started = time.monotonic()
+    result = asyncio.run(sync_mod.leave_sync(P(), timeout=0.3))
+    waited = time.monotonic() - started
+    release.set()
+    t.join()
+    assert result["pushed"] == 2
+    assert waited < 3, "gave up waiting at the timeout"
+    assert not sync_mod._full_sync_lock.locked()

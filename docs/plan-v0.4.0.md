@@ -205,17 +205,22 @@ no change.
 - Not planned unless asked: review §1 (tests in CI, declined 2026-12-08),
   §2 (HDR between back-to-back episodes; needs auto-play next).
 
-## Open decisions
-1. Download file and folder names for anime with a layout: display numbers
-   ("Blue Box/Season 02/Blue Box S02E01.mkv") or TMDB's ("Season 01/...
-   S01E26")? Display reads better in Explorer; it touches download naming
-   and dedupe (`backend/app/downloads.py`, `_dest_for`), so it's a
-   deliberate change either way.
-2. Season names: "Season 2" always, or the group's name when it's more than
-   that (e.g. "Culling Game Part 1")?
-3. Should a layout choice (A2) sync between the PCs from the start?
-4. Sources (B3): rank or filter by sub vs dub (Dual Audio), following the
-   Language settings?
+## Decisions (2026-12-08)
+1. Download file and folder names for anime with a layout use the real
+   numbers ("Blue Box/Season 02/Blue Box S02E01.mkv"). The rows keep TMDB's
+   season/episode for dedupe, playback and delete; two new columns
+   (display_season, display_episode) carry the real ones for names and
+   labels.
+2. Season names: "Season N", with the group's own name for the season as a
+   subtitle when it says more than that. More use of group names (e.g. in
+   the detail header) is a later, visual-only idea.
+3. The layout choice syncs between the PCs from the start (an optional
+   `season_layout` key in the title doc, newest wins; "auto" is a choice
+   too, so going back syncs).
+4. Section C for 0.4.0: review §6 and §9, and the detail page moves out of
+   main.js into detail.js as part of A3 (not the whole §7 split).
+5. Still open, for round 2: rank or filter anime sources by sub vs dub
+   (Dual Audio), following the Language settings?
 
 ## Order
 | Round | Items |

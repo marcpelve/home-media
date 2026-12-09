@@ -125,6 +125,18 @@ CREATE TABLE IF NOT EXISTS continue_hidden (
     PRIMARY KEY (title_id, type)
 );
 
+-- How an anime's seasons are shown (v0.4.0): "auto", "tmdb" or
+-- "group:<TMDB episode group id>" (app/seasons.py). Display only: progress
+-- stays in TMDB numbering. Synced via the title doc's season_layout
+-- (sync.build_title_doc / _merge_season_layout).
+CREATE TABLE IF NOT EXISTS season_layout (
+    title_id   INTEGER NOT NULL,
+    type       TEXT    NOT NULL,
+    choice     TEXT    NOT NULL,
+    chosen_at  TEXT    NOT NULL,
+    PRIMARY KEY (title_id, type)
+);
+
 CREATE TABLE IF NOT EXISTS tmdb_cache (
     path         TEXT PRIMARY KEY,
     payload      TEXT NOT NULL,
@@ -313,6 +325,12 @@ def _migrate_download_columns(conn: sqlite3.Connection) -> None:
     cols = {row[1] for row in conn.execute("PRAGMA table_info(downloads)")}
     if "error" not in cols:
         conn.execute("ALTER TABLE downloads ADD COLUMN error TEXT")
+    # v0.4.0: an anime episode's season/episode as the app shows them (its
+    # season layout), for its file name and labels. NULL: same as TMDB's.
+    # Dedupe, playback and delete keep using season/episode (TMDB's).
+    for col in ("display_season", "display_episode"):
+        if col not in cols:
+            conn.execute(f"ALTER TABLE downloads ADD COLUMN {col} INTEGER")
     if "season" in cols:
         return
     conn.execute("ALTER TABLE downloads ADD COLUMN season INTEGER")
