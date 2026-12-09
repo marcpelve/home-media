@@ -212,3 +212,23 @@ def test_continue_watching_and_downloads_use_the_real_numbers(tmp_path):
     assert (row["season"], row["episode"]) == (1, 26)
     assert (row["display_season"], row["display_episode"]) == (2, 1)
     assert row["file_path"].replace("\\", "/").endswith("Blue Box/Season 02/Blue Box S02E01.mkv")
+
+
+def test_bare_group_episodes_get_their_details_from_tmdb_seasons():
+    # The survey kept only numbers and dates; if TMDB's group episodes ever
+    # come without names/stills, they're filled from the season payloads.
+    d, groups = show("solo_leveling")
+    asked = []
+
+    class Client:
+        async def episode_groups_full(self, tmdb_id, details):
+            return groups
+
+        async def season_episodes(self, tmdb_id, season):
+            asked.append(season)
+            return {"episodes": [{"episode_number": e, "name": f"Ep {e}", "still_path": f"/s{e}.jpg"}
+                                 for e in range(1, 26)]}
+    out = asyncio.run(S.season_layout(Client(), None, d))
+    first = out["layout"]["seasons"][1]["episodes"][0]
+    assert (first["s_tmdb"], first["e_tmdb"], first["name"], first["still_path"]) == (1, 13, "Ep 13", "/s13.jpg")
+    assert asked == [1]

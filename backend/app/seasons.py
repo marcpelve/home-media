@@ -184,6 +184,21 @@ def append_missing(layout: dict, missing: list[tuple[int, int]],
         last["episodes"].append(_episode(ep, len(last["episodes"]) + 1))
 
 
+def fill_details(layout: dict, season_payloads: dict[int, dict]) -> None:
+    """Names, overviews, stills and air dates from TMDB's season payloads,
+    for a group whose episodes came without them."""
+    index = {(s, ep.get("episode_number")): ep
+             for s, payload in season_payloads.items()
+             for ep in (payload or {}).get("episodes") or []}
+    for se in layout["seasons"]:
+        for e in se["episodes"]:
+            src = index.get((e["s_tmdb"], e["e_tmdb"]))
+            if src:
+                for k in ("name", "overview", "still_path", "air_date"):
+                    if not e.get(k):
+                        e[k] = src.get(k)
+
+
 def to_display(layout: dict | None, season: int | None,
                episode: int | None) -> tuple[int, int] | None:
     """TMDB (season, episode) -> the layout's (season, episode), or None."""
@@ -255,13 +270,22 @@ async def season_layout(client, db_path: str | None, details: dict) -> dict:
         layout, missing = build_group_layout(details, group)
         if layout is None:
             return out
+        # TMDB's season payloads (cached; the detail page's TMDB-order view
+        # fetches the same ones): for aired episodes the group doesn't hold
+        # yet, and to fill names/stills if a group's episodes lack them.
+        bare = not any(e.get("name") for se in layout["seasons"] for e in se["episodes"])
+        wanted = {s for s, _ in missing}
+        if bare:
+            wanted |= {e["s_tmdb"] for se in layout["seasons"] for e in se["episodes"]}
         payloads = {}
-        for s in sorted({s for s, _ in missing}):
+        for s in sorted(wanted):
             try:
                 payloads[s] = await client.season_episodes(tmdb_id, s)
             except Exception:
                 payloads[s] = {}
         append_missing(layout, missing, payloads)
+        if bare:
+            fill_details(layout, payloads)
         out["layout"] = layout
     except Exception as e:
         log.warning("seasons: no layout for tv %s: %s", tmdb_id, e)
