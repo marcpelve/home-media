@@ -811,3 +811,79 @@ release PR #22. Differences from the plan and the new surface:
   speed in measure.ps1. Item 11 grew from a check into the HDR switching
   feature after the user's test.
 
+
+## 18. v0.3.1 and v0.4.0 (released 2026-12-08 and 2026-12-09)
+
+v0.3.1 (PRs #25-#26), as built:
+- **Faster launch:** the Drive sign-in and startup pull run in the
+  background after the backend answers (`GET /sync/startup` reports
+  done / changed; Continue Watching refreshes once if rows changed). The
+  frontend checks `/health` every 150 ms; `POST /startup-timing` logs a
+  "startup:" line.
+- **Watch status on every card:** `POST /watch/status {titles: [{id,
+  type}]}` -> per title `{frac, done}` (movie position; show watched /
+  aired regular episodes, plus `watched`, `aired`). `decorateCards` in
+  main.js draws a bar and a check after a row is drawn.
+- Providers load once per process; `HM_TRACEMALLOC=1` opt-in memory
+  tracing; measure.ps1 records `dl_mb_s`.
+
+v0.4.0 (PRs #29-#33; design and record: docs/plan-v0.4.0.md), as built:
+- **Data model:**
+  - `season_layout(title_id, type, choice, chosen_at)`: "auto", "tmdb" or
+    "group:<TMDB episode group id>". Synced in the title doc as an
+    optional `season_layout` (newest wins); `DOC_VERSION` stays 1.
+  - `downloads.display_season`, `downloads.display_episode`: an anime
+    episode's numbers as shown, for file names and labels only. Every
+    other column keeps TMDB's numbering.
+- **Backend modules:**
+  - `seasons.py`: picks a layout from TMDB's "Seasons" episode groups
+    (`is_anime`, `season_layout`, `to_display` / `to_tmdb`,
+    `episode_numbers` = tmdb / display / absolute).
+  - `anime_sources.py`: nyaa RSS (two OR queries per episode, `episode_matches`
+    on every result name, tags), merged with Cocoscrapers in
+    `routers/sources._scrape_anime`. `coco_driver.rank_sources` ranks
+    quality, then subtitles / audio by the Language settings, HDR, seeders,
+    size. Scrapes stop after 5 s (`SCRAPE_BUDGET_S`).
+  - `torbox.check_cached_many` (one request per 100 hashes);
+    `torbox.pick_file` matches anime packs by every numbering and returns
+    None when a pack lacks the episode.
+  - `season_downloads.py` (`SeasonJobs`): a job per POST /downloads/season.
+  - `display.app_monitor()`: the monitor the app window is on (HDR).
+  - `mpv.choose_full_subtitles`: full subtitles over "Signs & Songs" when
+    the audio isn't in the subtitle language.
+  - `watch.upsert_progress(restart=True)`: rewatching something watched
+    puts it back in progress after 2 minutes (`REWATCH_RESET_MS`).
+  - `sync._pull`: one future per doc read; an unread title isn't pushed,
+    and nothing is when the listing fails.
+- **API:**
+  - `GET /tmdb/title/{id}` adds `layout`, `layout_choice`,
+    `layout_choices` for anime; `PUT /tmdb/layout/{id} {choice}`.
+  - `POST /sources/resolve` takes `title_id` and `type` (anime pack
+    numbering).
+  - `POST /downloads` takes `display_season` / `display_episode`.
+  - `POST /downloads/season {title_id, title, label, episodes: [{season,
+    episode, display_season?, display_episode?}]}` starts a job;
+    `GET /downloads` lists jobs under `seasons`;
+    `DELETE /downloads/season/{id}` stops a running job or dismisses a
+    finished one.
+- **Frontend:**
+  - The detail page lives in `desktop/src/detail.js` (a classic script
+    loaded before main.js). `seasonView(d)` hides layouts from the page:
+    the season list shows real seasons (with a subtitle when the name says
+    more), and every label shows real numbers.
+  - The picker row: Season, Play (names the selected episode), Sources,
+    and two groups that open beside them, Download (this episode, the
+    season) and Watched (the season, the show). Marking one episode is in
+    its card's menu. A card is selected after the mouse rests 250 ms.
+  - A heading over the episodes with the season's own name, aired count
+    and year, when the name says more than "Season N".
+  - Library cards show watch status; the library title page shows a bar
+    per episode. The Downloads page shows season jobs (Stop / Dismiss).
+- **Tooling:** build-test.bat skips the backend tests, PyInstaller and
+  staging when backend/ is the tree already staged, and the browser tests
+  when desktop/src and desktop/tests last passed (tree hashes in %TEMP%;
+  `FORCE=1` runs all). run_all.py runs 4 tests at a time and reruns a
+  failed one alone. Scripts: `anime_survey.py`, `anime_source_probe.py`,
+  `scrape_timing.py`.
+- **Next:** 0.5.0 play next / skip intro; 0.6.0 refactor and CI (see
+  docs/plan-v0.4.0.md, "Decided for later releases").

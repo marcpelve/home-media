@@ -53,15 +53,42 @@ opens the card, when you let go of the key.
 - **Continue Watching** cards also have **Remove from Continue Watching**.
   This syncs to your other PCs through Drive; the title comes back (on every
   PC) when you watch something in it again.
-- **An episode** (on a show's page): Play, Choose source…, Download, Mark /
-  Unmark episode watched, Mark watched up to here, Mark / Unmark season
-  watched. Episode cards show the air date ("Airs Jun 3, 2026" when it hasn't
-  aired yet).
+- **An episode** (on a show's page): Play, Choose source…, Download,
+  Download season, Mark / Unmark episode watched, Mark watched up to here,
+  Mark / Unmark season watched. Episode cards show the air date ("Airs Jun 3,
+  2026" when it hasn't aired yet).
 
-The buttons on a show's page work the same way and always say what they'll
-do for the selected episode. Marking a season or show only marks episodes
-that have aired. Unmarking also resets the saved position. Changes sync to
-your other PCs through Drive.
+A show's page has Play (it names the selected episode), Sources, and two
+buttons that open their choices beside them: **Download** (this episode or
+the whole season) and **Watched** (the season or the whole show). Marking
+one episode is in that episode's menu. An episode is selected when the
+mouse rests on it for a moment, so moving up to the buttons doesn't change
+it. Marking a season or show only marks episodes that have aired.
+Unmarking also resets the saved position. Changes sync to your other PCs
+through Drive.
+
+Every poster card, in the Library too, shows how far you are: a bar (a
+movie's position, or a show's watched episodes out of those aired) and a
+check when you're done. Watching something again puts it back in progress
+once you're two minutes in.
+
+## Anime
+
+Anime that TMDB lists as one long season (Blue Box, Solo Leveling, Jujutsu
+Kaisen, The Apothecary Diaries) show their real seasons, from TMDB's
+season groups: "Season 2, E1" instead of "Season 1, E26", everywhere in the
+app. When a show has more than one way to split its seasons, **Season
+layout** on its page picks one, and the choice syncs to your other PCs. A
+season with its own name (Mob Psycho 100's "Mob Psycho II") shows it under
+"Season N" and as a heading over the episodes.
+
+Sources for anime also come from nyaa, searched by the real season and
+episode and by the absolute number, season packs included. Tags say
+**Dual Audio**, **Dub**, **Season Pack**, **EN Subs** or **No EN Subs**.
+With original audio wanted (Settings -> Language), English-subtitled
+releases come first and dub-only ones last; with a dub wanted, Dual Audio
+comes first. A pack only plays if it has the episode, and full subtitles
+are picked over "Signs & Songs" ones.
 
 ## Google Drive sync
 
@@ -100,7 +127,8 @@ with English subtitles (turn that off to always get English audio). Forced
 subtitles (signs, foreign lines) always show.
 
 **HDR** (Settings -> Playback -> HDR): when an HDR video starts and Windows
-HDR is off, the app switches the display it plays on to HDR before the film
+HDR is off, the app switches the display it plays on (the one the app's
+window is on) to HDR before the film
 starts (the screen goes black for a couple of seconds while "Starting the
 player…" shows), and back when you stop. If you turned Windows HDR on
 yourself, it's left alone.
@@ -158,7 +186,17 @@ Downloads go to `%LOCALAPPDATA%\HomeMedia\downloads` (Settings -> Storage
 shows the folder and the space used): movies to `Title (Year)\`, episodes
 to `Show\Season 01\Show S01E02.ext`. A failed download says why in the
 Failed list; one cut off by quitting says "Stopped when the app closed".
-"Download" in a card's menu takes the best source, like Play.
+"Download" in a card's menu takes the best source, like Play. Anime are
+named by their real seasons (`Blue Box\Season 02\Blue Box S02E03.mkv`).
+
+**Download season** (a show's Download button, or an episode's menu) asks
+first, then downloads the best source of every aired episode in the
+season, two at a time, skipping episodes you already have. If an episode's
+best source fails it tries the next (up to 3), and once the downloads are
+done it tries anything that failed once more. The Downloads page shows the
+season with what it's doing and which episodes failed and why; **Stop**
+starts no more episodes (the ones downloading carry on). Quitting stops it;
+running it again picks up where it stopped.
 
 ## Building
 
@@ -191,7 +229,7 @@ Failed list; one cut off by quitting says "Stopped when the app closed".
 
 See `PLAN.md` for the full design and phased build plan.
 See `STATE.md` for the detailed log, `PROGRESS.md` for the phase checklist,
-`HANDOFF.md` for the latest session handoff, `docs/review-2026-12-08-v0.3.0.md`
+`HANDOFF.md` for the latest session handoff, `docs/review-2026-12-09-v0.4.0.md`
 (then the older `docs/review-*.md` files) for the improvement backlog,
 `docs/playback-smoothness.md` for the playback design, and `AGENTS.md` for
 working conventions.
