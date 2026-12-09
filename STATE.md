@@ -831,6 +831,24 @@ Full design: PLAN.md. This file tracks multi-session progress.
   unpauses and switches back if loading fails. The user's test on the dev
   PC: 1.5 s still cut off the start, 1.75 s is right; SDR files start as
   before. 512 backend tests.
+- (2026-12-08) v0.3.1 round 1 (PR #25): faster launch. The Drive sign-in
+  and startup pull run in the background (GET /sync/startup; Continue
+  Watching refreshes once if the pull changed rows), the frontend checks
+  /health every 150 ms, Home doesn't wait for the service checks, and
+  backend.log gets a "startup:" timing line. Dev PC: startup 4.4 s ->
+  0.04 s, Home drawn 1.5 s after the window starts loading, pull 4.7-5 s
+  in the background. Also: download cancel no longer fails the first
+  time (WinError 32: the file is deleted after the task closes it),
+  review §3 (one outside-click handler for settings dropdowns), §5
+  (measure.ps1 dl_mb_s; dev PC 36.94 MB/s), §4 (providers load once;
+  opt-in HM_TRACEMALLOC=1; startup memory unchanged since 0.2.6, the first
+  scrape is the extra).
+- (2026-12-08) v0.3.1 round 2 (PR #26): a progress bar and checkmark on
+  every poster card from POST /watch/status (movie position; show watched
+  / aired regular episodes, done when caught up). 530 backend tests, 12
+  browser tests.
+- (2026-12-08) Release prep v0.3.1 (branch release/v0.3.1): version
+  bumped in the five files.
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 
