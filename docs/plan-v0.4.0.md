@@ -240,6 +240,12 @@ Picked by the user from a list of improvements:
   fresh), and tries up to three sources per episode. Jobs live in memory:
   quitting stops one, and running it again picks up where it stopped. The
   Downloads page shows each job with its failures, and Stop / Dismiss.
+  First test (The Apothecary Diaries S3, 10 episodes): 9 downloaded; E01's
+  download got an HTTP 400 a second after its torrent was added to TorBox,
+  and E10's lookup found nothing because every provider timed out while
+  two downloads (~110 MB/s together) took the bandwidth. So once its
+  downloads are done, a job now tries every episode that isn't there once
+  more, and a download's HTTP error body goes to backend.log.
 - Investigations only (no code yet): play next episode, skip intro, the
   group's season name in the header, tests in GitHub Actions, the main.js
   split.

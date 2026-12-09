@@ -55,9 +55,9 @@ def _resolved(hash_: str, name: str, url: str | None = None, error: str | None =
             **({"file_id": 7, "file_name": name} if url else {})}
 
 
-def _run(db: Path, tmp_path: Path, body, slot_poll_s: float = 0.01):
+def _run(db: Path, tmp_path: Path, body, slot_poll_s: float = 0.01, cdn=None):
     client = httpx.AsyncClient(transport=httpx.MockTransport(
-        lambda r: httpx.Response(200, content=b"body")))
+        cdn or (lambda r: httpx.Response(200, content=b"body"))))
     mgr = DownloadManager(db_path=db, dest_dir=tmp_path / "downloads", client=client)
 
     async def go():
@@ -146,8 +146,8 @@ def test_a_failing_source_falls_through_to_the_next_ones(db, tmp_path):
                           find, resolve)
 
     _, listed = _run(db, tmp_path, body)
-    assert tried == ["h1-0", "h1-1", "h2-0", "h2-1", "h2-2"], \
-        f"at most {sd.MAX_TRIES} sources an episode"
+    assert tried == ["h1-0", "h1-1", "h2-0", "h2-1", "h2-2", "h2-0", "h2-1", "h2-2"], \
+        f"at most {sd.MAX_TRIES} sources an episode, and E2 once more at the end"
     assert [r["hash"] for r in _rows(db)] == ["h1-1"]
     job = listed[0]
     assert job["started"] == 1
@@ -158,7 +158,10 @@ def test_a_failing_source_falls_through_to_the_next_ones(db, tmp_path):
 
 
 def test_no_sources_and_lookup_errors_are_reported_per_episode(db, tmp_path):
+    asked = []
+
     async def find(s, e):
+        asked.append(e)
         if e == 1:
             return []
         raise HTTPException(status_code=400, detail="No IMDb ID for this title")
@@ -176,6 +179,54 @@ def test_no_sources_and_lookup_errors_are_reported_per_episode(db, tmp_path):
         {"episode": "S01E01", "error": "No sources found."},
         {"episode": "S01E02", "error": "Source lookup failed: No IMDb ID for this title"},
     ]
+    assert asked == [1, 2, 1, 2], "each asked again once the downloads are done"
+
+
+def test_a_failed_lookup_or_download_gets_one_more_try(db, tmp_path):
+    """2026-12-09: S03E10's lookup timed out while two downloads ran, and
+    S03E01's download got an HTTP 400 a second after its torrent was added.
+    Both work when tried again once the downloads are done."""
+    lookups = {1: 0, 2: 0}
+    statuses = iter([400, 200])
+
+    async def find(s, e):
+        lookups[e] += 1
+        return [] if e == 2 and lookups[e] == 1 else [{"hash": f"h{e}"}]
+
+    async def resolve(h, s, e):
+        return _resolved(h, f"Show S01E0{e}.mkv", url=f"https://cdn/{h}.mkv")
+
+    def cdn(r):
+        if r.url.path == "/h1.mkv":
+            return httpx.Response(next(statuses), content=b"body")
+        return httpx.Response(200, content=b"body")
+
+    async def body(mgr, jobs):
+        return jobs.start(TITLE, "Blue Box", "Season 1", [Target(1, 1), Target(1, 2)],
+                          find, resolve)
+
+    _, listed = _run(db, tmp_path, body, cdn=cdn)
+    assert lookups == {1: 2, 2: 2}
+    assert [(r["episode"], r["status"]) for r in _rows(db)] == [(1, "done"), (2, "done")], \
+        "the failed row is replaced by the new try"
+    job = listed[0]
+    assert (job["status"], job["started"], job["failed"]) == ("done", 2, [])
+
+
+def test_a_download_that_fails_twice_is_reported(db, tmp_path):
+    async def find(s, e):
+        return [{"hash": "h1"}]
+
+    async def resolve(h, s, e):
+        return _resolved(h, "Show S01E01.mkv", url="https://cdn/h1.mkv")
+
+    async def body(mgr, jobs):
+        return jobs.start(TITLE, "Blue Box", "Season 1", [Target(1, 1)], find, resolve)
+
+    _, listed = _run(db, tmp_path, body, cdn=lambda r: httpx.Response(400, text="bad link"))
+    assert listed[0]["failed"] == [
+        {"episode": "S01E01", "error": "The download failed (see Failed below)."}]
+    assert [r["status"] for r in _rows(db)] == ["failed"]
 
 
 async def _until(cond, timeout_s: float = 5.0):
@@ -195,15 +246,20 @@ class _SlotsManager:
     def __init__(self):
         self.active = sd.MAX_ACTIVE
         self.started = []
+        self.have = set()
 
     def active_count(self):
         return self.active
 
-    def has_episode(self, *a):
+    def is_active(self, dl_id):
         return False
 
-    def start(self, hash, url, **kw):
+    def has_episode(self, title_id, type_, season, episode):
+        return (season, episode) in self.have
+
+    def start(self, hash, url, season=None, episode=None, **kw):
         self.started.append(hash)
+        self.have.add((season, episode))
         self.active += 1
         return len(self.started)
 

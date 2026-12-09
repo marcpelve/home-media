@@ -1199,6 +1199,9 @@ async function refreshDownloads(activeList, activeEmpty, failedList, failedHeade
   // Failed section
   failedList.innerHTML = "";
   failedHeader.style.display = failed.length ? "" : "none";
+  // The header is kept between refreshes (every 3 s): one Clear all, not
+  // one more per refresh.
+  for (const old of failedHeader.querySelectorAll(".dl-clear-all")) old.remove();
   if (failed.length) {
     const clearAll = el("button", "btn btn-ghost dl-clear-all", "Clear all");
     clearAll.addEventListener("click", async () => {

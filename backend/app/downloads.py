@@ -300,6 +300,9 @@ class DownloadManager:
         while self._tasks:
             await asyncio.gather(*list(self._tasks.values()), return_exceptions=True)
 
+    def is_active(self, dl_id: int) -> bool:
+        return dl_id in self._tasks
+
     def active_count(self) -> int:
         """Downloads running now (each start() runs at once)."""
         return len(self._tasks)
@@ -442,6 +445,14 @@ class DownloadManager:
                 if resp.status_code == 206 and offset > 0:
                     mode = "ab"
                 elif resp.status_code not in (200, 206):
+                    # What the server said, for the log (the Failed list only
+                    # shows the status). Not the URL: it carries a token.
+                    try:
+                        said = (await resp.aread())[:300].decode("utf-8", "replace")
+                    except Exception:
+                        said = ""
+                    log.warning("download %d: HTTP %d: %s", dl_id, resp.status_code,
+                                said.replace("\n", " ").strip() or "(no body)")
                     resp.raise_for_status()
 
                 total = None

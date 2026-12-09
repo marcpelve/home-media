@@ -13,6 +13,9 @@ backend, so it carries on while the app shows other pages.
 - An episode whose top source fails (not cached, a pack without the episode,
   no link) tries the next one, up to MAX_TRIES: nobody is there to pick from
   a list.
+- Once its downloads are done, the job tries once more every episode that
+  isn't there: a lookup that came back empty, or a download that failed.
+  It is "running" until then.
 - Jobs live in memory. Quitting stops a job; the downloads it started are
   like any others (reset_interrupted marks them failed, and the next run
   resumes them).
@@ -145,60 +148,105 @@ class SeasonJobs:
             job["current"] = f"{t.label}: waiting for a download to finish"
             await asyncio.sleep(self._slot_poll_s)
 
+    async def _attempt(self, job: dict, t: Target, find_sources: FindSources,
+                       resolve: Resolve, dl_ids: list[int]) -> str | None:
+        """Find and start one episode: None when it started, else why not."""
+        job["current"] = f"{t.label}: finding sources"
+        try:
+            sources = await find_sources(t.season, t.episode)
+        except Exception as e:
+            return "Source lookup failed: " + _reason(e)
+        if not sources:
+            return "No sources found."
+        errors: list[str] = []
+        for src in sources[:MAX_TRIES]:
+            job["current"] = f"{t.label}: getting the file"
+            try:
+                res = await resolve(src["hash"], t.season, t.episode)
+            except Exception as e:
+                errors.append(_reason(e))
+                continue
+            url = res.get("download_url")
+            if not url:
+                errors.append(res.get("error") or "No download link for this source.")
+                continue
+            files = res.get("files") or []
+            target = next((f for f in files if f.get("file_id") == res.get("file_id")),
+                          files[0] if files else {})
+            dl_ids.append(self._mgr.start(
+                src["hash"], url, title_id=job["title_id"], episode=t.episode,
+                season=t.season, size_bytes=target.get("size"),
+                filename=target.get("name"), media_type="tv",
+                display_season=t.display_season, display_episode=t.display_episode,
+            ))
+            return None
+        tried = min(MAX_TRIES, len(sources))
+        return (errors[-1] if errors else "No download link.") + \
+            (f" ({tried} sources tried)" if tried > 1 else "")
+
+    async def _wait_for_downloads(self, job: dict, dl_ids: list[int]) -> None:
+        while True:
+            left = sum(1 for i in dl_ids if self._mgr.is_active(i))
+            if not left:
+                return
+            job["current"] = (f"Waiting for {left} download{'s' if left > 1 else ''} "
+                              "to finish")
+            await asyncio.sleep(self._slot_poll_s)
+
     async def _run(self, job: dict, targets: list[Target],
                    find_sources: FindSources, resolve: Resolve) -> None:
         title_id = job["title_id"]
+        failed: dict[str, str] = {}  # label -> why, the latest try's
+        started: set[str] = set()
+        skipped: set[str] = set()
+        dl_ids: list[int] = []
 
-        def fail(t: Target, error: str) -> None:
-            job["failed"].append({"episode": t.label, "error": error})
-            log.info("season download %d: %s failed: %s", job["id"], t.label, error)
+        def have(t: Target) -> bool:
+            return self._mgr.has_episode(title_id, "tv", t.season, t.episode)
+
+        def publish() -> None:
+            job["started"] = len(started)
+            job["skipped"] = len(skipped)
+            job["failed"] = [{"episode": t.label, "error": failed[t.label]}
+                             for t in targets if t.label in failed]
+
+        async def one(t: Target) -> None:
+            await self._wait_for_slot(job, t)
+            if have(t):  # started by hand while this one waited
+                failed.pop(t.label, None)
+                return
+            err = await self._attempt(job, t, find_sources, resolve, dl_ids)
+            if err is None:
+                started.add(t.label)
+                failed.pop(t.label, None)
+            else:
+                failed[t.label] = err
+                log.info("season download %d: %s failed: %s", job["id"], t.label, err)
+            publish()
 
         try:
             for t in targets:
-                if self._mgr.has_episode(title_id, "tv", t.season, t.episode):
-                    job["skipped"] += 1
+                if have(t):
+                    skipped.add(t.label)
+                    publish()
                     continue
-                await self._wait_for_slot(job, t)
-                # Started by hand while this one waited?
-                if self._mgr.has_episode(title_id, "tv", t.season, t.episode):
-                    job["skipped"] += 1
-                    continue
-                job["current"] = f"{t.label}: finding sources"
-                try:
-                    sources = await find_sources(t.season, t.episode)
-                except Exception as e:
-                    fail(t, "Source lookup failed: " + _reason(e))
-                    continue
-                if not sources:
-                    fail(t, "No sources found.")
-                    continue
-                errors: list[str] = []
-                for src in sources[:MAX_TRIES]:
-                    job["current"] = f"{t.label}: getting the file"
-                    try:
-                        res = await resolve(src["hash"], t.season, t.episode)
-                    except Exception as e:
-                        errors.append(_reason(e))
-                        continue
-                    url = res.get("download_url")
-                    if not url:
-                        errors.append(res.get("error") or "No download link for this source.")
-                        continue
-                    files = res.get("files") or []
-                    target = next((f for f in files if f.get("file_id") == res.get("file_id")),
-                                  files[0] if files else {})
-                    self._mgr.start(
-                        src["hash"], url, title_id=title_id, episode=t.episode,
-                        season=t.season, size_bytes=target.get("size"),
-                        filename=target.get("name"), media_type="tv",
-                        display_season=t.display_season, display_episode=t.display_episode,
-                    )
-                    job["started"] += 1
-                    break
-                else:
-                    tried = min(MAX_TRIES, len(sources))
-                    fail(t, (errors[-1] if errors else "No download link.")
-                         + (f" ({tried} sources tried)" if tried > 1 else ""))
+                await one(t)
+            # One more try for what isn't there once this job's downloads
+            # are done: a lookup that failed (on 2026-12-09 every provider
+            # timed out while two downloads took the bandwidth) or a download
+            # that failed (an HTTP 400 for a torrent added a second before).
+            await self._wait_for_downloads(job, dl_ids)
+            retry = [t for t in targets if t.label not in skipped and not have(t)]
+            if retry:
+                log.info("season download %d: trying %d episode(s) again", job["id"],
+                         len(retry))
+            for t in retry:
+                await one(t)
+            await self._wait_for_downloads(job, dl_ids)
+            for t in targets:
+                if t.label not in skipped and t.label not in failed and not have(t):
+                    failed[t.label] = "The download failed (see Failed below)."
+            publish()
             job["status"] = "done"
         except asyncio.CancelledError:
             job["status"] = "stopped"
