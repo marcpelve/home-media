@@ -13,6 +13,7 @@ import httpx
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
+from app import seasons
 from app.torbox import TorboxClient, TorboxError, pick_file
 
 log = logging.getLogger("app.torbox")
@@ -26,6 +27,27 @@ class ResolveRequest(BaseModel):
     # The episode being played, so a season pack resolves to the right file.
     season: int | None = None
     episode: int | None = None
+    # The title (v0.4.0): for anime, a pack's files are matched by every
+    # numbering they may use (real season, absolute), not just S01E26.
+    title_id: int | None = None
+    type: str | None = None
+
+
+async def _anime_numbers(request: Request, req: ResolveRequest) -> dict | None:
+    """seasons.episode_numbers for an anime episode, else None. Cached TMDB
+    data only in practice (the detail page loaded it); never raises."""
+    if req.type != "tv" or not req.title_id or req.season is None or req.episode is None:
+        return None
+    try:
+        tmdb = request.app.state.tmdb_client
+        details = await tmdb.title_typed(req.title_id, "tv", need_imdb=False)
+        if not seasons.is_anime(details):
+            return None
+        layout = (await seasons.season_layout(tmdb, request.app.state.db_path, details))["layout"]
+        return seasons.episode_numbers(details, layout, req.season, req.episode)
+    except Exception as e:
+        log.warning("resolve: no anime numbering for tv %s: %s", req.title_id, e)
+        return None
 
 
 def _get_client(request: Request) -> TorboxClient:
@@ -46,7 +68,8 @@ async def resolve(req: ResolveRequest, request: Request):
         if req.file_id is not None:
             target = next((f for f in files if f["file_id"] == req.file_id), None)
         if target is None:
-            target = pick_file(files, req.season, req.episode)
+            target = pick_file(files, req.season, req.episode,
+                               numbers=await _anime_numbers(request, req))
         result["file_id"] = target["file_id"]
         result["file_name"] = target.get("name")
         try:

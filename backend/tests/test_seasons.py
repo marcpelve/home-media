@@ -232,3 +232,30 @@ def test_bare_group_episodes_get_their_details_from_tmdb_seasons():
     first = out["layout"]["seasons"][1]["episodes"][0]
     assert (first["s_tmdb"], first["e_tmdb"], first["name"], first["still_path"]) == (1, 13, "Ep 13", "/s13.jpg")
     assert asked == [1]
+
+
+def test_pack_file_picking_for_anime_episodes():
+    """Blue Box S2 E1 (TMDB S1E26) in the pack styles anime releases use."""
+    from app.torbox import pick_file
+
+    def files(*names):
+        return [{"file_id": i, "name": n, "size": 1000} for i, n in enumerate(names)]
+
+    d, groups = show("blue_box")
+    layout, _ = S.build_group_layout(d, S.auto_group(d, groups))
+    nums = S.episode_numbers(d, layout, 1, 26)
+    assert nums == {"tmdb": (1, 26), "display": (2, 1), "absolute": 26}
+    whole = files(*[f"[Group] Ao no Hako - {i:02d} (1080p).mkv" for i in range(1, 38)])
+    assert pick_file(whole, 1, 26, nums)["name"].endswith("- 26 (1080p).mkv"), "absolute before plain"
+    s2 = files(*[f"[Group] Ao no Hako 2nd Season - {i:02d} [1080p].mkv" for i in range(1, 13)])
+    assert "- 01 [" in pick_file(s2, 1, 26, nums)["name"]
+    dash = files("Ao no Hako S1 - 01.mkv", "Ao no Hako S2 - 01.mkv", "Ao no Hako S2 - 02.mkv")
+    assert pick_file(dash, 1, 26, nums)["name"] == "Ao no Hako S2 - 01.mkv"
+    sxe = files("Blue.Box.S02E02.mkv", "Blue.Box.S02E01.mkv")
+    assert pick_file(sxe, 1, 26, nums)["name"] == "Blue.Box.S02E01.mkv"
+    # Not fooled by 1080p, and v2 releases count.
+    plain = {"tmdb": (1, 10), "display": (1, 10), "absolute": 10}
+    assert pick_file(files("Show - 08 [1080p].mkv", "Show - 10v2 [1080p].mkv"), 1, 10, plain)["name"] \
+        == "Show - 10v2 [1080p].mkv"
+    # Non-anime keeps the old behaviour.
+    assert pick_file(files("Show.S01E02.mkv", "Show.S01E01.mkv"), 1, 1)["name"] == "Show.S01E01.mkv"

@@ -99,14 +99,41 @@ def _episode_patterns(season: int, episode: int) -> list[re.Pattern]:
     ]
 
 
+def _anime_patterns(numbers: dict) -> list[list[re.Pattern]]:
+    """Name patterns for an anime episode, most specific first (v0.4.0):
+      1. S02E01 / 2x01 for the real and TMDB numbering;
+      2. "S2 - 01" (season + dash, a common fansub style);
+      3. the absolute number: "- 26", "E26", "EP26" (a whole-series pack);
+      4. the plain episode number, "- 01", "E01", for a one-season pack.
+    Each tier is tried in turn, so a whole-series pack numbered 01-37 finds
+    "- 26" before "- 01" (which there is season 1's first episode)."""
+    ds, de = numbers["display"]
+    ts, te = numbers["tmdb"]
+    absolute = numbers.get("absolute")
+
+    def dash_or_e(n):
+        return [
+            re.compile(rf"(?:^|[ _.\])\]])-[ _.]*0*{n}(?:v\d+)?(?=$|[ _.\[\(])", re.I),
+            re.compile(rf"(?<![a-z0-9])(?:e|ep|episode)[ ._]?0*{n}(?:v\d+)?(?!\d)", re.I),
+        ]
+
+    tiers = [_episode_patterns(ds, de) + _episode_patterns(ts, te),
+             [re.compile(rf"(?<![a-z0-9])s0*{ds}[ _.]*-[ _.]*0*{de}(?:v\d+)?(?!\d)", re.I)]]
+    if absolute and absolute != de:
+        tiers.append(dash_or_e(absolute))
+    tiers.append(dash_or_e(de))
+    return tiers
+
+
 def pick_file(files: list[dict], season: int | None = None,
-              episode: int | None = None) -> dict | None:
+              episode: int | None = None, numbers: dict | None = None) -> dict | None:
     """The file to play or download from a torrent's file list.
 
     Only video files count, and samples/extras are skipped. With an episode,
     a file whose name matches it wins (largest if several); otherwise the
     largest video file. Falls back to the first file if nothing looks like a
-    video (the old behaviour).
+    video (the old behaviour). numbers (an anime episode's
+    seasons.episode_numbers) adds the anime name styles, in order.
     """
     if not files:
         return None
@@ -120,13 +147,18 @@ def pick_file(files: list[dict], season: int | None = None,
     if not videos:
         return files[0]
     by_size = sorted(videos, key=lambda f: f.get("size") or 0, reverse=True)
-    if season is not None and episode is not None:
-        pats = _episode_patterns(season, episode)
+    def leaf(f):
         # Match on the file's own name, not its folder (a season-pack folder
         # name like "Show.S08" must not decide the episode).
-        matches = [f for f in by_size
-                   if any(p.search(name(f).replace("\\", "/").rsplit("/", 1)[-1])
-                          for p in pats)]
+        return name(f).replace("\\", "/").rsplit("/", 1)[-1]
+
+    tiers = []
+    if numbers is not None:
+        tiers = _anime_patterns(numbers)
+    elif season is not None and episode is not None:
+        tiers = [_episode_patterns(season, episode)]
+    for pats in tiers:
+        matches = [f for f in by_size if any(p.search(leaf(f)) for p in pats)]
         if matches:
             return matches[0]
     return by_size[0]
