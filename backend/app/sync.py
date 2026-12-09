@@ -396,16 +396,35 @@ def pull(backend, db_path) -> tuple[int, list[str], dict[str, dict]]:
     doc read succeeded to its doc (keys that raised or returned None are
     absent).
     """
+    changed, errors, docs, _unread = _pull(backend, db_path)
+    return changed, errors, docs
+
+
+def _pull(backend, db_path) -> tuple[int, list[str], dict[str, dict], set[str]]:
+    """pull(), plus the keys whose doc couldn't be read (a network error or
+    timeout, not a doc that is absent or corrupt): sync_all_cloud must not
+    push those, since it doesn't know what the remote holds.
+
+    Each read is its own future. It was pool.map, whose results iterator
+    stops for good at the first read that raises: on 2026-12-09 one Drive
+    ReadTimeout made every later title fail with StopIteration, and the
+    loop then pushed 30 titles over remote docs it never read."""
     keys = backend.list_titles()
     remote_docs: dict[str, dict] = {}
     errors: list[str] = []
+    unread: set[str] = set()
     with ThreadPoolExecutor(max_workers=8) as pool:
-        results = pool.map(backend.read_title, keys)
-        for key in keys:
+        futures = {key: pool.submit(backend.read_title, key) for key in keys}
+        for key, fut in futures.items():
             try:
-                doc = next(results)
+                doc = fut.result()
+            except ValueError as e:
+                # A corrupt doc (bad JSON): pushing ours over it heals it.
+                errors.append(f"{key}: {type(e).__name__}: {e}")
+                continue
             except Exception as e:
                 errors.append(f"{key}: {type(e).__name__}: {e}")
+                unread.add(key)
                 continue
             if doc is not None:
                 remote_docs[key] = doc
@@ -421,7 +440,7 @@ def pull(backend, db_path) -> tuple[int, list[str], dict[str, dict]]:
         conn.commit()
     finally:
         conn.close()
-    return rows_changed, errors, remote_docs
+    return rows_changed, errors, remote_docs, unread
 
 
 def _valid_watch_entries(watch, media_type: str) -> list[dict]:
@@ -658,8 +677,10 @@ def sync_all_cloud(backend, db_path) -> dict:
     remotely), record sync status.
 
     Unchanged titles are not re-pushed: a title is pushed only when its
-    remote doc is absent/unreadable (self-heal) or its data timestamp is
-    strictly newer than the remote's (see doc_data_ts). Pushes run in
+    remote doc is absent or corrupt (self-heal) or its data timestamp is
+    strictly newer than the remote's (see doc_data_ts). A doc that couldn't
+    be read (a timeout) isn't pushed this round, and nothing is when the
+    listing itself fails: either would write over a doc nobody read. Pushes run in
     parallel; each worker writes the doc already built for its comparison,
     so no title is built twice.
 
@@ -670,11 +691,17 @@ def sync_all_cloud(backend, db_path) -> dict:
     errors: list[str] = []
     pulled = 0
     remote_docs: dict[str, dict] = {}
+    unread: set[str] = set()
     try:
-        pulled, pull_errors, remote_docs = pull(backend, db_path)
+        pulled, pull_errors, remote_docs, unread = _pull(backend, db_path)
         errors.extend(pull_errors)
     except Exception as e:
         errors.append(f"pull: {type(e).__name__}: {e}")
+        # Nothing was read, so nothing is known about the remote docs:
+        # pushing now could overwrite newer progress from the other PC. (It
+        # used to push every title here.) The status isn't recorded either:
+        # that would count this PC's changes as pushed.
+        return {"pushed": 0, "pulled": 0, "error": "; ".join(errors)}
 
     conn = _conn(db_path)
     try:
@@ -689,6 +716,8 @@ def sync_all_cloud(backend, db_path) -> dict:
     to_push: list[tuple[str, dict]] = []
     for t in titles:
         key = make_key(t["type"], t["tmdb_id"])
+        if key in unread:
+            continue  # its remote doc wasn't read: try again next round
         local_doc = build_local_doc(db_path, key)
         if local_doc is None:
             continue
