@@ -824,6 +824,13 @@ Full design: PLAN.md. This file tracks multi-session progress.
   on the dev PC (main = origin/main f592884, only main left, rebuilt as
   0.3.0). The HTPC runs the official 0.3.0 setup, and HDR switching works
   on its TV as well as on the dev monitor.
+- (2026-12-08) HDR switches before the film starts (review §8, branch
+  hdr/switch-before-play): when the switcher could act, /play loads the
+  file paused, waits for the first frame's video params (up to 3 s), lets
+  HdrSwitcher decide, waits 1.75 s after a switch and unpauses; it always
+  unpauses and switches back if loading fails. The user's test on the dev
+  PC: 1.5 s still cut off the start, 1.75 s is right; SDR files start as
+  before. 512 backend tests.
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 

@@ -140,7 +140,11 @@ twice).
   says it never has).
 - **Switching mid-playback works:** with an HDR file playing and Windows HDR
   off, Win+Alt+B turned HDR on and mpv's output followed by itself to PQ /
-  BT.2020. So the app switches after the file loads, no mpv restart.
+  BT.2020, so no mpv restart is needed. The app still switches before the
+  film starts: /play loads the file paused, decides from the first frame's
+  video params, waits 1.75 s after a switch (1.5 s cut off the start), then
+  plays. The first version switched at the watcher's first poll, about 2 s
+  into the film, which cost a second of black and ~24 dropped frames.
 - **What the app does (app/hdr.py):** like Kodi, it turns Windows HDR on for
   the display mpv plays on when the video's transfer is PQ or HLG and the
   display supports HDR with it off, and turns it off when playback ends

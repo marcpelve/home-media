@@ -100,9 +100,10 @@ with English subtitles (turn that off to always get English audio). Forced
 subtitles (signs, foreign lines) always show.
 
 **HDR** (Settings -> Playback -> HDR): when an HDR video starts and Windows
-HDR is off, the app switches the display it plays on to HDR, and back when
-you stop (the screen goes black for a second or two while it switches). If
-you turned Windows HDR on yourself, it's left alone.
+HDR is off, the app switches the display it plays on to HDR before the film
+starts (the screen goes black for a couple of seconds while "Starting the
+player…" shows), and back when you stop. If you turned Windows HDR on
+yourself, it's left alone.
 
 **Now Playing** closes by itself when the episode ends. Your position is
 saved every 10 seconds while something plays, wherever you are in the app.

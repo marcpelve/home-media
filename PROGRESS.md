@@ -173,9 +173,9 @@ Round 3 (PR: v0.3.0/round-3; tested on the dev PC 2026-12-08):
 Later (not 0.3.0):
 - [ ] measure.ps1: record download speed next to CPU, so item 20's effect can
       be compared (the 0.3.0 run used more CPU, at an unknown speed)
-- [-] HDR: switch before the first frame (load paused, switch, then play), so
-      the 1-2 s of black while the display changes mode isn't mid-film
-      (review §8, branch hdr/switch-before-play)
+- [x] HDR: switch before the first frame (load paused, switch, wait 1.75 s,
+      then play), so the black while the display changes mode isn't mid-film
+      (review §8)
 
 ## Open
 
