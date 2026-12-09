@@ -920,11 +920,16 @@ async function renderLibrary() {
 
 function makeLibraryCard(t) {
   const card = el("div", "card");
+  // Watch status (bar + check) comes from decorateCards, as on Home. Not
+  // _item: that would also show the hero backdrop, which Library hides.
+  card._statusItem = { id: t.tmdb_id, type: t.type };
   const img = el("img", "poster");
   img.loading = "lazy";
   img.src = posterSrc(t);
   img.alt = t.title || "";
-  card.appendChild(img);
+  const posterWrap = el("div", "poster-wrap");
+  posterWrap.appendChild(img);
+  card.appendChild(posterWrap);
   const meta = el("div", "meta");
   meta.appendChild(el("div", "title", t.title || ""));
   const sub = [t.type, t.file_count ? t.file_count + (t.type === "tv" ? " eps" : " file") : ""].filter(Boolean).join(" \u00b7 ");
@@ -980,6 +985,13 @@ async function openLibraryTitle(id, type) {
       const rowEl = el("div", "ep-row");
       rowEl.appendChild(el("span", "ep-label", t.type === "tv" ? libEpLabel(ep) : "Movie"));
       rowEl.appendChild(el("span", "ep-status", ep.completed ? "Completed" : (ep.position_ms ? "In progress" : "Not started")));
+      if (ep.completed || (ep.position_ms && ep.duration_ms > 0)) {
+        const bar = el("div", "progress lib-ep-progress");
+        const fill = el("i");
+        fill.style.width = (ep.completed ? 100 : Math.min(100, (ep.position_ms / ep.duration_ms) * 100)) + "%";
+        bar.appendChild(fill);
+        rowEl.appendChild(bar);
+      }
       const playBtn = el("button", "btn", "Play");
       playBtn.addEventListener("click", () => playLocal(t, ep));
       rowEl.appendChild(playBtn);
@@ -1338,14 +1350,21 @@ function scheduleDecorate() {
   decorateTimer = setTimeout(() => { decorateTimer = null; decorateCards(); }, 30);
 }
 
+// The title a card shows: Home/search cards carry _item, Library cards
+// _statusItem.
+function cardStatusItem(c) {
+  return c._item || c._statusItem || null;
+}
+
 async function decorateCards() {
   const gen = watchStatusGen;
-  const cards = [...app.querySelectorAll(".card")].filter((c) =>
-    c._item && c._item.id != null && (c._item.type === "movie" || c._item.type === "tv")
-    && c._statusGen !== gen);
+  const cards = [...app.querySelectorAll(".card")].filter((c) => {
+    const it = cardStatusItem(c);
+    return it && it.id != null && (it.type === "movie" || it.type === "tv") && c._statusGen !== gen;
+  });
   if (!cards.length) return;
   for (const c of cards) c._statusGen = gen; // claimed: a second pass skips them
-  const missing = [...new Set(cards.map((c) => statusKey(c._item)))].filter((k) => !watchStatus.has(k));
+  const missing = [...new Set(cards.map((c) => statusKey(cardStatusItem(c))))].filter((k) => !watchStatus.has(k));
   for (let i = 0; i < missing.length; i += 200) {
     const titles = missing.slice(i, i + 200).map((k) => {
       const [type, id] = k.split(":");
@@ -1366,7 +1385,7 @@ async function decorateCards() {
     if (gen !== watchStatusGen) return; // progress changed meanwhile: asked again
     for (const [k, v] of Object.entries(res.status || {})) watchStatus.set(k, v);
   }
-  for (const c of cards) applyStatus(c, watchStatus.get(statusKey(c._item)));
+  for (const c of cards) applyStatus(c, watchStatus.get(statusKey(cardStatusItem(c))));
 }
 
 function applyStatus(card, st) {
