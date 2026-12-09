@@ -460,3 +460,127 @@ def watched_episodes(request: Request, tmdb_id: int):
     for season, episode in rows:
         out.setdefault(season, []).append(episode)
     return out
+
+
+def aired_episode_count(details: dict) -> int | None:
+    """How many regular episodes (specials, season 0, left out) have aired,
+    from a TMDB tv details payload: every episode of the seasons before
+    last_episode_to_air's, plus that season's up to it. episode_count also
+    counts announced episodes, so it can't be summed alone. None when TMDB
+    has no last_episode_to_air."""
+    last = details.get("last_episode_to_air") or {}
+    last_s, last_e = last.get("season_number"), last.get("episode_number")
+    if not isinstance(last_s, int) or not isinstance(last_e, int) or last_s < 1:
+        return None
+    total = 0
+    for s in details.get("seasons") or []:
+        if not isinstance(s, dict) or not isinstance(s.get("season_number"), int):
+            continue
+        n, count = s["season_number"], s.get("episode_count") or 0
+        if 0 < n < last_s:
+            total += count
+        elif n == last_s:
+            total += last_e
+    return total
+
+
+class StatusTitle(BaseModel):
+    id: int
+    type: str
+
+
+class StatusRequest(BaseModel):
+    titles: list[StatusTitle]
+
+
+# Cards ask for one row or grid at a time; a cap keeps a bad caller from
+# turning one request into hundreds of TMDB lookups.
+STATUS_MAX_TITLES = 200
+
+
+@router.post("/status")
+async def watch_status(req: StatusRequest, request: Request):
+    """Watch status for a set of cards: {"status": {"<type>:<id>": s or None}}.
+
+    A movie: frac (position / duration, 1 when completed) and done.
+    A show: watched (completed regular episodes that have aired), aired, done
+    when every aired episode is watched, and frac = (watched + the furthest
+    in-progress episode's part) / aired. A new episode airing turns a done
+    show back into a nearly full bar.
+    None: nothing watched or started, or a show TMDB can't count. Only titles
+    with watch rows are looked up on TMDB (cached), a few at a time.
+    """
+    if len(req.titles) > STATUS_MAX_TITLES:
+        raise HTTPException(status_code=400, detail=f"at most {STATUS_MAX_TITLES} titles")
+    wanted = {(t.id, t.type) for t in req.titles if t.type in TYPES}
+    out: dict[str, dict | None] = {f"{t}:{i}": None for i, t in wanted}
+    if not wanted:
+        return {"status": out}
+    ids = sorted({i for i, _ in wanted})
+    conn = sqlite3.connect(request.app.state.db_path)
+    conn.row_factory = sqlite3.Row
+    try:
+        rows = conn.execute(
+            "SELECT title_id, type, season, episode, position_ms, duration_ms, "
+            "completed, updated_at FROM watch_progress WHERE title_id IN (%s)"
+            % ",".join("?" * len(ids)), ids,
+        ).fetchall()
+    finally:
+        conn.close()
+
+    by_title: dict[tuple[int, str], list] = {}
+    for r in rows:
+        key = (r["title_id"], r["type"])
+        # Unmarking leaves a row with no progress (kept for sync): not watched.
+        if key in wanted and (r["completed"] or (r["position_ms"] or 0) > 0):
+            by_title.setdefault(key, []).append(r)
+
+    shows = []
+    for (tmdb_id, media_type), trows in by_title.items():
+        if media_type == "movie":
+            m = next((r for r in trows if r["season"] is None and r["episode"] is None), None)
+            if m is None:
+                continue
+            if m["completed"]:
+                out[f"movie:{tmdb_id}"] = {"frac": 1.0, "done": True}
+            elif (m["duration_ms"] or 0) > 0:
+                out[f"movie:{tmdb_id}"] = {
+                    "frac": min(1.0, m["position_ms"] / m["duration_ms"]), "done": False}
+        else:
+            shows.append((tmdb_id, trows))
+
+    gate = asyncio.Semaphore(CW_CONCURRENCY)
+    client = request.app.state.tmdb_client
+
+    async def details_for(tmdb_id):
+        async with gate:
+            try:
+                return await client.title_typed(tmdb_id, "tv")
+            except Exception:
+                return None
+
+    details_list = await asyncio.gather(*(details_for(t) for t, _ in shows))
+    for (tmdb_id, trows), details in zip(shows, details_list):
+        aired = aired_episode_count(details) if details else None
+        if not aired:
+            continue
+        last = details["last_episode_to_air"]
+        last_ep = (last["season_number"], last["episode_number"])
+        eps = [r for r in trows if r["season"] is not None and r["episode"] is not None
+               and r["season"] > 0 and (r["season"], r["episode"]) <= last_ep]
+        watched = len({(r["season"], r["episode"]) for r in eps if r["completed"]})
+        started = [r for r in eps if not r["completed"] and (r["duration_ms"] or 0) > 0]
+        part = 0.0
+        if started:
+            cur = max(started, key=lambda r: (r["season"], r["episode"]))
+            part = min(1.0, cur["position_ms"] / cur["duration_ms"])
+        if watched == 0 and part == 0:
+            continue
+        watched = min(watched, aired)
+        out[f"tv:{tmdb_id}"] = {
+            "frac": min(1.0, (watched + part) / aired),
+            "done": watched >= aired,
+            "watched": watched,
+            "aired": aired,
+        }
+    return {"status": out}

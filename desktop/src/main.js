@@ -684,9 +684,9 @@ function makeCard(item, { withProgress = false } = {}) {
   posterWrap.appendChild(img);
 
   // Progress bar overlay at the bottom of the poster (red, Netflix-style).
-  // Always visible (persistent), not hover-gated. Movies only: TV show
-  // progress lives on individual episode cards, not the show card (the show
-  // card's position is just the current episode).
+  // Drawn here only for Continue Watching movies, whose item already carries
+  // it; every card (shows included, as watched / aired episodes) gets its
+  // bar from POST /watch/status afterwards (decorateCards).
   if (item.position_ms != null && (item.duration_ms > 0 || item.completed) && item.type !== "tv") {
     const frac = item.completed ? 1 : Math.min(1, item.position_ms / item.duration_ms);
     const bar = el("div", "card-progress");
@@ -1776,13 +1776,85 @@ function postWatch(path, body) {
 // Watching row is now stale (refreshed when Home is shown again).
 let continueStale = false;
 
+// ---- watch status on every card ----
+// Any poster card (Home rows, search, browse) shows how far you got: a movie
+// its position, a show its watched / aired episodes, with a checkmark when
+// done. Cards are decorated after they're drawn, one POST /watch/status per
+// batch, so rows never wait for it. Answers are kept until something changes
+// progress (progressChanged), then every card is asked again.
+const watchStatus = new Map(); // "type:id" -> status, or null for nothing
+let watchStatusGen = 0;
+let decorateTimer = null;
+
+function statusKey(item) {
+  return item.type + ":" + item.id;
+}
+
+function progressChanged() {
+  continueStale = true;
+  watchStatus.clear();
+  watchStatusGen++;
+  scheduleDecorate();
+}
+
+function scheduleDecorate() {
+  if (decorateTimer) return;
+  decorateTimer = setTimeout(() => { decorateTimer = null; decorateCards(); }, 30);
+}
+
+async function decorateCards() {
+  const gen = watchStatusGen;
+  const cards = [...app.querySelectorAll(".card")].filter((c) =>
+    c._item && c._item.id != null && (c._item.type === "movie" || c._item.type === "tv")
+    && c._statusGen !== gen);
+  if (!cards.length) return;
+  for (const c of cards) c._statusGen = gen; // claimed: a second pass skips them
+  const missing = [...new Set(cards.map((c) => statusKey(c._item)))].filter((k) => !watchStatus.has(k));
+  for (let i = 0; i < missing.length; i += 200) {
+    const titles = missing.slice(i, i + 200).map((k) => {
+      const [type, id] = k.split(":");
+      return { id: Number(id), type };
+    });
+    let res;
+    try {
+      res = await api("/watch/status", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ titles }),
+      });
+    } catch (e) {
+      console.warn("[status] watch status failed:", e);
+      for (const c of cards) c._statusGen = undefined; // retried on the next render
+      return;
+    }
+    if (gen !== watchStatusGen) return; // progress changed meanwhile: asked again
+    for (const [k, v] of Object.entries(res.status || {})) watchStatus.set(k, v);
+  }
+  for (const c of cards) applyStatus(c, watchStatus.get(statusKey(c._item)));
+}
+
+function applyStatus(card, st) {
+  const wrap = card.querySelector(".poster-wrap");
+  if (!wrap) return;
+  for (const old of wrap.querySelectorAll(".card-progress, .card-check")) old.remove();
+  wrap.removeAttribute("title");
+  if (!st) return;
+  const bar = el("div", "card-progress");
+  const fill = el("i");
+  fill.style.width = (Math.min(1, st.done ? 1 : st.frac) * 100) + "%";
+  bar.appendChild(fill);
+  wrap.appendChild(bar);
+  if (st.done) wrap.appendChild(el("span", "card-check", "\u2713"));
+  if (st.aired) wrap.title = `${st.watched} of ${st.aired} episodes watched`;
+}
+
 async function setEpisodesWatched(d, wm, season, episodes, watched) {
   if (!episodes.length) return;
   await postWatch(watched ? "/watch/complete" : "/watch/uncomplete",
     { title_id: d.id, type: "tv", season, episodes });
   const set = wm[season] || (wm[season] = new Set());
   for (const e of episodes) { if (watched) set.add(e); else set.delete(e); }
-  continueStale = true;
+  progressChanged();
 }
 
 // Marking a season marks only its aired episodes not already marked (so
@@ -1795,7 +1867,7 @@ async function setSeasonWatched(d, wm, season, watched) {
   } else {
     await postWatch("/watch/uncomplete", { title_id: d.id, type: "tv", season, whole_season: true });
     delete wm[season];
-    continueStale = true;
+    progressChanged();
   }
 }
 
@@ -1805,7 +1877,7 @@ async function setShowWatched(d, wm, watched) {
   } else {
     await postWatch("/watch/uncomplete", { title_id: d.id, type: "tv", whole_show: true });
     for (const k of Object.keys(wm)) delete wm[k];
-    continueStale = true;
+    progressChanged();
   }
 }
 
@@ -1816,7 +1888,7 @@ async function movieWatched(id) {
 
 async function setMovieWatched(id, watched) {
   await postWatch(watched ? "/watch/complete" : "/watch/uncomplete", { title_id: id, type: "movie" });
-  continueStale = true;
+  progressChanged();
 }
 
 // TV/movie details for a card, through the same cache openDetail uses.
@@ -2747,6 +2819,7 @@ function fmtTime(sec) {
 }
 
 function renderNowPlaying(d, source, season, episode) {
+  progressChanged(); // whatever plays now moves some card's progress
   stopPlayPoll();
   hideHero();
   nowPlaying = { title_id: d.id, type: d._type, season, episode };
@@ -3947,6 +4020,7 @@ async function loadSyncStatus() {
         if (msg) msg.textContent = res.error;
       } else {
         if (msg) msg.textContent = "Synced: " + (res.pushed || 0) + " pushed, " + (res.pulled || 0) + " pulled";
+        if (res.pulled) progressChanged();
       }
     } catch (e) {
       if (msg) msg.textContent = "Sync failed: " + e.message;
@@ -4150,6 +4224,7 @@ document.addEventListener("click", (e) => {
 // Rebuild the focus map whenever the app DOM changes (after each render).
 new MutationObserver(() => {
   buildFocusMap();
+  scheduleDecorate();
 }).observe(app, { childList: true, subtree: true });
 
 // ---- startup grace ----
@@ -4182,7 +4257,10 @@ async function watchStartupSync() {
     let st;
     try { st = await api("/sync/startup"); } catch (_) { continue; }
     if (!st.done) continue;
-    if (st.changed > 0) refreshContinueWatching(true);
+    if (st.changed > 0) {
+      progressChanged();
+      refreshContinueWatching(true);
+    }
     return;
   }
 }
