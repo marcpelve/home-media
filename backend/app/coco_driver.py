@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 import sys
 import threading
+import warnings
 import logging
 from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
@@ -25,6 +26,19 @@ if _COCO_DIR not in sys.path:
 
 from app.coco.kodi_stub import install as _install_kodi_stub
 
+
+def _quiet_cocoscrapers_warnings() -> None:
+    """Ignore the SyntaxWarnings Python 3.12+ gives for Cocoscrapers'
+    invalid escapes (yourbittorrent.py `re.sub('\\s*in.*', ...)`). The
+    providers are compiled from the bundled .py files at runtime, and stderr
+    goes to backend.log at ERROR: 24 alarming lines on the dev PC in one day
+    (review 2026-12-09 §5). Cocoscrapers is read-only, so the files stay as
+    they are. A compiler warning's module is its file path, hence the regex.
+    """
+    warnings.filterwarnings("ignore", category=SyntaxWarning, module=r".*cocoscrapers.*")
+
+
+_quiet_cocoscrapers_warnings()
 _install_kodi_stub()
 
 import cocoscrapers  # noqa: E402  (must follow kodi_stub install)

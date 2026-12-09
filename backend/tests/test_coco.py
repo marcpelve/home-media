@@ -639,3 +639,24 @@ def test_scrape_stops_waiting_for_a_slow_provider(monkeypatch):
     out = cd.scrape(cd.build_movie_data("M", "2020", "tt1"))
     assert time.monotonic() - t < 1.5
     assert [s["hash"] for s in out] == ["fast1"]
+
+
+def test_cocoscrapers_syntax_warnings_are_ignored():
+    """Review 2026-12-09 §5: compiling a provider with invalid escapes logged
+    SyntaxWarnings to backend.log at ERROR."""
+    import warnings
+    from pathlib import Path
+
+    from app import coco_driver
+
+    src = next((Path(coco_driver.__file__).parent / "coco").rglob("yourbittorrent.py"))
+    text = src.read_text(encoding="utf-8", errors="replace")
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        compile(text, str(src), "exec")
+    assert any(w.category is SyntaxWarning for w in seen), "the file still has them"
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        coco_driver._quiet_cocoscrapers_warnings()
+        compile(text, str(src), "exec")
+    assert [w for w in seen if w.category is SyntaxWarning] == []
