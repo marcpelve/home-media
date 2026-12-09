@@ -12,6 +12,10 @@ playback watcher (app/playback.py) saves progress and notices the end of the
 file; /play/position then reports the watcher's state, including "ended",
 without touching the pipe. /play/progress stays for older frontends.
 
+When HDR switching could apply (app/hdr.py), /play loads the file paused,
+lets the switcher decide from the first frame's video params, waits for the
+display to change mode after a switch, then unpauses.
+
 Every /play also sets mpv's audio and subtitle languages for the file
 (playback_languages): English audio and subtitles by default, the title's
 original language first when it isn't English and "prefer original audio"
@@ -23,6 +27,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+import time
 
 import anyio
 from fastapi import APIRouter, HTTPException, Request
@@ -147,6 +152,49 @@ def playback_languages(db_path: str, tmdb_client, title_id: int | None,
     return {"alang": alang, "slang": [subs]}
 
 
+# HDR switching before the film starts (app/hdr.py): /play loads the file
+# paused, waits this long at most for the first frame's video params, and
+# after a switch gives the display this long to change mode (1-2 s of black
+# on the dev monitor) before unpausing. Otherwise that black landed about
+# 2 s into the film, where the watcher used to make the switch.
+_HDR_PARAMS_WAIT_S = 3.0
+_HDR_SETTLE_S = 1.5
+
+
+def _switch_hdr_before_start(client: MpvClient, hdr) -> bool:
+    """With the file loaded and paused, hand its transfer and display to the
+    HDR switcher. Returns True when it decided (switched or not), so the
+    watcher needn't check again; False when mpv gave no video params in
+    time (the watcher then checks once it plays). Never raises."""
+    deadline = time.monotonic() + _HDR_PARAMS_WAIT_S
+    transfer = None
+    while True:
+        try:
+            params = client.get_property("video-params") or {}
+            transfer = params.get("gamma") or params.get("transfer")
+        except MpvError:
+            transfer = None
+        if transfer or time.monotonic() >= deadline:
+            break
+        time.sleep(0.1)
+    if not transfer:
+        log.info("hdr: no video params within %.0f s; checking once it plays",
+                 _HDR_PARAMS_WAIT_S)
+        return False
+    try:
+        names = client.get_property("display-names") or []
+    except MpvError:
+        names = []
+    try:
+        switched = hdr.video_loaded(transfer, names[0] if names else None)
+    except Exception as e:  # never stop playback over HDR
+        log.warning("hdr check before play failed: %s", e)
+        return False
+    if switched:
+        time.sleep(_HDR_SETTLE_S)
+    return True
+
+
 def _safe_position(client: MpvClient) -> dict:
     try:
         return client.read_position()
@@ -175,16 +223,37 @@ def play(req: PlayRequest, request: Request):
         log.warning("mpv refused %s; track choice may differ", ", ".join(refused))
     log.info("languages for %s:%s: audio %s, subtitles %s", req.type, req.title_id,
              ",".join(langs["alang"]), ",".join(langs["slang"]))
-    client.play(target)
-    # Resume: seek to the saved position. A seek before the file loads is a
-    # no-op in mpv, so wait for it to load first.
-    if req.start_seconds and req.start_seconds > 0:
-        client.wait_loaded()
-        client.set_position(req.start_seconds)
     watched = watcher is not None and req.title_id is not None
+    # Only a watched session switches HDR (the watcher switches it back).
+    hdr = getattr(request.app.state, "hdr", None) if watched else None
+    pre_hdr = hdr is not None and hdr.can_switch()
+    hdr_checked = False
+    if pre_hdr:
+        client.pause()  # load paused: decide HDR before the first frame plays
+    try:
+        client.play(target)
+        loaded = True
+        # Resume: seek to the saved position. A seek before the file loads is
+        # a no-op in mpv, so wait for it to load first.
+        if pre_hdr or (req.start_seconds and req.start_seconds > 0):
+            loaded = client.wait_loaded()
+        if req.start_seconds and req.start_seconds > 0:
+            client.set_position(req.start_seconds)
+        if pre_hdr and loaded:
+            hdr_checked = _switch_hdr_before_start(client, hdr)
+    except Exception:
+        if pre_hdr:
+            hdr.restore()  # no session will end to switch it back
+        raise
+    finally:
+        if pre_hdr:
+            try:
+                client.resume()  # never leave a file paused
+            except MpvError as e:
+                log.warning("couldn't unpause after the HDR check: %s", e)
     if watched:
         watcher.start(PlaybackSession(req.title_id, req.type, req.season,
-                                      req.episode))
+                                      req.episode), hdr_checked=hdr_checked)
     request.app.state.play_watched = watched
     return {"playing": target, "position": _safe_position(client)}
 
