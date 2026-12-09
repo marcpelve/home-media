@@ -154,11 +154,12 @@ def playback_languages(db_path: str, tmdb_client, title_id: int | None,
 
 # HDR switching before the film starts (app/hdr.py): /play loads the file
 # paused, waits this long at most for the first frame's video params, and
-# after a switch gives the display this long to change mode (1-2 s of black
-# on the dev monitor) before unpausing. Otherwise that black landed about
-# 2 s into the film, where the watcher used to make the switch.
+# after a switch gives the display this long to change mode before
+# unpausing. Otherwise that black landed about 2 s into the film, where the
+# watcher used to make the switch. 1.5 s cut off the start on the dev
+# monitor (the user's test); 1.75 s covers it.
 _HDR_PARAMS_WAIT_S = 3.0
-_HDR_SETTLE_S = 1.5
+_HDR_SETTLE_S = 1.75
 
 
 def _switch_hdr_before_start(client: MpvClient, hdr) -> bool:
