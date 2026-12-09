@@ -1,5 +1,5 @@
 // Frontend build (CommonJS: package.json is "type": "module"): copy src/ -> dist/ (the frontendDist Tauri embeds) and
-// stamp a content hash onto the main.js / styles.css references in
+// stamp a content hash onto the detail.js / main.js / styles.css references in
 // index.html.
 //
 // Why the hash: the Tauri webview (WebView2) caches assets served from
@@ -28,7 +28,7 @@ const hashOf = (file) =>
 
 const indexPath = path.join(dist, "index.html");
 let html = fs.readFileSync(indexPath, "utf8");
-for (const file of ["main.js", "styles.css"]) {
+for (const file of ["detail.js", "main.js", "styles.css"]) {
   const escaped = file.replace(/\./g, "\\.");
   // "main.js" or "main.js?v=anything", in either quote style.
   const re = new RegExp(`(["'])${escaped}(?:\\?v=[^"']*)?\\1`, "g");
