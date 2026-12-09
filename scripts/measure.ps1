@@ -24,6 +24,13 @@ Each run prints a table and appends rows to
 %LOCALAPPDATA%\HomeMedia\logs\measure.csv (with the app version), so the
 v0.2.6 baseline and the 0.3.0 numbers end up side by side.
 
+Download speed (dl_mb_s): the MB/s that running downloads wrote to disk over
+the run, so "downloading" runs on different PCs or versions compare like for
+like. It asks the backend once at the start which downloads are running
+(GET /downloads) and then only reads their file sizes, so it adds no load.
+Blank when nothing was downloading. A CSV from an older measure.ps1 gets the
+new column added (its old rows are kept, with it blank).
+
 Memory: "WS" is the working set (RAM in use right now), "Private" is memory
 only this process owns (the better number for growth). CPU is a percentage of
 the whole machine (all cores = 100%).
@@ -110,6 +117,23 @@ function Get-AppVersion([int]$shellPid) {
     return 'unknown'
 }
 
+# File path -> size in bytes, for the downloads running now. One request to
+# the backend; $null when it doesn't answer.
+function Get-ActiveDownloads {
+    try {
+        $r = Invoke-RestMethod -Uri 'http://127.0.0.1:8790/downloads' -TimeoutSec 5
+    } catch { return $null }
+    $out = @{}
+    foreach ($d in @($r.downloads)) {
+        if ($d.status -eq 'downloading' -and $d.file_path) { $out[[string]$d.file_path] = 0 }
+    }
+    return $out
+}
+
+function Get-FileBytes([string]$path) {
+    try { return (Get-Item -LiteralPath $path -ErrorAction Stop).Length } catch { return 0 }
+}
+
 $tree = Get-AppTree
 if (-not $tree) {
     Write-Host 'Home Media is not running (no home-media.exe found). Open the app first.' -ForegroundColor Red
@@ -121,6 +145,11 @@ try { $shellName = (Get-Process -Id $tree.ShellPid).ProcessName } catch { }
 
 Write-Host ("Measuring '{0}' for {1} s: Home Media {2} (shell {3}, pid {4}; backend pid {5}); {6} logical cores." -f `
     $Label, $Seconds, $version, $shellName, $tree.ShellPid, $tree.BackendPid, $Cores)
+
+$downloads = Get-ActiveDownloads
+if ($null -ne $downloads) {
+    foreach ($f in @($downloads.Keys)) { $downloads[$f] = Get-FileBytes $f }
+}
 
 # Per-sample sums per group, collected across the run.
 $samples = @{}
@@ -180,6 +209,17 @@ for ($i = 0; $i -le $Seconds; $i++) {
     if ($wait -gt 0) { Start-Sleep -Milliseconds ([int]($wait * 1000)) }
 }
 Write-Progress -Activity "Measuring '$Label'" -Completed
+$runSeconds = $lastTick.Elapsed.TotalSeconds
+
+# A download that finished mid-run still counts: its file kept growing until
+# then. One that started mid-run isn't in the list and doesn't.
+$dlMbS = ''
+$hadDownloads = ($null -ne $downloads) -and ($downloads.Count -gt 0)
+if ($hadDownloads -and $runSeconds -gt 0) {
+    $grown = 0.0
+    foreach ($f in @($downloads.Keys)) { $grown += [math]::Max(0, (Get-FileBytes $f) - $downloads[$f]) }
+    $dlMbS = [math]::Round($grown / 1MB / $runSeconds, 2)
+}
 
 function Stat($list) {
     if ($list.Count -eq 0) { return @{ avg = 0.0; peak = 0.0 } }
@@ -196,6 +236,7 @@ $rows = foreach ($g in $Groups + 'total') {
         ws_avg_mb = [math]::Round($ws.avg, 1); ws_peak_mb = [math]::Round($ws.peak, 1)
         priv_avg_mb = [math]::Round($pv.avg, 1); priv_peak_mb = [math]::Round($pv.peak, 1)
         cpu_avg_pct = [math]::Round($cp.avg, 2); cpu_peak_pct = [math]::Round($cp.peak, 2)
+        dl_mb_s = $dlMbS
     }
 }
 
@@ -205,10 +246,27 @@ $rows | Format-Table @{ n = 'group'; e = { $_.group } },
     @{ n = 'WS avg MB'; e = { $_.ws_avg_mb }; a = 'right' }, @{ n = 'WS peak MB'; e = { $_.ws_peak_mb }; a = 'right' },
     @{ n = 'Private avg MB'; e = { $_.priv_avg_mb }; a = 'right' }, @{ n = 'Private peak MB'; e = { $_.priv_peak_mb }; a = 'right' },
     @{ n = 'CPU avg %'; e = { $_.cpu_avg_pct }; a = 'right' }, @{ n = 'CPU peak %'; e = { $_.cpu_peak_pct }; a = 'right' } -AutoSize | Out-Host
+if ($null -eq $downloads) {
+    Write-Host "Download speed: the backend didn't answer GET /downloads."
+} elseif (-not $hadDownloads) {
+    Write-Host 'Download speed: nothing was downloading at the start.'
+} else {
+    Write-Host ("Download speed: {0} MB/s written to disk ({1} download(s))." -f $dlMbS, $downloads.Count)
+}
 
 try {
     $dir = Split-Path -Parent $Csv
     if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir | Out-Null }
+    # Export-Csv -Append refuses rows whose columns differ from the file's,
+    # so give an older file the new column first (old rows keep it blank).
+    if (Test-Path -LiteralPath $Csv) {
+        $header = Get-Content -LiteralPath $Csv -TotalCount 1
+        if ($header -and $header -notmatch '"dl_mb_s"') {
+            $old = @(Import-Csv -LiteralPath $Csv)
+            $old | Select-Object *, @{ n = 'dl_mb_s'; e = { '' } } |
+                Export-Csv -LiteralPath $Csv -NoTypeInformation -Encoding UTF8
+        }
+    }
     $rows | Export-Csv -LiteralPath $Csv -NoTypeInformation -Append -Encoding UTF8
     Write-Host "Appended to $Csv"
 } catch {
