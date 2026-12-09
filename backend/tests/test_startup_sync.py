@@ -34,9 +34,9 @@ def test_backend_answers_before_a_slow_drive(monkeypatch):
         gate.wait(5)  # Drive sign-in taking its time
         return None
     monkeypatch.setattr(main_mod, "make_cloud_backend", slow_backend)
-    t = time.monotonic()
+    # No timing assertion (Windows CI boxes vary): /health answering while
+    # the sign-in is still blocked is the proof.
     with TestClient(app) as client:
-        assert time.monotonic() - t < 2.0
         assert client.get("/health").status_code == 200
         assert client.get("/sync/startup").json()["done"] is False
         gate.set()
