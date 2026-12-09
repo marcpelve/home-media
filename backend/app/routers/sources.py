@@ -17,7 +17,10 @@ import asyncio
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
-from app.coco_driver import build_movie_data, build_tv_data, scrape
+from app import anime_sources, seasons
+from app.coco_driver import (MIN_QUALITY_RANK, _parse_capabilities, _quality_rank,
+                             build_movie_data, build_tv_data, rank_sources, scrape)
+from app.routers.settings import language_settings
 from app.source_cache import SourceCache, make_key
 from app.tmdb import TmdbClient
 
@@ -55,6 +58,48 @@ def _extract_aliases(details: dict) -> list[str]:
     return raw
 
 
+async def _anime_numbers(request, client, details, season, episode) -> dict:
+    """seasons.episode_numbers with the title's layout (cached TMDB data)."""
+    try:
+        layout = (await seasons.season_layout(
+            client, request.app.state.db_path, details))["layout"]
+    except Exception:
+        layout = None
+    return seasons.episode_numbers(details, layout, season, episode)
+
+
+async def _anime_titles(client, tmdb_id: int, details: dict) -> list[str]:
+    try:
+        alts = await client.alternative_titles(tmdb_id)
+    except Exception:
+        alts = None
+    return anime_sources.search_titles(details, alts)
+
+
+async def _scrape_anime(data: dict, titles: list[str], numbers: dict) -> list[dict]:
+    """Cocoscrapers and nyaa together, merged by hash (the better-seeded copy
+    wins), 1080p and up, ranked like Cocoscrapers' own results."""
+    coco, nyaa = await asyncio.gather(
+        asyncio.to_thread(scrape, data),
+        anime_sources.search(titles, numbers, _parse_capabilities),
+    )
+    best: dict[str, dict] = {}
+    for src in [*coco, *nyaa]:
+        if _quality_rank(src["quality"]) < MIN_QUALITY_RANK:
+            continue
+        prev = best.get(src["hash"])
+        if prev is None or src["seeders"] > prev["seeders"]:
+            best[src["hash"]] = src
+    return rank_sources(list(best.values()))
+
+
+def _want_dub(db_path: str) -> bool:
+    """Anime audio wanted in a dub: the audio language isn't Japanese and
+    "prefer original audio" is off (with it on, Japanese plays anyway)."""
+    prefs = language_settings(db_path)
+    return prefs["audio_lang"] not in ("ja", "jpn") and not prefs["prefer_original_audio"]
+
+
 @router.post("/{tmdb_id}")
 async def get_sources(tmdb_id: int, query: SourceQuery, request: Request):
     client = _get_tmdb_client(request)
@@ -87,15 +132,22 @@ async def get_sources(tmdb_id: int, query: SourceQuery, request: Request):
     key = make_key(tmdb_id, media_type,
                    query.season if is_episode else None,
                    query.episode if is_episode else None)
+    # Anime (v0.4.0): nyaa next to Cocoscrapers, and both search by the
+    # real season (Blue Box S02E01, not TMDB's S01E26). The cache key above
+    # stays TMDB's numbers.
+    numbers = None
+    if is_episode and seasons.is_anime(details):
+        numbers = await _anime_numbers(request, client, details, query.season, query.episode)
     if is_episode:
         year = _extract_year(details.get("first_air_date"))
         show_title = details.get("name", "")
+        s, e = numbers["display"] if numbers else (query.season, query.episode)
         data = build_tv_data(
             show_title=show_title,
             year=year,
             imdb=imdb,
-            season=query.season,
-            episode=query.episode,
+            season=s,
+            episode=e,
             aliases=aliases,
         )
     else:
@@ -108,8 +160,19 @@ async def get_sources(tmdb_id: int, query: SourceQuery, request: Request):
             aliases=aliases,
         )
 
+    if numbers is not None:
+        titles = await _anime_titles(client, tmdb_id, details)
+
+        async def factory():
+            return await _scrape_anime(data, titles, numbers)
+    else:
+        def factory():
+            return asyncio.to_thread(scrape, data)
     results, from_cache, age_s = await _get_source_cache(request).get_or_scrape(
-        key, lambda: asyncio.to_thread(scrape, data), refresh=query.refresh)
+        key, factory, refresh=query.refresh)
+    if numbers is not None:
+        # Per response, so a change to the Language settings applies at once.
+        results = rank_sources(results, _want_dub(request.app.state.db_path))
     # Annotate each source with whether it is already cached on the Torbox
     # debrid (cached = instant download). Checks run concurrently, so the
     # wall time is ~one API call; repeated hashes short-circuit through the

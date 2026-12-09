@@ -446,6 +446,11 @@ class TmdbClient:
             out.append({**g, "groups": detail.get("groups") or []})
         return out
 
+    async def alternative_titles(self, tmdb_id: int) -> dict:
+        """A show's other titles (with a "Romaji" one for most anime), for
+        the anime source search (app/anime_sources.py)."""
+        return await self._fetch(f"tv/{tmdb_id}/alternative_titles", TTL_DETAILS)
+
     async def season_episodes(self, tmdb_id: int, season: int) -> dict:
         """Episodes for a season; each carries still_path, name, overview."""
         return await self._fetch(

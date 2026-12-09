@@ -143,7 +143,10 @@ def _cap_tier(tags):
     return 2
 
 
-def _size_gb(size_str: str) -> float:
+def _size_gb(size_str) -> float:
+    # Cocoscrapers' providers give a number of GB; "1.50 GB" strings too.
+    if isinstance(size_str, (int, float)):
+        return float(size_str)
     m = _SIZE_RE.search(str(size_str or ""))
     return float(m.group(1)) if m else 0.0
 
@@ -237,14 +240,27 @@ def scrape(data: dict) -> list[dict]:
         s for s in best_by_hash.values()
         if _quality_rank(s["quality"]) >= MIN_QUALITY_RANK and s["seeders"] >= MIN_SEEDERS
     ]
-    # Quality (4K before 1080p) is primary; within each tier, Dolby Vision
-    # beats HDR beats no-HDR, then seeders, then size.
-    ranked.sort(
-        key=lambda x: (
-            -_quality_rank(x["quality"]),
-            _cap_tier(x["tags"]),
-            -x["seeders"],
-            -_size_gb(x["size"]),
-        )
-    )
-    return ranked
+    return rank_sources(ranked)
+
+
+def _audio_tier(tags, want_dub: bool) -> int:
+    """Anime audio (anime_sources.audio_tags): wanting a dub, Dual Audio (0)
+    beats dub-only (1) beats Japanese-only (2); otherwise a dub-only release
+    (no Japanese track) goes last (1) and the rest tie (0)."""
+    if want_dub:
+        return 0 if "Dual Audio" in tags else 1 if "Dub" in tags else 2
+    return 1 if "Dub" in tags else 0
+
+
+def rank_sources(sources: list[dict], want_dub: bool = False) -> list[dict]:
+    """Sources best first: quality (4K before 1080p), then for anime the
+    audio the user wants, then Dolby Vision before HDR before no HDR, then
+    seeders, then size. Non-anime sources have no audio tags, so the audio
+    tier never changes their order."""
+    return sorted(sources, key=lambda x: (
+        -_quality_rank(x["quality"]),
+        _audio_tier(x.get("tags") or [], want_dub),
+        _cap_tier(x.get("tags") or []),
+        -x["seeders"],
+        -_size_gb(x["size"]),
+    ))
