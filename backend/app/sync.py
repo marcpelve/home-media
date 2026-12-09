@@ -718,7 +718,13 @@ def startup_pull(backend, db_path, timeout: float = 60.0) -> tuple[int, list[str
         _full_sync_lock.release()
 
 
-async def leave_sync(pusher, timeout: float = 20.0) -> dict:
+# Below the frontend's quit timeout (QUIT_SYNC_TIMEOUT_MS, 15 s in main.js):
+# the backend must answer before the frontend gives up, or a quit during a
+# slow loop sync reads as a failure in the log (review 2026-12-08 §6).
+LEAVE_SYNC_WAIT_S = 10.0
+
+
+async def leave_sync(pusher, timeout: float = LEAVE_SYNC_WAIT_S) -> dict:
     """The sync when leaving the app (power button or the window's X).
 
     Pushes only what changed on this PC: the pusher's pending keys plus any

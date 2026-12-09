@@ -724,3 +724,18 @@ def test_run_full_sync_without_waiting_reports_busy(monkeypatch):
     finally:
         release.set()
         t.join(5)
+
+
+def test_loop_logs_failed_titles_but_not_clean_runs(caplog):
+    """Review 2026-12-08 §9: per-title failures come back in the result's
+    error, so the loop logs them; clean and busy ticks stay quiet."""
+    import logging
+    from app.main import _log_loop_sync
+    from app.sync import BUSY
+
+    with caplog.at_level(logging.INFO, logger="app.main"):
+        _log_loop_sync({"pushed": 3, "pulled": 1, "error": None})
+        _log_loop_sync({"pushed": 0, "pulled": 0, "error": BUSY})
+        _log_loop_sync({"pushed": 2, "pulled": 0, "error": "push tv:5: quota"})
+    lines = [r.getMessage() for r in caplog.records if r.levelno >= logging.INFO]
+    assert lines == ["sync (loop): pushed=2 pulled=0 error=push tv:5: quota"]
