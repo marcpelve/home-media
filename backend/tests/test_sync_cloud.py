@@ -739,3 +739,89 @@ def test_loop_logs_failed_titles_but_not_clean_runs(caplog):
         _log_loop_sync({"pushed": 2, "pulled": 0, "error": "push tv:5: quota"})
     lines = [r.getMessage() for r in caplog.records if r.levelno >= logging.INFO]
     assert lines == ["sync (loop): pushed=2 pulled=0 error=push tv:5: quota"]
+
+
+# ---------------------------------------------------------------------------
+# A read that fails mid-pull (2026-12-09: one Drive ReadTimeout, then
+# StopIteration for every later title, and 30 titles pushed unread)
+# ---------------------------------------------------------------------------
+
+
+class _TimeoutOnBackend(_RecordingBackend):
+    """Reads of the keys in *fail* time out; the rest answer from docs."""
+
+    def __init__(self, remote, fail):
+        super().__init__(remote)
+        self.fail = set(fail)
+
+    def read_title(self, key):
+        if key in self.fail:
+            import httpx
+            raise httpx.ReadTimeout("The read operation timed out")
+        return super().read_title(key)
+
+
+def test_a_timed_out_read_spoils_neither_later_reads_nor_their_docs(tmp_path):
+    db = tmp_path / "d.db"
+    init_db(db)
+    for tid in (1, 2, 3):
+        _add_title(db, tid, "movie", f"Film {tid}", "2026-01-01 10:00:00")
+        _add_watch(db, tid, "2026-01-01 11:00:00", position_ms=1000)
+    # The other PC watched further in all three (newer remote docs).
+    remote = {f"movie:{tid}": _doc(tid, f"Film {tid}", "2026-01-01T10:00:00Z", watch=[
+        _watch_entry(5000, 9000, 0, "2026-01-05T11:00:00Z")]) for tid in (1, 2, 3)}
+    be = _TimeoutOnBackend(remote, fail={"movie:1"})
+
+    result = sync_all_cloud(be, db)
+
+    assert "movie:1: ReadTimeout" in result["error"]
+    assert "StopIteration" not in result["error"], "later reads still answer"
+    assert result["pulled"] == 2, "films 2 and 3 merged"
+    assert be.writes == [], "nothing pushed: 2 and 3 are older here, 1 wasn't read"
+    conn = _conn(db)
+    try:
+        pos = dict(conn.execute("SELECT title_id, position_ms FROM watch_progress"))
+    finally:
+        conn.close()
+    assert pos == {1: 1000, 2: 5000, 3: 5000}
+
+
+def test_an_unread_title_is_not_pushed_even_when_newer_here(tmp_path):
+    db = tmp_path / "d.db"
+    init_db(db)
+    _add_title(db, 1, "movie", "Film 1", "2026-01-09 10:00:00")
+    be = _TimeoutOnBackend({"movie:1": _doc(1, "Film 1", "2026-01-01T10:00:00Z")},
+                           fail={"movie:1"})
+    result = sync_all_cloud(be, db)
+    assert result["pushed"] == 0 and be.writes == []
+    be.fail.clear()  # the next round reads it, and pushes
+    assert sync_all_cloud(be, db)["pushed"] == 1
+
+
+def test_a_corrupt_remote_doc_is_still_healed(tmp_path):
+    db = tmp_path / "d.db"
+    init_db(db)
+    _add_title(db, 1, "movie", "Film 1", "2026-01-01 10:00:00")
+    root = tmp_path / "remote"
+    be = LocalFolderBackend(root)
+    (root / "movies" / "1.json").write_text("{not json", encoding="utf-8")
+    result = sync_all_cloud(be, db)
+    assert "JSONDecodeError" in result["error"]
+    assert result["pushed"] == 1
+    assert be.read_title("movie:1")["title"]["title"] == "Film 1"
+
+
+def test_nothing_is_pushed_when_the_listing_fails(tmp_path):
+    db = tmp_path / "d.db"
+    init_db(db)
+    _add_title(db, 1, "movie", "Film 1", "2026-01-01 10:00:00")
+
+    class _NoListing(_RecordingBackend):
+        def list_titles(self):
+            import httpx
+            raise httpx.ConnectTimeout("timed out")
+
+    be = _NoListing()
+    result = sync_all_cloud(be, db)
+    assert "pull: ConnectTimeout" in result["error"]
+    assert result["pushed"] == 0 and be.writes == []
