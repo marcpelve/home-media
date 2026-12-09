@@ -4,8 +4,12 @@ mpv can't turn Windows HDR on: it tone-maps an HDR file down to SDR while
 Windows HDR is off. Kodi switches Windows HDR on for the display it plays
 on, then off again; this does the same. The user's test (2026-12-08)
 showed mpv picks the change up mid-playback (its output went from gamma
-2.2/BT.709 to PQ/BT.2020 when Win+Alt+B switched HDR on), so switching
-after the file has loaded is enough.
+2.2/BT.709 to PQ/BT.2020 when Win+Alt+B switched HDR on). /play loads the
+file paused, asks the switcher once the first frame's video params are
+known, and unpauses after the display has changed mode, so the 1-2 s of
+black comes before the film (routers/play.py). The watcher checks once the
+file plays only if /play couldn't decide, and switches back when the
+session ends.
 
 HdrSwitcher holds the policy: switch only for an HDR transfer (pq, hlg),
 only a display that supports HDR and has it off, only when the setting is
@@ -287,6 +291,12 @@ class HdrSwitcher:
 
     def enabled(self) -> bool:
         return self._get(SETTING) != ""   # unset or "1" = on
+
+    def can_switch(self) -> bool:
+        """Whether a switch is possible at all (a display API and the
+        setting on), so /play only waits for the first frame when it could
+        matter."""
+        return self._api is not None and self.enabled()
 
     # -- policy ----------------------------------------------------------------
 

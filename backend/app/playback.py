@@ -100,12 +100,14 @@ class PlaybackWatcher:
         with self._lock:
             return dict(self._state)
 
-    def start(self, session: PlaybackSession) -> None:
+    def start(self, session: PlaybackSession, hdr_checked: bool = False) -> None:
         """Begin watching *session*; ends (and saves) any running one first.
 
         Call it after the new file has been handed to mpv: the previous
         session must be ended *before* loadfile (see end()), or its final
-        save would read the new file's position.
+        save would read the new file's position. hdr_checked: /play already
+        handed this file to the HDR switcher before unpausing it, so the
+        watcher doesn't check again (it still switches back at the end).
         """
         self.end(save=True)
         with self._lock:
@@ -117,7 +119,7 @@ class PlaybackWatcher:
             self._last_saved_pos = None
             self._paused = False
             self._started_at = time.monotonic()
-            self._hdr_checked = False
+            self._hdr_checked = hdr_checked
             self._hdr_tries = 0
             stop_evt = threading.Event()
             self._stop_evt = stop_evt

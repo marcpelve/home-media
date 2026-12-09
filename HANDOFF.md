@@ -149,10 +149,10 @@ Details are in `docs/perf-baseline.md`.
 1. **HTPC:** install the official 0.3.0 setup over the local RC build. Then
    play an HDR title there to check the TV switches into HDR and back.
 2. **The backlog for 0.3.x/0.4.0:** `docs/review-2026-12-08-v0.3.0.md` (new;
-   its "Suggested order" is the starting point). PROGRESS.md "Later" has:
-   - switch HDR before the first frame, so the 1-2 s of black isn't
-     mid-film;
-   - `measure.ps1` recording download speed.
+   its "Suggested order" is the starting point). Done since the release:
+   HDR switches before the film starts (§8). Declined: tests in the release
+   workflow (§1). Skipped while there's no autoplay: §2. PROGRESS.md "Later"
+   still has `measure.ps1` recording download speed.
 3. **Still open from before:** publish the Google OAuth consent screen; bump
    CI's pinned mpv when shinchiro prunes the 2026-11-11 build; remaining
    items in the older reviews.
