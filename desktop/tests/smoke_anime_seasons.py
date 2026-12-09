@@ -9,9 +9,10 @@ and Season 2 (S1E26-37). What it checks:
   Season 2, E2), and the Play button says so;
 - Season 2's cards are E1-E12, and their progress comes from TMDB season 1;
 - playing a card asks for sources with TMDB's numbers (S1E26);
-- the season's own name ("Second Summer") is a heading over its episodes,
-  with its aired episode count and year (plan B), and no heading when the
-  name is just "Season 1";
+- Blue Box's group names its seasons only "Season N", so there is no
+  subtitle or heading; Mob Psycho 100's TMDB seasons have their own names
+  ("Mob Psycho II"), shown under "Season 2" in the list and as a heading
+  over its episodes with the aired count and year (plan B);
 - Watched > "Season 2" marks only its aired episodes, S1E26-34;
 - "Download season 2" (episode menu, v0.4.0) sends Season 2's aired
   episodes with TMDB's numbers and the numbers shown, after a confirm; the
@@ -53,7 +54,9 @@ LAYOUT = {
     "group_id": "g-seasons", "group_name": "Seasons",
     "seasons": [
         {"n": 1, "name": "Season 1", "episodes": [ep(1, e, e) for e in range(1, 26)]},
-        {"n": 2, "name": "Second Summer", "episodes": [ep(2, e, 25 + e) for e in range(1, 13)]},
+        # TMDB's "Seasons" group names them just "Season 1" / "Season 2"
+        # (scripts/anime_survey.py, 2026-12-09).
+        {"n": 2, "name": "Season 2", "episodes": [ep(2, e, 25 + e) for e in range(1, 13)]},
     ],
 }
 BASE = {
@@ -66,6 +69,19 @@ TITLE = dict(BASE, layout=LAYOUT, layout_choice="auto", layout_choices=[
     {"id": "tmdb", "name": "TMDB order"},
     {"id": "group:g-seasons", "name": "Seasons", "seasons": 2},
 ])
+
+
+# Mob Psycho 100 as TMDB has it (scripts/anime_survey.py, 2026-12-09): its
+# own seasons carry names and it has no "Seasons" group, so no layout.
+MOB = {
+    "id": 67075, "name": "Mob Psycho 100", "_type": "tv", "overview": "",
+    "genres": [{"id": 16, "name": "Animation"}],
+    "seasons": [{"season_number": 0, "name": "Specials", "episode_count": 9, "air_date": "2016-09-28"},
+                {"season_number": 1, "name": "Mob Psycho", "episode_count": 12, "air_date": "2016-07-12"},
+                {"season_number": 2, "name": "Mob Psycho II", "episode_count": 13, "air_date": "2019-01-07"},
+                {"season_number": 3, "name": "Mob Psycho III", "episode_count": 12, "air_date": "2022-10-06"}],
+    "last_episode_to_air": {"season_number": 3, "episode_number": 12},
+}
 
 
 def check(name, ok, detail=""):
@@ -93,6 +109,16 @@ class Fake:
         self.calls.append((method, path, body))
         if path == "/tmdb/title/207347":
             return r.fulfill(json=TITLE)
+        if path == "/tmdb/title/67075":
+            return r.fulfill(json=MOB)
+        if path.startswith("/tmdb/season/67075/"):
+            n = int(path.rsplit("/", 1)[1])
+            count = {1: 12, 2: 13, 3: 12}.get(n, 0)
+            return r.fulfill(json={"episodes": [
+                {"episode_number": e, "name": f"Episode {e}", "air_date": "2019-01-07"}
+                for e in range(1, count + 1)]})
+        if path == "/watch/progress/67075":
+            return r.fulfill(json={"season": 2, "episode": 1})
         if path == "/tmdb/layout/207347":
             return r.fulfill(json={"layout": None, "layout_choice": body.get("choice"),
                                    "layout_choices": TITLE["layout_choices"]})
@@ -151,15 +177,14 @@ def main():
         items = season_items(page)
         check("two real seasons listed",
               [(i["n"], i["text"]) for i in items] == [("1", "Season 1"), ("2", "Season 2")], items)
-        check("a season's own name only when it says more",
-              [i["sub"] for i in items] == ["", "Second Summer"], items)
+        check("no own name when the group only says \"Season N\"",
+              [i["sub"] for i in items] == ["", ""], items)
         check("opens on the episode the user is on, as shown",
               page.inner_text(".ep-picker .season-btn") == "Season 2"
               and page.inner_text(".play-btn") == "Play S2 E2",
               (page.inner_text(".ep-picker .season-btn"), page.inner_text(".play-btn")))
         head = page.inner_text(".season-head")
-        check("the season's own name over its episodes",
-              head.split("\n") == ["Second Summer", "9 episodes \u00b7 2025"], head)
+        check("no heading over the episodes either", head == "", head)
         labels = page.eval_on_selector_all(".ep-card .ep-name", "els => els.map(e => e.textContent)")
         check("Season 2 has E1-E12", len(labels) == 12 and labels[0].startswith("E1 ")
               and labels[-1].startswith("E12 "), labels[:2])
@@ -251,6 +276,19 @@ def main():
         check("TMDB order: one season of 37", [i["n"] for i in items] == ["1"]
               and page.inner_text(".play-btn") == "Play S1 E27",
               (items, page.inner_text(".play-btn")))
+
+        # A show whose TMDB seasons have their own names.
+        page.evaluate("() => navPush('detail', { id: 67075, type: 'tv' })")
+        page.wait_for_function("document.querySelector('.ep-picker .season-btn') && "
+                               "document.querySelector('.ep-picker .season-btn').textContent === 'Season 2'",
+                               timeout=5000)
+        page.wait_for_selector(".ep-card")
+        items = season_items(page)
+        check("TMDB season names under Season N",
+              [i["sub"] for i in items] == ["Mob Psycho", "Mob Psycho II", "Mob Psycho III"], items)
+        head = page.inner_text(".season-head")
+        check("named season: heading with count and year",
+              head.split("\n") == ["Mob Psycho II", "13 episodes \u00b7 2019"], head)
         browser.close()
 
     failed = [r for r in results if not r[1]]
