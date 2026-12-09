@@ -94,7 +94,7 @@ class FakeWatcher:
     def end(self, save=True):
         pass
 
-    def start(self, session, hdr_checked=False):
+    def start(self, session, hdr_checked=False, slang=None):
         self.started.append((session, hdr_checked))
 
     def state(self):

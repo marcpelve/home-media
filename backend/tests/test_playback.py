@@ -220,3 +220,20 @@ def test_thread_saves_while_nobody_is_on_now_playing(tmp_path):
     assert w.state()["ended"] is True
     row = watch.get_progress(str(db), EP.title_id, EP.season, EP.episode, "tv")
     assert row["completed"] == 1
+
+
+def test_subtitles_are_chosen_once_after_the_first_frame(tmp_path):
+    """v0.4.0: full subtitles over "Signs & Songs" (MpvClient.choose_full_
+    subtitles), asked once per session, only after the file plays."""
+    w, mpv, _, db = _setup(tmp_path)
+    asked = []
+    mpv.choose_full_subtitles = lambda slang: asked.append(list(slang)) or "signs -> full"
+    w.start(EP, slang=["en"])
+    mpv.push(time_pos=None, duration=None)  # still loading
+    _tick(w, EP)
+    assert asked == []
+    for t in (1.0, 2.0, 3.0):
+        mpv.push(time_pos=t, duration=1400.0)
+        _tick(w, EP)
+    assert asked == [["en"]]
+    w.end(save=False)

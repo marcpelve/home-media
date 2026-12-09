@@ -26,6 +26,7 @@ import ctypes
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -248,6 +249,28 @@ class PipeTransport:
             self._cond.notify_all()
 
 
+_SIGNS = re.compile(r"sign|song|forced|karaoke|lyric", re.I)
+# mpv reports a track's language as the file has it: "en", "eng", "en-US".
+_LANG_ALIASES = {"en": {"en", "eng"}, "ja": {"ja", "jpn"}, "es": {"es", "spa"},
+                 "fr": {"fr", "fre", "fra"}, "de": {"de", "ger", "deu"},
+                 "it": {"it", "ita"}, "pt": {"pt", "por"}, "ko": {"ko", "kor"}}
+
+
+def _lang_matches(lang, wanted: set[str]) -> bool:
+    if not lang:
+        return False
+    code = str(lang).lower().split("-")[0]
+    return any(code in _LANG_ALIASES.get(w, {w}) for w in wanted)
+
+
+def _sub_rank(track: dict) -> tuple:
+    """Lower is better: full subtitles before signs/songs/forced tracks,
+    then a track called "full", then the file's default, then file order."""
+    title = track.get("title") or ""
+    return (bool(track.get("forced")) or bool(_SIGNS.search(title)),
+            "full" not in title.lower(), not track.get("default"), track.get("id") or 0)
+
+
 class MpvClient:
     """Thin wrapper around an mpv child process using JSON IPC."""
 
@@ -416,6 +439,31 @@ class MpvClient:
 
     def set_position(self, seconds: float) -> None:
         self.command(["set_property", "time-pos", seconds])
+
+    def choose_full_subtitles(self, slang: list[str]) -> str | None:
+        """When the audio isn't in the subtitle language, pick a full
+        subtitle track rather than a "Signs & Songs" one.
+
+        Anime releases often carry two English tracks: "Signs & Songs"
+        (flagged default + forced: only on-screen text and lyrics, for dub
+        listeners) and "Full Subtitles". mpv's own choice follows the flags,
+        so Japanese audio got signs only (the user, 2026-12-09). With audio
+        already in the subtitle language, mpv's choice (forced signs) stays.
+        Returns what changed, for the log, or None."""
+        tracks = self.get_property("track-list") or []
+        audio = next((t for t in tracks if t.get("type") == "audio" and t.get("selected")), None)
+        langs = {lang.lower() for lang in slang}
+        if audio and _lang_matches(audio.get("lang"), langs):
+            return None
+        subs = [t for t in tracks if t.get("type") == "sub" and _lang_matches(t.get("lang"), langs)]
+        if len(subs) < 2:
+            return None
+        best = min(subs, key=_sub_rank)
+        current = next((t for t in subs if t.get("selected")), None)
+        if current is best:
+            return None
+        self.command(["set_property", "sid", best["id"]])
+        return f"{(current or {}).get('title') or 'none'} -> {best.get('title') or best['id']}"
 
     def wait_loaded(self, timeout: float = 15.0) -> bool:
         # A seek before the file loads is a no-op, so wait for duration.

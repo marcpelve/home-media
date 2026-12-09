@@ -115,6 +115,26 @@ _PACK_WORDS = re.compile(r"(?<![a-z])(?:batch|complete)(?![a-z])", re.I)
 _NOT_EP = re.compile(r"\b(?:\d{3,4}p|x26[45]|h\.?26[45]|\d+bit|\d+(?:\.\d)?\s*(?:gib|mib|gb|mb)|19\d\d|20\d\d)\b", re.I)
 
 
+_EP_LIST = re.compile(r"(?<![a-z])(?:episodes?|eps?)\.?\s*((?:\d{1,4}(?:\s*\([^)]*\))?\s*(?:[,&+~-]|and)\s*)+\d{1,4})", re.I)
+
+
+def _listed_episodes(name: str) -> set[int] | None:
+    """The episodes a pack names: "Episodes 3,4,5 (Fixed),12" -> {3, 4, 5,
+    12}; "Eps 1-6" -> 1..6. None when the name lists none."""
+    m = _EP_LIST.search(name)
+    if not m:
+        return None
+    text = re.sub(r"\([^)]*\)", " ", m.group(1))
+    out: set[int] = set()
+    for part in re.split(r"\s*(?:,|&|\+|and)\s*", text):
+        r = re.match(r"(\d+)\s*(?:-|~)\s*(\d+)$", part.strip())
+        if r:
+            out |= set(range(int(r.group(1)), int(r.group(2)) + 1))
+        elif part.strip().isdigit():
+            out.add(int(part.strip()))
+    return out or None
+
+
 def _season_marks(name: str) -> set[int]:
     marks = set()
     for m in _SEASON.finditer(name):
@@ -147,6 +167,12 @@ def episode_matches(name: str, numbers: dict) -> tuple[bool, bool]:
         return False, False
 
     marks = _season_marks(clean)
+    listed = _listed_episodes(clean)
+    if listed is not None:
+        # "(Episodes 3,4,5 (Fixed),12)": a pack of just those episodes.
+        if marks and s not in marks:
+            return False, False
+        return (e in listed or (not marks and absolute in listed)), len(listed) > 1
     ranges = [(int(a), int(b) if b else int(a)) for a, b in _DASH.findall(clean)]
     ranges += [(int(a), int(b)) for a, b in _PAREN_RANGE.findall(clean)]
     if not ranges:

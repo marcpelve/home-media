@@ -254,7 +254,8 @@ def play(req: PlayRequest, request: Request):
                 log.warning("couldn't unpause after the HDR check: %s", e)
     if watched:
         watcher.start(PlaybackSession(req.title_id, req.type, req.season,
-                                      req.episode), hdr_checked=hdr_checked)
+                                      req.episode), hdr_checked=hdr_checked,
+                      slang=langs["slang"])
     request.app.state.play_watched = watched
     return {"playing": target, "position": _safe_position(client)}
 

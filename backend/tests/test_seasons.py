@@ -259,3 +259,33 @@ def test_pack_file_picking_for_anime_episodes():
         == "Show - 10v2 [1080p].mkv"
     # Non-anime keeps the old behaviour.
     assert pick_file(files("Show.S01E02.mkv", "Show.S01E01.mkv"), 1, 1)["name"] == "Show.S01E01.mkv"
+
+
+def test_full_subtitles_over_signs_and_songs():
+    """mpv picks the default+forced "Signs & Songs" track; with Japanese audio
+    the full English track is wanted (the user's Kaizoku pack, 2026-12-09)."""
+    from app.mpv import MpvClient
+
+    def client(tracks):
+        c = MpvClient.__new__(MpvClient)
+        sent = []
+        c.get_property = lambda name: tracks
+        c.command = lambda cmd: sent.append(cmd) or {"error": "success"}
+        return c, sent
+
+    tracks = [
+        {"id": 1, "type": "audio", "lang": "jpn", "selected": True},
+        {"id": 1, "type": "sub", "lang": "eng", "title": "Signs & Songs [Kaizoku]",
+         "default": True, "forced": True, "selected": True},
+        {"id": 2, "type": "sub", "lang": "eng", "title": "Full Subtitles [Kaizoku]"},
+    ]
+    c, sent = client(tracks)
+    assert c.choose_full_subtitles(["en"]) == "Signs & Songs [Kaizoku] -> Full Subtitles [Kaizoku]"
+    assert sent == [["set_property", "sid", 2]]
+    # English audio (a dub): signs only is right; nothing changes.
+    dub = [dict(tracks[0], lang="eng"), *tracks[1:]]
+    c, sent = client(dub)
+    assert c.choose_full_subtitles(["en"]) is None and sent == []
+    # One English track: nothing to choose.
+    c, sent = client(tracks[:2])
+    assert c.choose_full_subtitles(["en"]) is None and sent == []

@@ -178,6 +178,11 @@ def pick_file(files: list[dict], season: int | None = None,
         matches = [f for f in by_size if any(p.search(leaf(f)) for p in pats)]
         if matches:
             return matches[0]
+    if numbers is not None and len(videos) > 1:
+        # An anime pack without the episode: never play another one. A pack
+        # named "Season 3" held episodes 3, 4, 5 and 12 only, and the
+        # largest file (S03E05) played for S3E2 (the user, 2026-12-09).
+        return None
     return by_size[0]
 
 

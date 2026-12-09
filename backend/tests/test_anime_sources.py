@@ -235,3 +235,24 @@ def test_a_slow_nyaa_is_cut_off_at_the_budget(monkeypatch):
     out = asyncio.run(A.search(["Ao no Hako"], {"display": (2, 1), "absolute": 26, "tmdb": (1, 26)},
                                _parse_capabilities, client))
     assert out == [] and _time.monotonic() - t < 3
+
+
+def test_a_pack_listing_its_episodes_only_matches_those():
+    # nyaa, 2026-12-08: this pack played S03E05 for S3E2 before.
+    s3e2 = {"display": (3, 2), "absolute": 49, "tmdb": (1, 49)}
+    name = ("[Anime Time] Jujutsu Kaisen Season 3 (Episodes 3,4,5 (Fixed),12) [BD] [Dual Audio]"
+            "[1080p][HEVC 10bit x265][OPUS] [Batch]")
+    assert A.episode_matches(name, s3e2)[0] is False
+    assert A.episode_matches(name, {"display": (3, 4), "absolute": 51, "tmdb": (1, 51)})[0] is True
+
+
+def test_an_anime_pack_without_the_episode_plays_nothing_rather_than_another():
+    from app.torbox import pick_file
+
+    files = [{"file_id": i, "name": f"Jujutsu Kaisen - S03E{e:02d} - Title.mkv", "size": 700 + e}
+             for i, e in enumerate((3, 4, 5, 12))]
+    assert pick_file(files, 1, 49, {"display": (3, 2), "absolute": 49, "tmdb": (1, 49)}) is None
+    # A single-file torrent is still played (its name may not say the episode).
+    assert pick_file(files[:1], 1, 49, {"display": (3, 2), "absolute": 49, "tmdb": (1, 49)}) is not None
+    # Non-anime keeps the old fallback (largest file).
+    assert pick_file(files, 3, 2)["name"].endswith("S03E12 - Title.mkv")

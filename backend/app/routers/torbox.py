@@ -70,6 +70,11 @@ async def resolve(req: ResolveRequest, request: Request):
         if target is None:
             target = pick_file(files, req.season, req.episode,
                                numbers=await _anime_numbers(request, req))
+        if target is None:
+            result["error"] = (f"This pack doesn't have S{req.season} E{req.episode} as a file. "
+                               "Try another source.")
+            log.info("resolve %s: pack without the episode (%d files)", req.hash[:12], len(files))
+            return result
         result["file_id"] = target["file_id"]
         result["file_name"] = target.get("name")
         try:
