@@ -1,0 +1,166 @@
+"""Real seasons for anime (v0.4.0, plan A1/A2): app/seasons.py.
+
+Fixtures were captured from TMDB by scripts/anime_survey.py
+(tests/fixtures/anime_layouts.json), not written from the code.
+"""
+import asyncio
+import copy
+import json
+import sqlite3
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from app import seasons as S
+from app.db import init_db
+from app.main import app
+from app.sync import _merge_doc as merge_doc, build_title_doc, doc_data_ts
+
+FIX = json.loads((Path(__file__).parent / "fixtures" / "anime_layouts.json").read_text("utf-8"))["shows"]
+
+
+def show(name):
+    f = FIX[name]
+    return copy.deepcopy(f["details"]), copy.deepcopy(f["groups"])
+
+
+def layout_counts(layout):
+    return [len(s["episodes"]) for s in layout["seasons"]]
+
+
+def test_blue_box_gets_its_two_seasons():
+    d, groups = show("blue_box")
+    assert len(S.aired_episodes(d)) == 34 and {s for s, _ in S.aired_episodes(d)} == {1}
+    g = S.auto_group(d, groups)
+    assert g["name"] == "Seasons" and g["type"] == 6
+    layout, missing = S.build_group_layout(d, g)
+    assert missing == []
+    assert layout_counts(layout)[0] == 25 and len(layout["seasons"]) == 2
+    # TMDB S1E26 is season 2 episode 1, both ways.
+    assert S.to_display(layout, 1, 26) == (2, 1)
+    assert S.to_display(layout, 1, 25) == (1, 25)
+    assert S.to_tmdb(layout, 2, 9) == (1, 34)
+
+
+def test_other_lumped_shows():
+    for name, counts in (("jujutsu_kaisen", [24, 23, 12]), ("solo_leveling", [12, 13])):
+        d, groups = show(name)
+        layout, _ = S.build_group_layout(d, S.auto_group(d, groups))
+        assert layout_counts(layout)[:len(counts)] == counts, name
+
+
+def test_tmdb_seasons_kept_when_already_right_or_no_group():
+    d, groups = show("spy_x_family")   # TMDB has its 3 seasons; no "Seasons" group
+    assert S.auto_group(d, groups) is None
+    d, groups = show("sentenced_hero")  # no groups at all
+    assert S.auto_group(d, groups) is None
+
+
+def test_a_group_far_behind_is_not_used():
+    # Boruto's "Seasons" group stops ~88 episodes before TMDB's latest.
+    d, groups = show("boruto")
+    seasons_group = next(g for g in groups if g["name"] == "Seasons")
+    assert S.build_group_layout(d, seasons_group) == (None, [])
+    assert S.auto_group(d, groups) is None
+
+
+def test_a_group_slightly_behind_gets_the_new_episodes_on_its_last_season():
+    d, groups = show("blue_box")
+    g = next(x for x in groups if x["name"] == "Seasons" and x["type"] == 6)
+    last = g["groups"][-1]
+    last["episodes"] = [e for e in last["episodes"]
+                        if (e["season_number"], e["episode_number"]) not in {(1, 33), (1, 34)}]
+    layout, missing = S.build_group_layout(d, g)
+    assert missing == [(1, 33), (1, 34)]
+    S.append_missing(layout, missing, {1: {"episodes": [
+        {"episode_number": 33, "name": "Thirty-three"}, {"episode_number": 34, "name": "Let's Keep It a Secret"}]}})
+    s2 = layout["seasons"][-1]["episodes"]
+    assert [(e["s_tmdb"], e["e_tmdb"]) for e in s2[-2:]] == [(1, 33), (1, 34)]
+    assert s2[-1]["name"] == "Let's Keep It a Secret" and S.to_display(layout, 1, 34)[0] == 2
+
+
+def test_a_gap_in_the_middle_rejects_the_group():
+    d, groups = show("solo_leveling")
+    g = next(x for x in groups if x["name"] == "Seasons")
+    g["groups"][0]["episodes"] = g["groups"][0]["episodes"][1:]  # drop S1E1
+    assert S.build_group_layout(d, g) == (None, [])
+
+
+def test_choices_and_stored_choice():
+    d, groups = show("black_clover")
+    ch = S.choices(d, groups)
+    assert ch[0] == {"id": "tmdb", "name": "TMDB order"}
+    assert all(c["seasons"] >= 2 for c in ch[1:])
+    seasons_group = S.auto_group(d, groups)
+    assert S.resolve_group(d, groups, "tmdb") is None
+    assert S.resolve_group(d, groups, "auto") is seasons_group
+    assert S.resolve_group(d, groups, "group:gone") is seasons_group, "a vanished group falls back"
+
+
+def test_non_anime_makes_no_requests():
+    class Client:
+        async def episode_groups_full(self, *a):
+            raise AssertionError("no requests for non-anime")
+    d, _ = show("blue_box")
+    d["genres"] = [{"id": 18}]
+    out = asyncio.run(S.season_layout(Client(), None, d))
+    assert out == {"layout": None, "layout_choices": [], "layout_choice": "auto"}
+
+
+def _api(tmp_path, monkeypatch):
+    db = tmp_path / "s.db"
+    init_db(db)
+    d, groups = show("blue_box")
+
+    class FakeTmdb:
+        def is_configured(self):
+            return True
+
+        async def title_typed(self, tmdb_id, media_type, need_imdb=True):
+            return dict(d, _type=media_type)
+
+        async def episode_groups_full(self, tmdb_id, details):
+            return groups
+
+        async def season_episodes(self, tmdb_id, season):
+            return {"episodes": []}
+
+    return db, FakeTmdb()
+
+
+def test_title_response_and_choice_endpoint(tmp_path, monkeypatch):
+    db, fake = _api(tmp_path, monkeypatch)
+    with TestClient(app) as client:
+        app.state.db_path = str(db)
+        app.state.tmdb_client = fake
+        t = client.get("/tmdb/title/207347?type=tv").json()
+        assert t["layout"]["group_name"] == "Seasons" and t["layout_choice"] == "auto"
+        assert t["layout_choices"][0]["id"] == "tmdb"
+        r = client.put("/tmdb/layout/207347", json={"choice": "tmdb"})
+        assert r.status_code == 200 and r.json()["layout"] is None
+        assert client.get("/tmdb/title/207347?type=tv").json()["layout_choice"] == "tmdb"
+        assert client.put("/tmdb/layout/207347", json={"choice": "bogus"}).status_code == 400
+    conn = sqlite3.connect(db)
+    conn.row_factory = sqlite3.Row
+    doc = build_title_doc(conn, 207347, "tv")
+    assert doc["season_layout"]["choice"] == "tmdb"
+    assert doc_data_ts(doc) >= doc["season_layout"]["chosen_at"]
+    conn.close()
+
+
+def test_layout_choice_syncs_newest_wins(tmp_path):
+    db = tmp_path / "m.db"
+    init_db(db)
+    conn = sqlite3.connect(db)
+    conn.row_factory = sqlite3.Row
+    conn.execute("INSERT INTO titles (tmdb_id, type, title, updated_at) VALUES (7, 'tv', 'T', '2026-12-01 00:00:00')")
+    conn.execute("INSERT INTO season_layout VALUES (7, 'tv', 'auto', '2026-12-05 10:00:00')")
+    conn.commit()
+    base = build_title_doc(conn, 7, "tv")
+    older = dict(base, season_layout={"choice": "tmdb", "chosen_at": "2026-12-04 10:00:00"})
+    newer = dict(base, season_layout={"choice": "group:abc", "chosen_at": "2026-12-06 10:00:00"})
+    merge_doc(conn, older)
+    assert conn.execute("SELECT choice FROM season_layout").fetchone()[0] == "auto"
+    merge_doc(conn, newer)
+    assert conn.execute("SELECT choice FROM season_layout").fetchone()[0] == "group:abc"
+    conn.close()

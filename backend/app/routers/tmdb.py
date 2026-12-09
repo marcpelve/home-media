@@ -10,6 +10,8 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
+from app.routers.library import _schedule_push
+from app.seasons import AUTO, TMDB_ORDER, season_layout, store_choice
 from app.tmdb import TmdbClient
 
 router = APIRouter(prefix="/tmdb", tags=["tmdb"])
@@ -86,7 +88,38 @@ async def title(request: Request, tmdb_id: int, media_type: str = Query(None, al
         from app.library import upsert_title
 
         upsert_title(db_path, tmdb_id, data)
+    if data.get("_type") == "tv":
+        # Anime that TMDB lumps into one season get their real seasons
+        # (app/seasons.py); every other show gets layout None, no requests.
+        data = {**data, **await season_layout(client, db_path, data)}
     return data
+
+
+class LayoutChoice(BaseModel):
+    choice: str
+
+
+@router.put("/layout/{tmdb_id}")
+async def set_layout(request: Request, tmdb_id: int, req: LayoutChoice):
+    """Choose how an anime's seasons are shown: "auto", "tmdb" or
+    "group:<id>" (one of the title's layout_choices). Synced: the title doc
+    carries it, so a push is scheduled. Returns the title's new layout."""
+    _ensure_configured(request)
+    choice = req.choice.strip()
+    if not (choice in (AUTO, TMDB_ORDER) or (choice.startswith("group:") and len(choice) > 6)):
+        raise HTTPException(status_code=400, detail="choice must be auto, tmdb or group:<id>")
+    client = get_tmdb_client(request)
+    try:
+        data = await client.title_typed(tmdb_id, "tv", need_imdb=False)
+    except Exception:
+        raise HTTPException(status_code=404, detail="Title not found")
+    db_path = request.app.state.db_path
+    from app.library import upsert_title
+
+    upsert_title(db_path, tmdb_id, data)  # the doc needs a title row to push
+    store_choice(db_path, tmdb_id, choice)
+    _schedule_push(request, db_path, tmdb_id, "tv")
+    return await season_layout(client, db_path, data)
 
 
 @router.get("/reviews/{tmdb_id}")

@@ -322,6 +322,15 @@ def build_title_doc(conn: sqlite3.Connection, tmdb_id: int,
     ).fetchone()
     if hidden is not None and hidden["hidden_at"]:
         doc["hidden_at"] = normalize_ts(hidden["hidden_at"])
+    # The anime season layout choice (v0.4.0), an optional key like
+    # hidden_at: synced from the start so both PCs show the same seasons.
+    layout = conn.execute(
+        "SELECT choice, chosen_at FROM season_layout WHERE title_id = ? AND type = ?",
+        (tmdb_id, media_type),
+    ).fetchone()
+    if layout is not None and layout["choice"] and layout["chosen_at"]:
+        doc["season_layout"] = {"choice": layout["choice"],
+                                "chosen_at": normalize_ts(layout["chosen_at"])}
     return doc
 
 
@@ -370,6 +379,9 @@ def doc_data_ts(doc: dict) -> str:
             ts.append(normalize_ts(w["updated_at"]))
     if doc.get("hidden_at"):
         ts.append(normalize_ts(doc["hidden_at"]))
+    layout = doc.get("season_layout")
+    if isinstance(layout, dict) and layout.get("chosen_at"):
+        ts.append(normalize_ts(layout["chosen_at"]))
     return max(ts) if ts else ""
 
 
@@ -551,6 +563,7 @@ def _merge_doc(conn: sqlite3.Connection, doc: dict) -> int:
             changed += 1
 
     changed += _merge_hidden(conn, tmdb_id, media_type, doc.get("hidden_at"))
+    changed += _merge_season_layout(conn, tmdb_id, media_type, doc.get("season_layout"))
     return changed
 
 
@@ -578,6 +591,33 @@ def _merge_hidden(conn: sqlite3.Connection, tmdb_id: int, media_type: str,
         "INSERT INTO continue_hidden (title_id, type, hidden_at) VALUES (?, ?, ?) "
         "ON CONFLICT(title_id, type) DO UPDATE SET hidden_at = excluded.hidden_at",
         (tmdb_id, media_type, hidden_at),
+    )
+    return 1
+
+
+def _merge_season_layout(conn: sqlite3.Connection, tmdb_id: int, media_type: str,
+                         layout) -> int:
+    """LWW-merge a doc's season_layout {choice, chosen_at} into the
+    season_layout table. Returns rows changed. A newer choice wins; a doc
+    without one (older clients, or never chosen) changes nothing. Going back
+    to automatic is a choice too ("auto"), so it syncs like the others."""
+    if not isinstance(layout, dict):
+        return 0
+    choice, chosen_at = layout.get("choice"), layout.get("chosen_at")
+    if not isinstance(choice, str) or not choice or not isinstance(chosen_at, str) or not chosen_at:
+        return 0
+    chosen_at = normalize_ts(chosen_at)
+    local = conn.execute(
+        "SELECT chosen_at FROM season_layout WHERE title_id = ? AND type = ?",
+        (tmdb_id, media_type),
+    ).fetchone()
+    if local is not None and chosen_at <= normalize_ts(local["chosen_at"]):
+        return 0
+    conn.execute(
+        "INSERT INTO season_layout (title_id, type, choice, chosen_at) VALUES (?, ?, ?, ?) "
+        "ON CONFLICT(title_id, type) DO UPDATE SET choice = excluded.choice, "
+        "chosen_at = excluded.chosen_at",
+        (tmdb_id, media_type, choice, chosen_at),
     )
     return 1
 
