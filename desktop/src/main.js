@@ -855,19 +855,25 @@ async function renderHome(category) {
   stopPlayPoll();
   category = category || "all";
   app.innerHTML = "";
-  const [watch, popular, trending, latest, recs, status] = await Promise.allSettled([
+  // The five status checks run alongside the rows but don't hold them up:
+  // the dots and the missing-key note fill in when they answer.
+  const statusP = getServiceStatus();
+  const [watch, popular, trending, latest, recs] = await Promise.allSettled([
     api("/watch"),
     api("/tmdb/popular"),
     api("/tmdb/home"),
     api("/tmdb/latest"),
     api("/trakt/recommendations"),
-    getServiceStatus(),
   ]);
   const rows = buildHomeRows(watch, popular, trending, latest, recs);
   const allRejected = [watch, popular, trending, latest, recs].every((r) => r.status === "rejected");
   renderHomeRows(rows, category, allRejected);
-  // Surface a missing key right where that service's rows would be.
-  if (status.status === "fulfilled" && !status.value.tmdb) {
+  const drawn = app.firstChild;
+  let status;
+  try { status = await statusP; } catch (_) { return; }
+  // Surface a missing key right where that service's rows would be, unless
+  // the user has already left Home.
+  if (!status.tmdb && app.firstChild === drawn && history.state && history.state.view === "home") {
     const note = el("div", "svc-note");
     note.appendChild(el("span", null, "Set your TMDB key to see trending, popular, and latest."));
     const btn = el("button", "btn", "Open Settings");
@@ -2101,17 +2107,25 @@ async function posterMenuItems(item, inContinue) {
 
 // Re-fetch the Continue Watching row in place (Home only), keeping focus on
 // the same card or its neighbour.
-async function refreshContinueWatching() {
+// With addIfMissing (the Drive pull at launch), a row that wasn't there yet
+// is added at the top of Home.
+async function refreshContinueWatching(addIfMissing = false) {
   const row = [...app.querySelectorAll(".row")]
     .find((r) => (r.querySelector("h2") || {}).textContent === "Continue Watching");
-  if (!row) return;
+  if (!row && !addIfMissing) return;
   let watch;
   try { watch = await api("/watch"); } catch (e) { return; }
+  if (!history.state || history.state.view !== "home") return;
   continueStale = false;
   const cat = (history.state && history.state.params && history.state.params.category) || "all";
-  const cards = [...row.querySelectorAll(".card")];
+  const cards = row ? [...row.querySelectorAll(".card")] : [];
   const idx = cards.indexOf(currentFocus());
   const fresh = makeRow("Continue Watching", filterByCat(continueItems(watch), cat), { withProgress: true });
+  if (!row) {
+    const first = app.querySelector(".row");
+    if (fresh && first) first.before(fresh);
+    return;
+  }
   if (fresh) row.replaceWith(fresh); else row.remove();
   if (idx !== -1 && fresh) {
     setTimeout(() => {
@@ -3333,18 +3347,24 @@ function settingsDropdown(id, label, options, current, onPick) {
     items[idx].scrollIntoView({ block: "nearest" });
   });
   items.forEach((it) => it.addEventListener("click", () => pick(it.dataset.value)));
-  // A click elsewhere closes it, like the season list.
-  document.addEventListener("click", (e) => {
-    if (list.classList.contains("open") && !wrap.contains(e.target)) {
-      list.classList.remove("open");
-      btn.setAttribute("aria-expanded", "false");
-    }
-  });
   wrap.appendChild(btn);
   wrap.appendChild(list);
   field.appendChild(wrap);
   return field;
 }
+
+// A click elsewhere closes an open settings dropdown, like the season list.
+// One handler for all of them: a listener per dropdown was added on every
+// Settings > Language visit and never removed (review 2026-12-08 §3).
+document.addEventListener("click", (e) => {
+  for (const list of document.querySelectorAll(".set-dropdown .season-list.open")) {
+    const wrap = list.parentElement;
+    if (wrap.contains(e.target)) continue;
+    list.classList.remove("open");
+    const btn = wrap.querySelector(".season-btn");
+    if (btn) btn.setAttribute("aria-expanded", "false");
+  }
+});
 
 /* Settings > Playback: what the Play button does (v0.3.0 item 1). */
 const PLAY_BUTTON_INFO = [
@@ -4146,9 +4166,35 @@ async function ensureBackend(timeoutMs = 20000) {
     } catch (_) {
       // not up yet
     }
-    await new Promise((r) => setTimeout(r, 750));
+    // Short: the backend is usually up within half a second, so a long
+    // wait here was most of the "Starting..." time.
+    await new Promise((r) => setTimeout(r, 150));
   }
   throw new Error("backend timeout");
+}
+
+// The Drive pull at launch runs in the background on the backend. When it
+// brings in changes (progress from the other PC), refresh Continue Watching
+// once, if Home is still showing. Gives up after ~30 s.
+async function watchStartupSync() {
+  for (let i = 0; i < 30; i++) {
+    await new Promise((r) => setTimeout(r, 1000));
+    let st;
+    try { st = await api("/sync/startup"); } catch (_) { continue; }
+    if (!st.done) continue;
+    if (st.changed > 0) refreshContinueWatching(true);
+    return;
+  }
+}
+
+// One line in backend.log per launch: how long until the backend answered and
+// until Home's rows were drawn (ms since the page started loading).
+function reportStartupTiming(backendMs, homeMs) {
+  fetch(API + "/startup-timing", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ backend_ms: Math.round(backendMs), home_ms: Math.round(homeMs) }),
+  }).catch(() => {});
 }
 
 function bootScreen(lines) {
@@ -4176,10 +4222,30 @@ async function boot() {
     updateBackButton();
     return;
   }
-  renderHome();
+  const backendMs = performance.now();
+  const home = renderHome();
   updateBackButton();
   startBadgePoll();
   checkForUpdateOnStartup();
+  watchStartupSync();
+  // renderHome resolves after the status dots; the rows are drawn before
+  // that, so time the first .row appearing instead.
+  waitForHomeRows().then((homeMs) => reportStartupTiming(backendMs, homeMs));
+  home.catch(() => {});
+}
+
+function waitForHomeRows(limitMs = 30000) {
+  return new Promise((resolve) => {
+    const started = performance.now();
+    const check = () => {
+      if (app.querySelector(".row, .boot, .svc-note") || performance.now() - started > limitMs) {
+        resolve(performance.now());
+      } else {
+        setTimeout(check, 20);
+      }
+    };
+    check();
+  });
 }
 
 boot();

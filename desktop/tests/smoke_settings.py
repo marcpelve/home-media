@@ -38,6 +38,12 @@ results = []
 # check_for_update answers from window.__update: an object, null, or the
 # string "reject". Every invoke is recorded.
 TAURI_STUB = """
+window.__docClicks = 0;
+const __add = Document.prototype.addEventListener;
+Document.prototype.addEventListener = function (type, ...rest) {
+  if (type === "click") window.__docClicks++;
+  return __add.call(this, type, ...rest);
+};
 window.__invokes = [];
 window.__update = %s;
 window.__TAURI_INTERNALS__ = {
@@ -332,6 +338,25 @@ def main():
         check("Original audio Off saves ''", page._puts[-1:] == [{"prefer_original_audio": ""}], page._puts)
         page.keyboard.press("ArrowLeft")
         check("Left from the only card reaches the rail", focused(page) == "cat:language", focused(page))
+        # Review 2026-12-08 §3: each Language visit used to add two document
+        # click listeners that were never removed.
+        before = page.evaluate("window.__docClicks")
+        for _ in range(3):
+            page.keyboard.press("ArrowUp")
+            page.keyboard.press("ArrowDown")
+            page.wait_for_selector("#lang-audio")
+        after = page.evaluate("window.__docClicks")
+        check("revisiting Language adds no document listeners", after == before, (before, after))
+        page.click("#lang-audio")
+        opened = page.evaluate("document.querySelector('#lang-audio + .season-list').classList.contains('open')")
+        page.mouse.click(5, 5)
+        page.wait_for_timeout(100)
+        closed = page.evaluate("""() => {
+            const l = document.querySelector('#lang-audio + .season-list');
+            return !l.classList.contains('open')
+                && document.querySelector('#lang-audio').getAttribute('aria-expanded') === 'false';
+        }""")
+        check("a click elsewhere closes the list", opened and closed, (opened, closed))
         check("no page errors (panels)", not page._errors, page._errors)
         page.close()
 
