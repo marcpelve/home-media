@@ -257,7 +257,8 @@ with sync_playwright() as p:
     # Right-click E12: up to here.
     pg.locator(".ep-card[data-ep='12']").click(button="right")
     labels = menu_labels(pg)
-    check("episode menu", labels == ["Play E12", "Choose source\u2026", "Download", "Mark episode watched",
+    check("episode menu", labels == ["Play E12", "Choose source\u2026", "Download", "Download season 8",
+                                     "Mark episode watched",
                                      "Mark watched up to here", "Mark season watched"], labels)
     # Hovering other cards with the menu open must not move the selection.
     sel_before = pg.evaluate("document.querySelector('.ep-card.selected').dataset.ep")
@@ -268,7 +269,7 @@ with sync_playwright() as p:
     # Unmark E5 from its menu.
     pg.locator(".ep-card[data-ep='5']").click(button="right")
     labels = menu_labels(pg)
-    check("E5 menu says Unmark", labels[3] == "Unmark episode watched", labels)
+    check("E5 menu says Unmark", labels[4] == "Unmark episode watched", labels)
     click_item(pg, "Unmark episode watched")
     pg.wait_for_timeout(500)
     check("E5 unticked", 5 not in checked() and 4 in checked(), checked())

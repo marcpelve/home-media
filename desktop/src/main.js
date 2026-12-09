@@ -594,8 +594,10 @@ let quitting = false;
 async function activeDownloadCount() {
   try {
     const r = await api("/downloads");
+    // A season download still finding sources stops too.
     return (r.downloads || []).filter(
-      d => d.status === "queued" || d.status === "downloading").length;
+      d => d.status === "queued" || d.status === "downloading").length
+      + (r.seasons || []).filter((j) => j.status === "running").length;
   } catch (err) {
     console.warn("[quit] couldn't list downloads:", err);
     return 0;
@@ -1123,6 +1125,10 @@ async function renderDownloads() {
   app.innerHTML = "";
   const wrap = el("div", "downloads-view");
   wrap.appendChild(el("h1", null, "Downloads"));
+  // Whole-season downloads (POST /downloads/season) still finding sources,
+  // or finished with something to report.
+  const seasonList = el("div", "dl-list dl-seasons");
+  wrap.appendChild(seasonList);
   const activeList = el("div", "dl-list");
   wrap.appendChild(activeList);
   const activeEmpty = el("p", "muted dl-empty", "No active downloads.");
@@ -1134,13 +1140,13 @@ async function renderDownloads() {
   const failedList = el("div", "dl-list");
   wrap.appendChild(failedList);
   app.appendChild(wrap);
-  await refreshDownloads(activeList, activeEmpty, failedList, failedHeader);
+  await refreshDownloads(activeList, activeEmpty, failedList, failedHeader, seasonList);
   if (dlPollTimer) clearInterval(dlPollTimer);
-  dlPollTimer = setInterval(() => refreshDownloads(activeList, activeEmpty, failedList, failedHeader), 3000);
+  dlPollTimer = setInterval(() => refreshDownloads(activeList, activeEmpty, failedList, failedHeader, seasonList), 3000);
   window.scrollTo(0, 0);
 }
 
-async function refreshDownloads(activeList, activeEmpty, failedList, failedHeader) {
+async function refreshDownloads(activeList, activeEmpty, failedList, failedHeader, seasonList) {
   let data;
   try {
     data = await api("/downloads");
@@ -1151,6 +1157,8 @@ async function refreshDownloads(activeList, activeEmpty, failedList, failedHeade
   const active = all.filter((d) => d.status === "queued" || d.status === "downloading");
   const failed = all.filter((d) => d.status === "failed");
   updateDlBadge(active.length);
+  renderSeasonJobs(seasonList, data.seasons || [],
+    () => refreshDownloads(activeList, activeEmpty, failedList, failedHeader, seasonList));
 
   // Active section
   activeList.innerHTML = "";
@@ -1177,7 +1185,7 @@ async function refreshDownloads(activeList, activeEmpty, failedList, failedHeade
       cancel.disabled = true;
       try {
         await api("/downloads/" + d.id, { method: "DELETE" });
-        await refreshDownloads(activeList, activeEmpty, failedList, failedHeader);
+        await refreshDownloads(activeList, activeEmpty, failedList, failedHeader, seasonList);
       } catch (e) {
         alert("Could not cancel: " + e.message);
         cancel.disabled = false;
@@ -1198,7 +1206,7 @@ async function refreshDownloads(activeList, activeEmpty, failedList, failedHeade
       for (const d of failed) {
         try { await api("/downloads/" + d.id, { method: "DELETE" }); } catch (e) { /* best-effort */ }
       }
-      await refreshDownloads(activeList, activeEmpty, failedList, failedHeader);
+      await refreshDownloads(activeList, activeEmpty, failedList, failedHeader, seasonList);
     });
     failedHeader.appendChild(clearAll);
   }
@@ -1218,7 +1226,7 @@ async function refreshDownloads(activeList, activeEmpty, failedList, failedHeade
       remove.disabled = true;
       try {
         await api("/downloads/" + d.id, { method: "DELETE" });
-        await refreshDownloads(activeList, activeEmpty, failedList, failedHeader);
+        await refreshDownloads(activeList, activeEmpty, failedList, failedHeader, seasonList);
       } catch (e) {
         alert("Could not remove: " + e.message);
         remove.disabled = false;
@@ -1228,6 +1236,85 @@ async function refreshDownloads(activeList, activeEmpty, failedList, failedHeade
     item.appendChild(foot);
     failedList.appendChild(item);
   }
+}
+
+// One card per season download: what it's doing, how far it got, and the
+// episodes that failed (with why). Stop (running) leaves what it started
+// downloading; Dismiss (finished) clears the card.
+function renderSeasonJobs(list, jobs, refresh) {
+  if (!list) return;
+  list.innerHTML = "";
+  for (const j of jobs) {
+    const item = el("div", "dl-item dl-season");
+    const top = el("div", "dl-item-top");
+    top.appendChild(el("span", "dl-name", [j.title, j.label].filter(Boolean).join(" \u00b7 ")));
+    const state = j.status === "running" ? (j.current || "Starting\u2026")
+      : j.status === "stopped" ? "Stopped" : "Done";
+    top.appendChild(el("span", "dl-pct", state));
+    item.appendChild(top);
+    const handled = j.started + j.skipped + j.failed.length;
+    const track = el("div", "dl-progress-track");
+    const bar = el("div", "dl-progress");
+    bar.style.width = (j.total ? Math.round((handled / j.total) * 100) : 0) + "%";
+    track.appendChild(bar);
+    item.appendChild(track);
+    const parts = [`${j.started} of ${j.total} episodes started`];
+    if (j.skipped) parts.push(`${j.skipped} already downloaded`);
+    if (j.failed.length) parts.push(`${j.failed.length} failed`);
+    item.appendChild(el("div", "muted dl-season-sum", parts.join(" \u00b7 ")));
+    for (const f of j.failed) item.appendChild(el("div", "muted dl-error", `${f.episode}: ${f.error}`));
+    const foot = el("div", "dl-item-foot");
+    foot.appendChild(el("span", "dl-size", ""));
+    const btn = el("button", "btn btn-ghost dl-cancel", j.status === "running" ? "Stop" : "Dismiss");
+    btn.title = j.status === "running"
+      ? "Start no more episodes (the ones downloading carry on)" : "Clear this";
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      try {
+        await api("/downloads/season/" + j.id, { method: "DELETE" });
+      } catch (e) {
+        console.warn("[downloads] season stop/dismiss failed:", e);
+      }
+      await refresh();
+    });
+    foot.appendChild(btn);
+    item.appendChild(foot);
+    list.appendChild(item);
+  }
+}
+
+// Download a season: the top source of each aired episode, found and
+// started by the backend (app/season_downloads.py), two at a time.
+// Episodes already downloaded or downloading are skipped there.
+async function downloadSeason(d, view, n) {
+  let eps;
+  try {
+    eps = await view.episodes(n);
+  } catch (e) {
+    toast("Couldn't load the season's episodes");
+    return;
+  }
+  const aired = new Set(view.aired(n));
+  const episodes = eps.filter((ep) => aired.has(ep.e)).map((ep) => ({
+    season: ep.s_tmdb, episode: ep.e_tmdb,
+    ...(view.layout ? { display_season: n, display_episode: ep.e } : {}),
+  }));
+  if (!episodes.length) { toast("No aired episodes in this season"); return; }
+  const what = episodes.length === 1 ? "1 episode" : `${episodes.length} episodes`;
+  if (!confirm(`Download Season ${n} (${what}), the top source of each? `
+    + "Episodes you already have are skipped; two download at a time.")) return;
+  try {
+    await api("/downloads/season", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title_id: d.id, title: d.title || d.name || "", label: `Season ${n}`, episodes }),
+    });
+  } catch (e) {
+    toast("Couldn't start the season download: " + e.message);
+    return;
+  }
+  toast(`Season ${n}: finding sources (see Downloads)`);
+  updateDlBadgeFromApi();
 }
 
 // A download's display name: its file name, else title id + episode.

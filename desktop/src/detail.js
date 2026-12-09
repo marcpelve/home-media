@@ -309,6 +309,11 @@ function renderDetail(d, currentEp, autoplay, pick) {
           label: "Download",
           action: () => { setEp(n); startPlayback(d, btn, seasonSel, episodeSel, { download: true }); },
         },
+        {
+          label: `Download season ${s}`,
+          disabled: !view.aired(s).length,
+          action: () => downloadSeason(d, view, s),
+        },
         { separator: true },
         {
           label: watched ? "Unmark episode watched" : "Mark episode watched",

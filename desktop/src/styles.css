@@ -895,6 +895,7 @@ select.focused { outline: 2px solid #fff; outline-offset: 2px; }
 .lib-trash:focus { opacity: 1; }
 .lib-trash:hover { color: #ff5b64; background: rgba(11, 11, 15, 0.9); }
 .lib-ep-progress { width: 80px; margin-top: 0; flex: none; }
+.dl-season-sum { font-size: 13px; margin-top: 8px; }
 .ep-trash {
   width: 30px;
   height: 30px;

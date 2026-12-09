@@ -300,6 +300,26 @@ class DownloadManager:
         while self._tasks:
             await asyncio.gather(*list(self._tasks.values()), return_exceptions=True)
 
+    def active_count(self) -> int:
+        """Downloads running now (each start() runs at once)."""
+        return len(self._tasks)
+
+    def has_episode(self, title_id: int, media_type: str, season: int | None,
+                    episode: int | None) -> bool:
+        """Whether the episode is downloaded or downloading (a failed row
+        doesn't count: trying again is the point)."""
+        conn = get_db(self._db_path)
+        try:
+            row = conn.execute(
+                "SELECT 1 FROM downloads WHERE title_id = ? AND type = ? "
+                "AND season IS ? AND episode IS ? "
+                "AND status IN ('queued', 'downloading', 'done')",
+                (title_id, media_type, season, episode),
+            ).fetchone()
+        finally:
+            conn.close()
+        return row is not None
+
     def list(self) -> list[dict]:
         conn = get_db(self._db_path)
         try:

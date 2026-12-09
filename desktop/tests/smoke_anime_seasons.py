@@ -10,6 +10,9 @@ and Season 2 (S1E26-37). What it checks:
 - Season 2's cards are E1-E12, and their progress comes from TMDB season 1;
 - playing a card asks for sources with TMDB's numbers (S1E26);
 - "Mark season watched" on Season 2 marks only its aired episodes, S1E26-34;
+- "Download season 2" (episode menu, v0.4.0) sends Season 2's aired
+  episodes with TMDB's numbers and the numbers shown, after a confirm; the
+  Downloads page shows the job, its failures and a Stop button;
 - the Season layout choice saves "tmdb" and redraws with TMDB's one season.
 A non-anime show (no layout) is covered by the other detail-page tests.
 
@@ -70,6 +73,7 @@ def check(name, ok, detail=""):
 class Fake:
     def __init__(self):
         self.calls = []
+        self.seasons = []  # GET /downloads "seasons" (app/season_downloads.py)
 
     def posts(self, path):
         return [c[2] for c in self.calls if c[0] in ("POST", "PUT") and c[1] == path]
@@ -111,8 +115,13 @@ class Fake:
             return r.fulfill(json={"items": []})
         if path in ("/tmdb/popular", "/tmdb/latest"):
             return r.fulfill(json={"movie": [], "tv": []})
+        if path == "/downloads/season" and method == "POST":
+            return r.fulfill(json={"id": 1, "status": "running"})
+        if path.startswith("/downloads/season/") and method == "DELETE":
+            self.seasons = []
+            return r.fulfill(json={"deleted": 1})
         if path == "/downloads":
-            return r.fulfill(json={"downloads": []})
+            return r.fulfill(json={"downloads": [], "seasons": self.seasons})
         return r.fulfill(json={})
 
 
@@ -177,6 +186,49 @@ def main():
         check("Mark season watched marks TMDB S1E27-34 (E26 already watched)",
               marks and marks[-1].get("season") == 1
               and marks[-1].get("episodes") == list(range(27, 35)), marks[-1:] if marks else marks)
+
+        # Download season 2: its aired episodes (S1E26-34), both numberings.
+        dialogs = []
+        page.on("dialog", lambda d: (dialogs.append(d.message), d.accept()))
+        page.locator(".ep-card[data-ep='3']").click(button="right")
+        page.wait_for_function("() => { const m = document.querySelector('.ctx-menu'); "
+                               "return m && !m.textContent.includes('Loading'); }", timeout=5000)
+        page.locator(".ctx-menu .ctx-item", has_text="Download season 2").first.click()
+        for _ in range(50):
+            if fake.posts("/downloads/season"):
+                break
+            page.wait_for_timeout(100)
+        sent = fake.posts("/downloads/season")
+        body = sent[-1] if sent else {}
+        check("asked first, with the episode count",
+              dialogs and "Season 2 (9 episodes)" in dialogs[-1], dialogs)
+        check("season download sends TMDB S1E26-34 shown as S2E1-9",
+              body.get("title_id") == 207347 and body.get("label") == "Season 2"
+              and body.get("episodes") == [{"season": 1, "episode": 25 + e, "display_season": 2,
+                                            "display_episode": e} for e in range(1, 10)],
+              body)
+
+        # The Downloads page shows the job.
+        fake.seasons = [{"id": 1, "title_id": 207347, "title": "Blue Box", "label": "Season 2",
+                         "total": 9, "started": 3, "skipped": 1,
+                         "failed": [{"episode": "S02E03", "error": "No sources found."}],
+                         "current": "S02E06: finding sources", "status": "running"}]
+        page.evaluate("() => navPush('downloads', {})")
+        page.wait_for_selector(".dl-season")
+        text = page.inner_text(".dl-season")
+        check("Downloads shows the season job",
+              "Blue Box \u00b7 Season 2" in text and "S02E06: finding sources" in text
+              and "3 of 9 episodes started" in text and "1 already downloaded" in text
+              and "S02E03: No sources found." in text, text)
+        check("its bar: handled of total",
+              page.eval_on_selector(".dl-season .dl-progress", "e => e.style.width") == "56%")
+        page.click(".dl-season .dl-cancel:has-text('Stop')")
+        page.wait_for_function("() => !document.querySelector('.dl-season')", timeout=5000)
+        check("Stop asks the backend", any(c[0] == "DELETE" and c[1] == "/downloads/season/1"
+                                           for c in fake.calls))
+        page.evaluate("() => navPush('detail', { id: 207347, type: 'tv' })")
+        page.wait_for_selector(".ep-card")
+        page.wait_for_timeout(300)
 
         # Season layout choice -> TMDB order.
         check("Season layout choice shown", page.query_selector("#layout-choice") is not None)
