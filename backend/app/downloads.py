@@ -300,6 +300,16 @@ class DownloadManager:
         while self._tasks:
             await asyncio.gather(*list(self._tasks.values()), return_exceptions=True)
 
+    def row_state(self, dl_id: int) -> dict | None:
+        """A download's status and error, or None once its row is gone."""
+        conn = get_db(self._db_path)
+        try:
+            row = conn.execute("SELECT status, error FROM downloads WHERE id = ?",
+                               (dl_id,)).fetchone()
+        finally:
+            conn.close()
+        return dict(row) if row else None
+
     def is_active(self, dl_id: int) -> bool:
         return dl_id in self._tasks
 
