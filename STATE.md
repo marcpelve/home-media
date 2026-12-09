@@ -820,6 +820,10 @@ Full design: PLAN.md. This file tracks multi-session progress.
   docs/review-2026-12-08-v0.3.0.md (new backlog; top: tests in CI, HDR
   between back-to-back episodes, a listener leak in Settings > Language).
   The HTPC still runs the local RC build: install the official setup once.
+- (2026-12-08) After the 0.3.0 wrap-up: docs PR #23 merged, sync-main run
+  on the dev PC (main = origin/main f592884, only main left, rebuilt as
+  0.3.0). The HTPC runs the official 0.3.0 setup, and HDR switching works
+  on its TV as well as on the dev monitor.
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 
@@ -1008,6 +1012,10 @@ Resolved since the prior handoff:
   the desktop). It never switches off an HDR it didn't switch on. The
   switch happens once the first frame plays (about 2 s in), which costs
   about a second of dropped frames while the display changes mode.
+- (2026-12-08) No tests in the release workflow (review 2026-12-08 §1):
+  every release is built with build-test.bat first, which runs the backend
+  and browser tests. Keeping HDR on between back-to-back HDR files (§2) is
+  skipped while there is no autoplay of the next episode.
 
 ## Already tried / didn't work
 - Delegating P0a to opencode: it wrote all files and passed 3 tests, but wedged

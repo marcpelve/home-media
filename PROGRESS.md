@@ -173,23 +173,24 @@ Round 3 (PR: v0.3.0/round-3; tested on the dev PC 2026-12-08):
 Later (not 0.3.0):
 - [ ] measure.ps1: record download speed next to CPU, so item 20's effect can
       be compared (the 0.3.0 run used more CPU, at an unknown speed)
-- [ ] HDR: switch before the first frame (load paused, switch, then play), so
+- [-] HDR: switch before the first frame (load paused, switch, then play), so
       the 1-2 s of black while the display changes mode isn't mid-film
+      (review §8, branch hdr/switch-before-play)
 
 ## Open
 
 - [ ] Clean-machine installer run (needs the user - see STATE.md handoff)
 - [ ] Test v0.2.1 downloads end-to-end + failed-downloads UI (HANDOFF.md)
-- [ ] HTPC: install the official 0.3.0 setup over the local RC build (the
-      updater won't offer the same version), then check HDR switching on the TV
+- [x] HTPC on the official 0.3.0; HDR switching works on the TV too (2026-12-08)
 - [ ] Publish the Google OAuth consent screen (Testing -> In production) to
       stop the 7-day sign-in expiry
 - [ ] Bump the pinned mpv build when shinchiro prunes it (CI fails loudly)
 - [ ] Known: intermittent ctypes access violation when seeking during playback
       (mpv.py). v0.3.0 added the mpv command lock (round 1), the likely
       cause; recheck and close if it doesn't come back
-- [ ] docs/review-2026-12-08-v0.3.0.md: tests in CI, HDR between back-to-back
-      episodes, a listener leak in Settings > Language, backend memory
+- [ ] docs/review-2026-12-08-v0.3.0.md: a listener leak in Settings > Language,
+      backend memory, download speed in measure.ps1 (tests in CI declined;
+      back-to-back HDR skipped: no autoplay)
 - [ ] Older review items (docs/review-*.md), e.g. the port
       check trusting anything on :8790, Drive PATCH instead of delete +
       create, reading every remote doc every 5 minutes
