@@ -859,6 +859,39 @@ Full design: PLAN.md. This file tracks multi-session progress.
   Jujutsu Kaisen, Solo Leveling, Blue Box and Apothecary Diaries) have a
   "Seasons" episode group that gives the real seasons. Air-date gaps are
   not a safe rule; Anime-Lists' TMDB seasons are out of date.
+- (2026-12-09) v0.4.0 round 1 (PR #29): anime seasons. A show TMDB lumps
+  into fewer seasons gets a layout from its "Seasons" episode group
+  (app/seasons.py); storage stays in TMDB numbering, the page and every
+  label show the real numbers, the layout choice syncs (season_layout in
+  the title doc). The detail page moved into desktop/src/detail.js.
+  Downloads of anime are named by the real numbers (display_season /
+  display_episode columns). Also review 2026-12-08 §6 (quit waits less
+  than the frontend) and §9 (the sync loop logs failed titles).
+- (2026-12-09) v0.4.0 round 2 (PR #30): anime sources from nyaa
+  (app/anime_sources.py) next to Cocoscrapers, searched by the real season
+  and absolute number; pack file picking by every numbering, and an anime
+  pack without the episode plays nothing; Dual Audio / Dub / Season Pack /
+  EN Subs tags and ranking by the Language settings. Faster lists for every
+  title: bitcq, mediafusion and Cocoscrapers' nyaa off, a 5 s scrape
+  limit, one batched TorBox cached check. HDR switches the monitor the app
+  is on; full subtitles over "Signs & Songs".
+- (2026-12-09) v0.4.0 round 3 (PR #31): rewatching resets progress after
+  2 minutes; Library cards show progress; Download season (a backend job,
+  app/season_downloads.py: two at a time, up to 3 sources an episode, one
+  more try once its downloads finish); the detail page's Download and
+  Watched groups (no Mark episode button; cards are selected after a
+  250 ms rest; Play's label follows the selection); a season-name heading
+  when the name says more than "Season N". build-test.bat skips unchanged
+  parts and run_all.py runs the browser tests 4 at a time, retrying a
+  failed one alone. 575 backend tests, 13 browser tests.
+- (2026-12-09) Sync fix (PR #32): pull() used pool.map, whose results stop
+  at the first read that raises; one Drive ReadTimeout made every later
+  title fail with StopIteration and the loop pushed 30 unread titles. Each
+  read is now its own future, an unread title isn't pushed that round, and
+  nothing is pushed when the listing fails. 579 backend tests. Not yet
+  tested on the dev PC.
+- (2026-12-09) Release prep v0.4.0 (branch release/v0.4.0): version
+  bumped in the five files.
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 
