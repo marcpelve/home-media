@@ -485,3 +485,56 @@ def test_fresh_db_has_columns_and_no_backup(tmp_path: Path):
     conn.close()
     assert {"season", "error"} <= cols
     assert not (tmp_path / "fresh.db.pre-download-season.bak").exists()
+
+
+def test_remove_while_downloading_deletes_after_the_file_closes(db: Path, tmp_path: Path,
+                                                                 monkeypatch):
+    # Windows can't delete a file the download task still has open: remove()
+    # used to unlink right after cancel() and fail with WinError 32 (the
+    # frontend showed "Failed to fetch" until a second press).
+    class Slow(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for _ in range(200):
+                yield b"x" * 1024
+                await asyncio.sleep(0.01)
+
+    client = _client(lambda r: httpx.Response(200, stream=Slow()))
+    mgr = DownloadManager(db_path=db, dest_dir=tmp_path / "downloads", client=client)
+    unlinked = []
+    started = {}
+    real = dl_mod._unlink_quietly
+
+    def spy(path):
+        unlinked.append((path, started["id"] in mgr._tasks))
+        real(path)
+    monkeypatch.setattr(dl_mod, "_unlink_quietly", spy)
+
+    async def body(m):
+        dl_id = started["id"] = m.start("h", "https://cdn/f", size_bytes=200 * 1024,
+                                        filename="f.mkv")
+        await asyncio.sleep(0.2)  # mid-stream
+        path = _rows(db)[0]["file_path"]
+        assert Path(path).exists()
+        assert m.remove(dl_id) is True
+        assert unlinked == [], "not deleted while the task has it open"
+        return path
+
+    path = _run(mgr, client, body)
+    assert unlinked == [(path, False)], "deleted once the task had finished"
+    assert not Path(path).exists()
+    assert _rows(db) == []
+
+
+def test_remove_logs_a_file_it_cannot_delete(db: Path, tmp_path: Path, monkeypatch, caplog):
+    f = tmp_path / "busy.mkv"; f.write_bytes(b"x")
+    conn = sqlite3.connect(db)
+    conn.execute("INSERT INTO downloads (title_id, type, episode, hash, file_path, status) "
+                 "VALUES (1, 'tv', 1, 'h', ?, 'done')", (str(f),))
+    conn.commit(); conn.close()
+
+    def busy(self, missing_ok=False):
+        raise PermissionError(32, "being used by another process")
+    monkeypatch.setattr(Path, "unlink", busy)
+    mgr = DownloadManager(db_path=db, dest_dir=tmp_path)
+    assert mgr.remove(1) is True
+    assert "couldn't delete" in caplog.text

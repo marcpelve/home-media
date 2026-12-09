@@ -74,6 +74,15 @@ def _error_text(exc: BaseException) -> str:
     return msg[:ERROR_MAX_CHARS]
 
 
+def _unlink_quietly(path: str) -> None:
+    """Delete a download's file; a failure (still open elsewhere, e.g. mpv
+    playing it) is logged, never raised into the request."""
+    try:
+        Path(path).unlink(missing_ok=True)
+    except OSError as e:
+        log.warning("couldn't delete %s: %s", path, e)
+
+
 class DownloadManager:
     """Manages debrid file downloads with progress + Range resume."""
 
@@ -321,8 +330,15 @@ class DownloadManager:
                 "SELECT 1 FROM downloads WHERE file_path = ? AND id != ?",
                 (fp, dl_id),
             ).fetchone()
-            if fp and not shared and Path(fp).exists():
-                Path(fp).unlink(missing_ok=True)
+            if fp and not shared:
+                if t and not t.done():
+                    # The task still has the file open: Windows refuses to
+                    # delete an open file (WinError 32), which failed the
+                    # request ("Failed to fetch") until a second press. Let
+                    # the task close it first, then delete it.
+                    t.add_done_callback(lambda _t, fp=fp: _unlink_quietly(fp))
+                else:
+                    _unlink_quietly(fp)
             conn.execute("DELETE FROM downloads WHERE id = ?", (dl_id,))
             conn.commit()
         finally:
