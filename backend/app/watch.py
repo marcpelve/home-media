@@ -39,8 +39,14 @@ def upsert_progress(
     season: int | None = None,
     episode: int | None = None,
     media_type: str | None = None,
+    restart: bool = False,
 ) -> dict:
-    """Insert or update the watch_progress row for a title (or episode)."""
+    """Insert or update the watch_progress row for a title (or episode).
+
+    completed only goes up (a seek back below the threshold mustn't
+    un-watch it), except with restart: a rewatch of something watched has
+    got going (PlaybackWatcher), so it's in progress again until it reaches
+    the end; completed_at keeps the last time it was finished."""
     conn = _conn(db_path)
     try:
         media_type = resolve_type(conn, title_id, media_type, season, episode)
@@ -72,9 +78,9 @@ def upsert_progress(
             completed_flag = 1 if completed else 0
             conn.execute(
                 # completed is monotonic: a seek-back below the threshold must
-                # not un-complete an already-watched title.
+                # not un-complete an already-watched title (restart aside).
                 "UPDATE watch_progress SET position_ms = ?, duration_ms = ?, "
-                "completed = MAX(completed, ?), "
+                + ("completed = ?, " if restart else "completed = MAX(completed, ?), ") +
                 "completed_at = CASE WHEN completed = 0 AND ? = 1 "
                 "THEN datetime('now') ELSE completed_at END, "
                 "device = ?, updated_at = datetime('now') WHERE id = ?",
