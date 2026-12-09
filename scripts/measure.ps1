@@ -217,7 +217,11 @@ $dlMbS = ''
 $hadDownloads = ($null -ne $downloads) -and ($downloads.Count -gt 0)
 if ($hadDownloads -and $runSeconds -gt 0) {
     $grown = 0.0
-    foreach ($f in @($downloads.Keys)) { $grown += [math]::Max(0, (Get-FileBytes $f) - $downloads[$f]) }
+    # [double] throughout: with a literal 0, [math]::Max picks its Int32
+    # overload and fails on any file over 2 GB.
+    foreach ($f in @($downloads.Keys)) {
+        $grown += [math]::Max([double]0, [double](Get-FileBytes $f) - [double]$downloads[$f])
+    }
     $dlMbS = [math]::Round($grown / 1MB / $runSeconds, 2)
 }
 
