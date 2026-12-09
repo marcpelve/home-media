@@ -668,6 +668,8 @@ select.focused { outline: 2px solid #fff; outline-offset: 2px; }
 .badge.cap-dual-audio { background: #0f766e; color: #fff; }
 .badge.cap-dub { background: #9a3412; color: #fff; }
 .badge.cap-season-pack { background: #4b5563; color: #fff; }
+.badge.cap-en-subs { background: #1d4ed8; color: #fff; }
+.badge.cap-no-en-subs { background: #b91c1c; color: #fff; }
 .picker-loading {
   display: flex;
   align-items: center;

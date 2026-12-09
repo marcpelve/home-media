@@ -84,12 +84,24 @@ async def _scrape_anime(data: dict, titles: list[str], numbers: dict) -> list[di
         anime_sources.search(titles, numbers, _parse_capabilities),
     )
     best: dict[str, dict] = {}
-    for src in [*coco, *nyaa]:
+    for src in coco:
+        # Cocoscrapers' names get the anime tags nyaa's already have.
+        extra = anime_sources.audio_tags(src.get("name", "")) + \
+            anime_sources.subtitle_tags(src.get("name", ""))
+        src["tags"] = [*(src.get("tags") or []), *(t for t in extra if t not in (src.get("tags") or []))]
+    for src in [*nyaa, *coco]:  # nyaa's copy (English category) first on ties
         if _quality_rank(src["quality"]) < MIN_QUALITY_RANK:
             continue
         prev = best.get(src["hash"])
-        if prev is None or src["seeders"] > prev["seeders"]:
+        if prev is None:
             best[src["hash"]] = src
+            continue
+        # The same torrent from both: the better-seeded copy, with both
+        # copies' tags (nyaa's "EN Subs" comes from its category).
+        keep, other = (src, prev) if src["seeders"] > prev["seeders"] else (prev, src)
+        keep["tags"] = [*keep.get("tags", []),
+                        *(t for t in other.get("tags", []) if t not in keep.get("tags", []))]
+        best[src["hash"]] = keep
     return rank_sources(list(best.values()))
 
 

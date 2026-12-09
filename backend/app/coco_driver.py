@@ -259,6 +259,14 @@ def scrape(data: dict) -> list[dict]:
     return rank_sources(ranked)
 
 
+def _subs_tier(tags, want_dub: bool) -> int:
+    """Anime subtitles (anime_sources.subtitle_tags), when they matter (no
+    dub wanted): English named (0), unknown (1), other languages only (2)."""
+    if want_dub:
+        return 0
+    return 0 if "EN Subs" in tags else 2 if "No EN Subs" in tags else 1
+
+
 def _audio_tier(tags, want_dub: bool) -> int:
     """Anime audio (anime_sources.audio_tags): wanting a dub, Dual Audio (0)
     beats dub-only (1) beats Japanese-only (2); otherwise a dub-only release
@@ -269,12 +277,13 @@ def _audio_tier(tags, want_dub: bool) -> int:
 
 
 def rank_sources(sources: list[dict], want_dub: bool = False) -> list[dict]:
-    """Sources best first: quality (4K before 1080p), then for anime the
-    audio the user wants, then Dolby Vision before HDR before no HDR, then
+    """Sources best first: quality (4K before 1080p), then for anime
+    English subtitles (unless a dub is wanted) and the audio the user wants, then Dolby Vision before HDR before no HDR, then
     seeders, then size. Non-anime sources have no audio tags, so the audio
     tier never changes their order."""
     return sorted(sources, key=lambda x: (
         -_quality_rank(x["quality"]),
+        _subs_tier(x.get("tags") or [], want_dub),
         _audio_tier(x.get("tags") or [], want_dub),
         _cap_tier(x.get("tags") or []),
         -x["seeders"],

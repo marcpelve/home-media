@@ -231,6 +231,38 @@ def audio_tags(name: str) -> list[str]:
     return []
 
 
+# English subtitles, from the release name alone (no extra requests; the
+# tracks themselves are only known once a file is opened). The user found a
+# French-only release in an anime list (2026-12-09): it came from
+# Cocoscrapers' own nyaa provider, which searches every category.
+_EN_SUBS = re.compile(
+    r"multi[ ._-]?subs?(?![a-z])|multiple[ ._-]subtitle|(?<![a-z])eng(?:lish)?(?![a-z])"
+    r"|(?<![a-z])en[ ._-]?subs?(?![a-z])", re.I)
+# Groups whose releases carry English subtitles (seen in the probe's names).
+_EN_GROUPS = re.compile(
+    r"^\s*\[(?:subsplease|erai-raws|horriblesubs|toonshub|judas|ember|asw|dkb|anime time"
+    r"|kaizoku|lostyears|kawasubs|tenrai-sensei|minidual|breeze|trix|whomst|commie|gjm)\]", re.I)
+# Other languages' subtitles with no sign of English ones.
+_OTHER_SUBS = re.compile(
+    r"(?<![a-z])(?:vostfr|vost|subfrench|truefrench|french|vff?|gersub|german|castellano"
+    r"|latino|legendado|subita|vostes)(?![a-z])", re.I)
+
+
+def subtitle_tags(name: str, english_category: bool = False) -> list[str]:
+    """["EN Subs"] when the name (or its group) says English subtitles, or
+    it came from nyaa's English-translated category; ["No EN Subs"] when it
+    names only other languages' subtitles (VOSTFR, German, ...); [] when
+    the name doesn't say. A dub-only release ("English Dub") is left
+    untagged: its English is the audio."""
+    if _OTHER_SUBS.search(name) and not _EN_SUBS.search(name):
+        return ["No EN Subs"]
+    if "Dub" in audio_tags(name):
+        return []
+    if english_category or _EN_SUBS.search(name) or _EN_GROUPS.search(name):
+        return ["EN Subs"]
+    return []
+
+
 def parse_rss(content: bytes) -> list[dict]:
     root = ET.fromstring(content)
     out = []
@@ -263,7 +295,9 @@ def to_sources(items: list[dict], numbers: dict, capabilities) -> list[dict]:
         ok, pack = episode_matches(it["name"], numbers)
         if not ok or it["seeders"] < MIN_SEEDERS:
             continue
-        tags = capabilities(_cap_name(it["name"]), it["name"]) + audio_tags(it["name"])
+        # Searched in nyaa's "English-translated" category (NYAA_CATEGORY).
+        tags = (capabilities(_cap_name(it["name"]), it["name"]) + audio_tags(it["name"])
+                + subtitle_tags(it["name"], english_category=True))
         if pack:
             tags.append("Season Pack")
         src = {"hash": it["hash"], "magnet": f"magnet:?xt=urn:btih:{it['hash']}",

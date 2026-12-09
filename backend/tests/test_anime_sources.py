@@ -256,3 +256,29 @@ def test_an_anime_pack_without_the_episode_plays_nothing_rather_than_another():
     assert pick_file(files[:1], 1, 49, {"display": (3, 2), "absolute": 49, "tmdb": (1, 49)}) is not None
     # Non-anime keeps the old fallback (largest file).
     assert pick_file(files, 3, 2)["name"].endswith("S03E12 - Title.mkv")
+
+
+def test_subtitle_tags_from_names():
+    tag = A.subtitle_tags
+    assert tag("[SubsPlease] Jujutsu Kaisen - 26 (1080p) [B73D2DD3].mkv") == ["EN Subs"]
+    assert tag("Jujutsu Kaisen S02E01-E07.1080p AMZN WEB-DL DDP2.0 H 264-VARYG (Multi-Subs)") == ["EN Subs"]
+    assert tag("[Erai-raws] Jujutsu Kaisen 2nd Season - 02 [1080p][Multiple Subtitle] [ENG][POR-BR]") == ["EN Subs"]
+    assert tag("JUJUTSU KAISEN S03E12 VOSTFR 1080p WEB x264") == ["No EN Subs"]
+    assert tag("Jujutsu Kaisen S01E01 MULTi SUBFRENCH 1080p") == ["No EN Subs"]
+    assert tag("[Yameii] Jujutsu Kaisen - S02E02 [English Dub] [CR WEB-DL 1080p]") == []
+    # The user's French-only release (2026-12-09): the name doesn't say, so
+    # no tag (it came from Cocoscrapers' all-category nyaa, now off).
+    assert tag("Jujutsu.Kaisen.S03E05.MULTi.1080p.BluRay.x265-KAF") == []
+    # nyaa's English-translated category vouches for an untagged name.
+    assert tag("Some Show - 05 [1080p].mkv", english_category=True) == ["EN Subs"]
+
+
+def test_english_subtitles_rank_first_unless_a_dub_is_wanted():
+    from app.coco_driver import rank_sources
+
+    def src(h, tags, seeders):
+        return {"hash": h, "quality": "1080p", "size": 1.0, "seeders": seeders, "tags": tags}
+
+    srcs = [src("fr", ["No EN Subs"], 500), src("unknown", [], 300), src("en", ["EN Subs"], 20)]
+    assert [s["hash"] for s in rank_sources(srcs)] == ["en", "unknown", "fr"]
+    assert [s["hash"] for s in rank_sources(srcs, want_dub=True)] == ["fr", "unknown", "en"]

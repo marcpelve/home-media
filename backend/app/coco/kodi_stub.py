@@ -40,7 +40,10 @@ _LOGGER = logging.getLogger("cocoscrapers")
 # Providers on, except two measured off (scripts/scrape_timing.py, five
 # titles on the dev PC, 2026-12-08): bitcq took 7 s every time and found
 # nothing (every list waited for it); mediafusion raised TypeError on every
-# show. Debug off; filters on.
+# show. Cocoscrapers' nyaa is off too: it searches every nyaa category
+# (French and other non-English releases included) and app/anime_sources.py
+# searches nyaa's English-translated one, by the real season. Debug off;
+# filters on.
 # control.setting() reads these from the window property on first call.
 _DEFAULT_SETTINGS: dict[str, str] = {
     "debug.enabled": "false",
@@ -58,7 +61,7 @@ _DEFAULT_SETTINGS: dict[str, str] = {
     "provider.kickass2": "true",
     "provider.knaben": "true",
     "provider.mediafusion": "false",
-    "provider.nyaa": "true",
+    "provider.nyaa": "false",
     "provider.piratebay": "true",
     "provider.torrentdownload": "true",
     "provider.torrentfunk": "true",
