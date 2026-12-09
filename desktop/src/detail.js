@@ -38,6 +38,100 @@ async function openDetail(id, type, season, episode, autoplay, pick) {
   }
 }
 
+// ---- seasons as shown -------------------------------------------------------
+// Anime that TMDB lumps into one season come with `layout` (the backend's
+// app/seasons.py: TMDB's "Seasons" episode group): the real seasons, each
+// episode carrying its TMDB numbers. Everything else uses TMDB's seasons.
+// A view hides the difference from renderDetail:
+//   seasons            [{n, subtitle}] as listed in the season picker
+//   episodes(n)        the season's episodes: {e, s_tmdb, e_tmdb, name, ...}
+//   toTmdb(n, e)       shown -> TMDB {season, episode} (what the API uses)
+//   toDisplay(s, e)    TMDB -> shown {season, episode}, or null
+//   aired(n), all(n)   the season's shown episode numbers (aired / all)
+function seasonView(d) {
+  const last = d.last_episode_to_air;
+  const airedTmdb = (s, e) => !!last && last.season_number != null && last.episode_number != null
+    && (s < last.season_number || (s === last.season_number && e <= last.episode_number));
+  if (d.layout && Array.isArray(d.layout.seasons) && d.layout.seasons.length) {
+    const seasons = d.layout.seasons;
+    const byN = new Map(seasons.map((s) => [s.n, s]));
+    const epsOf = (n) => (byN.get(n) || { episodes: [] }).episodes;
+    return {
+      layout: true,
+      seasons: seasons.map((s) => ({ n: s.n, subtitle: seasonSubtitle(s) })),
+      episodes: async (n) => epsOf(n),
+      toTmdb: (n, e) => {
+        const x = epsOf(n).find((ep) => ep.e === e);
+        return x ? { season: x.s_tmdb, episode: x.e_tmdb } : { season: n, episode: e };
+      },
+      toDisplay: (s, e) => {
+        for (const se of seasons) {
+          const x = se.episodes.find((ep) => ep.s_tmdb === s && ep.e_tmdb === e);
+          if (x) return { season: se.n, episode: x.e };
+        }
+        return null;
+      },
+      aired: (n) => epsOf(n).filter((ep) => airedTmdb(ep.s_tmdb, ep.e_tmdb)).map((ep) => ep.e),
+      all: (n) => epsOf(n).map((ep) => ep.e),
+    };
+  }
+  const seasons = (d.seasons || []).filter((s) => s.season_number !== 0)
+    .map((s) => ({ n: s.season_number, subtitle: "" }));
+  return {
+    layout: false,
+    seasons,
+    episodes: async (n) => {
+      const data = await api(`/tmdb/season/${d.id}/${n}`);
+      return (data.episodes || []).slice()
+        .sort((a, b) => a.episode_number - b.episode_number)
+        .map((ep) => ({ e: ep.episode_number, s_tmdb: n, e_tmdb: ep.episode_number, name: ep.name,
+                        overview: ep.overview, still_path: ep.still_path, air_date: ep.air_date }));
+    },
+    toTmdb: (n, e) => ({ season: n, episode: e }),
+    toDisplay: (s, e) => (seasons.some((x) => x.n === s) ? { season: s, episode: e } : null),
+    aired: (n) => Array.from({ length: airedCount(d, n) }, (_, i) => i + 1),
+    all: (n) => Array.from({ length: airedCount(d, n) }, (_, i) => i + 1),
+  };
+}
+
+// A layout season's own name, shown under "Season N" unless it only says
+// that ("Season 2", "Season 02").
+function seasonSubtitle(s) {
+  const name = (s.name || "").trim();
+  if (!name) return "";
+  const m = /^season\s*0*(\d+)$/i.exec(name);
+  return m && Number(m[1]) === s.n ? "" : name;
+}
+
+// The per-show "Season layout" choice (anime with more than one): TMDB
+// order or one of the show's episode groups. PUT /tmdb/layout stores it
+// (synced between the PCs) and answers with the new layout.
+function layoutChooser(d, currentEp) {
+  const choices = d.layout_choices || [];
+  if (choices.length < 2) return null;
+  const options = [{ value: "auto", label: "Automatic" },
+    ...choices.map((c) => ({ value: c.id, label: c.seasons ? `${c.name} (${c.seasons} seasons)` : c.name }))];
+  const current = options.some((o) => o.value === d.layout_choice) ? d.layout_choice : "auto";
+  return settingsDropdown("layout-choice", "Season layout", options, current, async (choice) => {
+    let res;
+    try {
+      res = await api(`/tmdb/layout/${d.id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ choice }),
+      });
+    } catch (e) {
+      console.warn("[layout] saving the season layout failed:", e);
+      toast("Couldn't change the season layout");
+      return false;
+    }
+    const nd = { ...d, ...res };
+    cacheSet(detailKey(d.id, "tv"), nd);
+    renderDetail(nd, currentEp);
+    return true;
+  });
+}
+
 // Episode air dates. Created once: Intl formatters are costly to build per card.
 const AIR_DATE_FMT = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric" });
 
@@ -73,22 +167,68 @@ function renderDetail(d, currentEp, autoplay, pick) {
   const genres = (d.genres || []).map((g) => g.name).join(" \u00b7 ");
   info.appendChild(el("div", "meta", [year, genres, `\u2605 ${d.vote_average ?? "\u2014"}`].filter(Boolean).join("   ")));
   info.appendChild(el("div", "overview", d.overview || ""));
+  if (d._type === "tv") {
+    const chooser = layoutChooser(d, currentEp);
+    if (chooser) info.appendChild(chooser);
+  }
 
-  let seasonSel = null, episodeSel = null, selectedEp = 1, curSeason = 1, curEp = 1;
+  let seasonSel = null, episodeSel = null, selectedEp = 1, curSeason = 1, curEp = 1, view = null;
   let picker = null, pickerActiveEl = null, seasonBtn = null, grid = null;
-  // TV watched state: completed episodes by season (all seasons) and the
-  // shown season's per-episode progress. Labels/ticks read these and
-  // repaint after every mark, so nothing waits for a reload.
+  // TV watched state: completed episodes by TMDB season (all seasons) and
+  // the shown season's per-episode progress, keyed by the episode number
+  // shown. Labels/ticks read these and repaint after every mark, so nothing
+  // waits for a reload.
   const wm = {};
   let seasonProgress = {};
   let updateMarkLabels = () => {};
   let paintAllEpisodes = () => {};
+  // Watched state and marking for the episodes as shown; wm and the API
+  // stay in TMDB numbering (seasonView converts).
+  const watchedShown = (s, e) => {
+    const t = view.toTmdb(s, e);
+    return isEpWatched(wm, t.season, t.episode);
+  };
+  const seasonDoneShown = (s) => {
+    const aired = view.aired(s);
+    return aired.length > 0 && aired.every((e) => watchedShown(s, e));
+  };
+  const markEps = async (s, eps, watched) => {
+    const bySeason = new Map();
+    for (const e of eps) {
+      const t = view.toTmdb(s, e);
+      if (!bySeason.has(t.season)) bySeason.set(t.season, []);
+      bySeason.get(t.season).push(t.episode);
+    }
+    for (const [ts, list] of bySeason) await setEpisodesWatched(d, wm, ts, list, watched);
+  };
+  const markSeason = async (s, watched) => {
+    // TMDB's own seasons: as before (an unmark clears the whole season).
+    // A layout season can be part of a TMDB season, so it marks or
+    // unmarks exactly its own episodes.
+    if (!view.layout) return setSeasonWatched(d, wm, s, watched);
+    const eps = watched ? view.aired(s).filter((e) => !watchedShown(s, e)) : view.all(s);
+    await markEps(s, eps, watched);
+  };
   if (d._type === "tv" && Array.isArray(d.seasons) && d.seasons.length) {
     // Proxies so the downstream play/prefetch/mark-watched code that reads
     // *.value keeps working; the episode grid and the season dropdown are the
     // real selectors (they mutate selectedEp / curSeason).
-    episodeSel = { get value() { return String(selectedEp); } };
-    seasonSel = { get value() { return String(curSeason); } };
+    // With an anime layout (detail.js seasonView) the page shows the real
+    // seasons: curSeason / selectedEp are those numbers, `label` shows them,
+    // and `value` is TMDB's numbering, which every API call uses.
+    view = seasonView(d);
+    episodeSel = {
+      get value() { return String(view.toTmdb(curSeason, selectedEp).episode); },
+      get label() { return String(selectedEp); },
+    };
+    seasonSel = {
+      get value() { return String(view.toTmdb(curSeason, selectedEp).season); },
+      get label() { return String(curSeason); },
+    };
+    // The episode the user is on (TMDB numbers from Continue Watching or
+    // their progress), as shown.
+    const shownCurrent = currentEp ? view.toDisplay(currentEp.season, currentEp.episode) : null;
+    const freshTmdbSeasons = new Set();
     picker = el("div", "ep-picker");
     // Custom season dropdown. A native <select> traps the arrow keys (focusing
     // it and pressing up/down changes the season, so you can never reach the
@@ -101,10 +241,11 @@ function renderDetail(d, currentEp, autoplay, pick) {
     seasonList.setAttribute("role", "listbox");
     seasonList.tabIndex = -1;
     const seasonItems = [];
-    for (const s of d.seasons) {
-      if (s.season_number === 0) continue;
-      const item = el("div", "season-item", `Season ${s.season_number}`);
-      item.dataset.season = s.season_number;
+    for (const s of view.seasons) {
+      const item = el("div", "season-item", `Season ${s.n}`);
+      // An anime layout's own name for the season ("Culling Game"), under it.
+      if (s.subtitle) item.appendChild(el("span", "season-sub", s.subtitle));
+      item.dataset.season = s.n;
       item.setAttribute("role", "option");
       seasonList.appendChild(item);
       seasonItems.push(item);
@@ -127,7 +268,7 @@ function renderDetail(d, currentEp, autoplay, pick) {
       const pw = card.querySelector(".poster-wrap");
       if (!pw) return;
       pw.querySelectorAll(".card-progress, .card-check").forEach((x) => x.remove());
-      const done = isEpWatched(wm, curSeason, n);
+      const done = watchedShown(curSeason, n);
       const p = seasonProgress[n];
       const frac = done ? 1 : (p && p.duration_ms > 0 ? Math.min(1, p.position_ms / p.duration_ms) : 0);
       if (frac > 0) {
@@ -154,10 +295,10 @@ function renderDetail(d, currentEp, autoplay, pick) {
     };
     const episodeMenu = (n) => {
       const s = curSeason;
-      const watched = isEpWatched(wm, s, n);
+      const watched = watchedShown(s, n);
       const upTo = [];
-      for (let e = 1; e <= n; e++) if (!isEpWatched(wm, s, e)) upTo.push(e);
-      const seasonDone = seasonAllWatched(d, wm, s);
+      for (let e = 1; e <= n; e++) if (!watchedShown(s, e)) upTo.push(e);
+      const seasonDone = seasonDoneShown(s);
       return [
         { label: `Play E${n}`, action: () => { setEp(n); startPlayback(d, btn, seasonSel, episodeSel); } },
         {
@@ -171,17 +312,17 @@ function renderDetail(d, currentEp, autoplay, pick) {
         { separator: true },
         {
           label: watched ? "Unmark episode watched" : "Mark episode watched",
-          action: () => changeWatched(() => setEpisodesWatched(d, wm, s, [n], !watched), s, [n], !watched),
+          action: () => changeWatched(() => markEps(s, [n], !watched), s, [n], !watched),
         },
         {
           label: "Mark watched up to here",
           disabled: !upTo.length,
-          action: () => changeWatched(() => setEpisodesWatched(d, wm, s, upTo, true), s, upTo, true),
+          action: () => changeWatched(() => markEps(s, upTo, true), s, upTo, true),
         },
         {
           label: seasonDone ? "Unmark season watched" : "Mark season watched",
-          disabled: !seasonDone && !airedCount(d, s),
-          action: () => changeWatched(() => setSeasonWatched(d, wm, s, !seasonDone), s, null, !seasonDone),
+          disabled: !seasonDone && !view.aired(s).length,
+          action: () => changeWatched(() => markSeason(s, !seasonDone), s, null, !seasonDone),
         },
       ];
     };
@@ -248,17 +389,24 @@ function renderDetail(d, currentEp, autoplay, pick) {
       grid.appendChild(el("div", "ep-loading", "Loading episodes..."));
       let eps = [];
       try {
-        const [data, prog] = await Promise.all([
-          api(`/tmdb/season/${d.id}/${season}`),
-          api(`/watch/progress/${d.id}/season/${season}`).catch(() => ({})),
-        ]);
-        eps = (data.episodes || []).slice()
-          .sort((a, b) => a.episode_number - b.episode_number);
-        seasonProgress = prog || {};
-        // This season's rows are the freshest view of its watched state.
-        const set = new Set();
-        for (const [e, p] of Object.entries(seasonProgress)) if (p.completed) set.add(Number(e));
-        if (set.size) wm[season] = set; else delete wm[season];
+        eps = await view.episodes(season);
+        // Progress for every TMDB season this season's episodes come from
+        // (a layout season can span two), keyed by the episode shown.
+        const tmdbSeasons = [...new Set(eps.map((ep) => ep.s_tmdb))];
+        const progs = await Promise.all(tmdbSeasons.map((ts) =>
+          api(`/watch/progress/${d.id}/season/${ts}`).catch(() => ({}))));
+        seasonProgress = {};
+        tmdbSeasons.forEach((ts, i) => {
+          const prog = progs[i] || {};
+          // These rows are the freshest view of that season's watched state.
+          const set = new Set();
+          for (const [e, p] of Object.entries(prog)) if (p.completed) set.add(Number(e));
+          if (set.size) wm[ts] = set; else delete wm[ts];
+          freshTmdbSeasons.add(ts);
+          for (const ep of eps) {
+            if (ep.s_tmdb === ts && prog[ep.e_tmdb]) seasonProgress[ep.e] = prog[ep.e_tmdb];
+          }
+        });
       } catch (e) {
         grid.innerHTML = "";
         grid.appendChild(el("div", "muted", "Could not load episodes."));
@@ -268,10 +416,10 @@ function renderDetail(d, currentEp, autoplay, pick) {
       if (!eps.length) { grid.appendChild(el("div", "muted", "No episodes found.")); return; }
       for (const ep of eps) {
         const card = el("div", "ep-card");
-        card.dataset.ep = ep.episode_number;
+        card.dataset.ep = ep.e;
         card.tabIndex = 0;
         card.setAttribute("role", "button");
-        const key = d.id + "-s" + season + "e" + ep.episode_number;
+        const key = d.id + "-s" + ep.s_tmdb + "e" + ep.e_tmdb;
         const img = el("img", "ep-still");
         if (ep.still_path) {
           img.src = API + "/tmdb/image?path=" + encodeURIComponent(ep.still_path)
@@ -284,13 +432,13 @@ function renderDetail(d, currentEp, autoplay, pick) {
         card.appendChild(posterWrap);
         paintEpisode(card);
         const body = el("div", "ep-body");
-        body.appendChild(el("div", "ep-name", `E${ep.episode_number} \u00b7 ${ep.name || "Untitled"}`));
+        body.appendChild(el("div", "ep-name", `E${ep.e} \u00b7 ${ep.name || "Untitled"}`));
         const airLabel = episodeAirLabel(ep.air_date);
         if (airLabel) body.appendChild(el("div", "ep-date", airLabel));
         if (ep.overview) body.appendChild(el("div", "ep-overview", ep.overview));
         card.appendChild(body);
-        card.addEventListener("click", () => { setEp(ep.episode_number); startPlayback(d, btn, seasonSel, episodeSel); });
-        card._ctxMenu = (c, at) => openContextMenu(episodeMenu(ep.episode_number), at || c);
+        card.addEventListener("click", () => { setEp(ep.e); startPlayback(d, btn, seasonSel, episodeSel); });
+        card._ctxMenu = (c, at) => openContextMenu(episodeMenu(ep.e), at || c);
         card.addEventListener("mouseenter", () => {
           if (ctxMenuEl) return; // don't move the selection under an open menu
           // Same pointer-moved guard as the home rows: card.focus() scrolls the
@@ -301,13 +449,13 @@ function renderDetail(d, currentEp, autoplay, pick) {
           if (!pointerMoved || Date.now() < scrollLockUntil) return;
           pointerMoved = false;
           card.focus();
-          setEp(ep.episode_number);
+          setEp(ep.e);
           scrollLockUntil = Date.now() + 120;
         });
         grid.appendChild(card);
       }
       // Default to the user's current episode if it's in this season, else E1.
-      const cur = currentEp && currentEp.season === season ? currentEp.episode : null;
+      const cur = shownCurrent && shownCurrent.season === season ? shownCurrent.episode : null;
       setEp(cur && cur >= 1 ? cur : 1);
       paintAllEpisodes();
       focusCurrentCard();
@@ -361,11 +509,11 @@ function renderDetail(d, currentEp, autoplay, pick) {
     seasonItems.forEach((it) => it.addEventListener("click", () => pickSeason(Number(it.dataset.season))));
 
     // Default to the user's current season/episode if listed, else S1E1.
-    curSeason = d.seasons.find((s) => s.season_number !== 0).season_number;
+    curSeason = view.seasons.length ? view.seasons[0].n : 1;
     curEp = 1;
-    if (currentEp && d.seasons.some((x) => x.season_number === currentEp.season)) {
-      curSeason = currentEp.season;
-      curEp = (currentEp.episode && currentEp.episode >= 1) ? currentEp.episode : 1;
+    if (shownCurrent) {
+      curSeason = shownCurrent.season;
+      curEp = (shownCurrent.episode && shownCurrent.episode >= 1) ? shownCurrent.episode : 1;
     }
     seasonBtn.textContent = `Season ${curSeason}`;
     // Set now, not when the season's episodes load, so Play (and autoplay
@@ -374,7 +522,7 @@ function renderDetail(d, currentEp, autoplay, pick) {
     renderEpisodes(curSeason);
     fetchWatchedMap(d.id).then((m) => {
       // Keep the shown season's fresher rows; take the rest.
-      for (const [k, v] of Object.entries(m)) if (Number(k) !== curSeason || !wm[curSeason]) wm[k] = v;
+      for (const [k, v] of Object.entries(m)) if (!freshTmdbSeasons.has(Number(k))) wm[k] = v;
       paintAllEpisodes();
       updateMarkLabels();
     });
@@ -401,10 +549,10 @@ function renderDetail(d, currentEp, autoplay, pick) {
     markShowBtn = el("button", "btn btn-ghost", "Mark show watched");
     updateMarkLabels = () => {
       if (!epBtn.disabled) {
-        epBtn.textContent = isEpWatched(wm, curSeason, selectedEp) ? "Unmark episode watched" : "Mark episode watched";
+        epBtn.textContent = watchedShown(curSeason, selectedEp) ? "Unmark episode watched" : "Mark episode watched";
       }
       if (!markSeasonBtn.disabled) {
-        markSeasonBtn.textContent = seasonAllWatched(d, wm, curSeason) ? "Unmark season watched" : "Mark season watched";
+        markSeasonBtn.textContent = seasonDoneShown(curSeason) ? "Unmark season watched" : "Mark season watched";
       }
       if (!markShowBtn.disabled) {
         markShowBtn.textContent = showAllWatched(d, wm) ? "Unmark show watched" : "Mark show watched";
@@ -417,16 +565,16 @@ function renderDetail(d, currentEp, autoplay, pick) {
       }
     };
     epBtn.addEventListener("click", () => {
-      const s = curSeason, n = selectedEp, w = !isEpWatched(wm, s, n);
+      const s = curSeason, n = selectedEp, w = !watchedShown(s, n);
       runMarkButton(epBtn, async () => {
-        await setEpisodesWatched(d, wm, s, [n], w);
+        await markEps(s, [n], w);
         if (!w && seasonProgress[n]) seasonProgress[n] = { ...seasonProgress[n], position_ms: 0 };
       }, repaint);
     });
     markSeasonBtn.addEventListener("click", () => {
-      const s = curSeason, w = !seasonAllWatched(d, wm, s);
+      const s = curSeason, w = !seasonDoneShown(s);
       runMarkButton(markSeasonBtn, async () => {
-        await setSeasonWatched(d, wm, s, w);
+        await markSeason(s, w);
         if (!w) clearShownProgress();
       }, repaint);
     });

@@ -325,6 +325,12 @@ def _migrate_download_columns(conn: sqlite3.Connection) -> None:
     cols = {row[1] for row in conn.execute("PRAGMA table_info(downloads)")}
     if "error" not in cols:
         conn.execute("ALTER TABLE downloads ADD COLUMN error TEXT")
+    # v0.4.0: an anime episode's season/episode as the app shows them (its
+    # season layout), for its file name and labels. NULL: same as TMDB's.
+    # Dedupe, playback and delete keep using season/episode (TMDB's).
+    for col in ("display_season", "display_episode"):
+        if col not in cols:
+            conn.execute(f"ALTER TABLE downloads ADD COLUMN {col} INTEGER")
     if "season" in cols:
         return
     conn.execute("ALTER TABLE downloads ADD COLUMN season INTEGER")

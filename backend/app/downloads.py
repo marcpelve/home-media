@@ -178,7 +178,9 @@ class DownloadManager:
     def _dest_for(self, conn, hash: str, leaf: str, title_id: int,
                   media_type: str | None, season: int | None,
                   episode: int | None) -> Path:
-        """Deterministic destination for one title/episode (see module doc)."""
+        """Deterministic destination for one title/episode (see module doc).
+        season/episode are the numbers to name it by: the anime layout's
+        when it has one (start passes display_*), else TMDB's."""
         ext = Path(leaf).suffix
         row = None
         if title_id and media_type:
@@ -214,8 +216,14 @@ class DownloadManager:
         filename: str | None = None,
         media_type: str | None = None,
         season: int | None = None,
+        display_season: int | None = None,
+        display_episode: int | None = None,
     ) -> int:
-        """Queue a download; returns the downloads.id. Runs in a background task."""
+        """Queue a download; returns the downloads.id. Runs in a background task.
+
+        display_season/display_episode: an anime episode's numbers in its
+        season layout (v0.4.0). They name the file ("Season 02/... S02E01")
+        and label it; everything else keys on TMDB's season/episode."""
         conn = get_db(self._db_path)
         try:
             # (title_id, type) names the title; movie and tv ids collide.
@@ -234,8 +242,12 @@ class DownloadManager:
                 if existing is not None:
                     return existing[0]
 
+            if media_type != "tv" or display_season is None or display_episode is None:
+                display_season = display_episode = None
             dest = self._dest_for(conn, hash, self._leaf(filename, file_url),
-                                  title_id, media_type, season, episode)
+                                  title_id, media_type,
+                                  display_season if display_season is not None else season,
+                                  display_episode if display_episode is not None else episode)
             # Another title that cleans to the same name (rare) must not
             # share the file: tag ours with the TMDB id.
             clash = conn.execute(
@@ -267,10 +279,10 @@ class DownloadManager:
 
             cur = conn.execute(
                 "INSERT INTO downloads (title_id, type, season, episode, hash, "
-                "file_path, size_bytes, status, progress) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', 0)",
+                "file_path, size_bytes, status, progress, display_season, "
+                "display_episode) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?, ?)",
                 (title_id, media_type, season, episode, hash, str(dest),
-                 size_bytes),
+                 size_bytes, display_season, display_episode),
             )
             dl_id = cur.lastrowid
             conn.commit()

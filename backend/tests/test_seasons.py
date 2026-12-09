@@ -164,3 +164,51 @@ def test_layout_choice_syncs_newest_wins(tmp_path):
     merge_doc(conn, newer)
     assert conn.execute("SELECT choice FROM season_layout").fetchone()[0] == "group:abc"
     conn.close()
+
+
+def test_continue_watching_and_downloads_use_the_real_numbers(tmp_path):
+    """Blue Box TMDB S1E26 shows as S2 E1 on its Continue Watching card, and
+    a download of it is named and labelled S02E01 while its row keeps TMDB's
+    numbers (dedupe, playback and delete use those)."""
+    from app.downloads import DownloadManager
+    from app.library import build_library
+
+    db, fake = _api(tmp_path, None)
+    conn = sqlite3.connect(db)
+    conn.execute("INSERT INTO titles (tmdb_id, type, title) VALUES (207347, 'tv', 'Blue Box')")
+    conn.execute("INSERT INTO watch_progress (title_id, type, season, episode, position_ms, "
+                 "duration_ms, completed, completed_at) VALUES (207347, 'tv', 1, 25, 1, 1, 1, "
+                 "'2026-12-01 10:00:00')")
+    conn.commit()
+    conn.close()
+    with TestClient(app) as client:
+        app.state.db_path = str(db)
+        app.state.tmdb_client = fake
+        items = client.get("/watch").json()["items"]
+    card = next(it for it in items if it["title_id"] == 207347)
+    assert (card["season"], card["episode"]) == (1, 26)
+    assert (card["display_season"], card["display_episode"]) == (2, 1)
+
+    mgr = DownloadManager(db_path=db, dest_dir=tmp_path / "dl")
+    mgr._run = lambda *a, **k: None  # no worker: only the row and its name
+
+    async def start():
+        return mgr.start("h", "https://cdn/x", title_id=207347, media_type="tv", season=1,
+                         episode=26, filename="[Group] Ao no Hako S2 - 01.mkv",
+                         display_season=2, display_episode=1)
+    import asyncio as aio
+
+    async def run():
+        async with mgr:
+            dl_id = await start()
+            for t in list(mgr._tasks.values()):
+                t.cancel()
+            return dl_id
+    dl_id = aio.run(run())
+    conn = sqlite3.connect(db)
+    conn.row_factory = sqlite3.Row
+    row = dict(conn.execute("SELECT * FROM downloads WHERE id = ?", (dl_id,)).fetchone())
+    conn.close()
+    assert (row["season"], row["episode"]) == (1, 26)
+    assert (row["display_season"], row["display_episode"]) == (2, 1)
+    assert row["file_path"].replace("\\", "/").endswith("Blue Box/Season 02/Blue Box S02E01.mkv")

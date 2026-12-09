@@ -773,6 +773,9 @@ function continueItems(watch) {
     completed: it.completed,
     season: it.season,
     episode: it.episode,
+    // An anime's real season/episode (its season layout), for labels.
+    display_season: it.display_season,
+    display_episode: it.display_episode,
   }));
 }
 
@@ -1027,10 +1030,32 @@ async function playLocal(t, ep) {
 
 const TRASH_SVG = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2m-9 0v14a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2V6"/></svg>';
 
+// TMDB (season, episode) -> as shown, for a title whose details carry an
+// anime season layout (detail.js); unchanged otherwise.
+function shownSE(d, season, episode) {
+  const layout = d && d.layout;
+  if (layout && season != null && episode != null) {
+    for (const s of layout.seasons || []) {
+      const ep = (s.episodes || []).find((x) => x.s_tmdb === season && x.e_tmdb === episode);
+      if (ep) return { season: s.n, episode: ep.e };
+    }
+  }
+  return { season, episode };
+}
+
+// The episode as the user sees it: the detail page's selectors carry the
+// anime layout's numbers in `label` and TMDB's in `value` (detail.js).
+function shownEp(seasonSel, episodeSel) {
+  return {
+    season: seasonSel.label ?? seasonSel.value,
+    episode: episodeSel.label ?? episodeSel.value,
+  };
+}
+
 function playLabelFor(d, seasonSel, episodeSel) {
-  const ep = (d._type === "tv" && seasonSel && episodeSel)
-    ? ` S${seasonSel.value} E${episodeSel.value}` : "";
-  return "Play" + ep;
+  if (d._type !== "tv" || !seasonSel || !episodeSel) return "Play";
+  const se = shownEp(seasonSel, episodeSel);
+  return `Play S${se.season} E${se.episode}`;
 }
 
 let toastTimer = null;
@@ -1049,6 +1074,8 @@ function toast(msg) {
 // "S2 E5" for a library episode; "Episode 5" when its season is unknown
 // (downloaded before seasons were stored).
 function libEpLabel(ep) {
+  // An anime download carries its real season/episode (season layout).
+  if (ep.display_season != null) return `S${ep.display_season} E${ep.display_episode}`;
   return ep.season != null ? `S${ep.season} E${ep.episode}` : `Episode ${ep.episode}`;
 }
 
@@ -1194,8 +1221,7 @@ async function refreshDownloads(activeList, activeEmpty, failedList, failedHeade
 // A download's display name: its file name, else title id + episode.
 function dlName(d) {
   if (d.file_path) return String(d.file_path).split(/[\\/]/).pop();
-  const ep = d.episode != null
-    ? (d.season != null ? ` S${d.season} E${d.episode}` : ` E${d.episode}`) : "";
+  const ep = d.episode != null ? " " + libEpLabel(d).replace(/^Episode /, "E") : "";
   return `Title #${d.title_id}${ep}`;
 }
 
@@ -1662,7 +1688,8 @@ async function posterMenuItems(item, inContinue) {
   } else {
     const [d, wm] = await Promise.all([titleDetails(item.id, "tv"), fetchWatchedMap(item.id)]);
     if (inContinue && item.season != null && item.episode != null) {
-      items.push({ label: `Play S${item.season} E${item.episode}`, action: () => open(true) }, choose, download);
+      const se = { season: item.display_season ?? item.season, episode: item.display_episode ?? item.episode };
+      items.push({ label: `Play S${se.season} E${se.episode}`, action: () => open(true) }, choose, download);
     }
     const done = showAllWatched(d, wm);
     items.push(
@@ -1792,7 +1819,7 @@ function openSourcePickerLoading(d, btn, seasonSel, episodeSel, opener = overlay
     pickEpisode: episodeSel ? Number(episodeSel.value) : null,
   };
   const epLabel = (d._type === "tv" && seasonSel && episodeSel)
-    ? ` S${seasonSel.value} E${episodeSel.value}` : "";
+    ? ` S${shownEp(seasonSel, episodeSel).season} E${shownEp(seasonSel, episodeSel).episode}` : "";
   const modeToggle = el("div", "mode-toggle");
   const playSeg = el("button", "mode-seg active", "Play");
   const dlSeg = el("button", "mode-seg", "DL");
@@ -1894,7 +1921,7 @@ function onPickerKey(e, handles) {
 function fillSourceList(handles, d, sources, seasonSel, episodeSel, errors) {
   const { sub, list } = handles;
   sub.textContent = seasonSel && episodeSel
-    ? `Season ${seasonSel.value}, Episode ${episodeSel.value}  -  ${sources.length} sources`
+    ? `Season ${shownEp(seasonSel, episodeSel).season}, Episode ${shownEp(seasonSel, episodeSel).episode}  -  ${sources.length} sources`
     : `${sources.length} sources`;
   list.classList.remove("picker-loading");
   list.innerHTML = "";
@@ -2025,7 +2052,8 @@ async function pickSource(d, source, season, episode, mode, reporter, signal) {
       return { ok: false, error };
     }
     r.step("Starting the player\u2026", true);
-    const label = (source.title || d.title || d.name) + (episode ? ` S${season}E${episode}` : "");
+    const shown = shownSE(d, season, episode);
+    const label = (source.title || d.title || d.name) + (episode ? ` S${shown.season}E${shown.episode}` : "");
     const start = await savedStartSeconds(d.id, season, episode, d._type);
     await api("/play", {
       method: "POST",
@@ -2088,6 +2116,11 @@ async function pickSourceDownload(d, source, season, episode, reporter, signal) 
         episode: episode,
         size_bytes: target.size || null,
         filename: target.name || null,
+        // An anime's real numbers name the file (Season 02/... S02E01.mkv).
+        ...(d._type === "tv" && d.layout ? {
+          display_season: shownSE(d, season, episode).season,
+          display_episode: shownSE(d, season, episode).episode,
+        } : {}),
       }),
     });
     r.done();
@@ -2237,7 +2270,7 @@ function openPlayStatus(d, btn, seasonSel, episodeSel, opener, mode = "play") {
   box.appendChild(el("div", "spinner"));
   const text = el("div", "ps-text");
   const epLabel = (d._type === "tv" && seasonSel && episodeSel)
-    ? ` S${seasonSel.value} E${episodeSel.value}` : "";
+    ? ` S${shownEp(seasonSel, episodeSel).season} E${shownEp(seasonSel, episodeSel).episode}` : "";
   text.appendChild(el("div", "ps-title",
     `${mode === "download" ? "Download" : "Play"} ${d.title || d.name || ""}${epLabel}`));
   const tryLine = el("div", "ps-try");
@@ -2336,7 +2369,10 @@ function renderNowPlaying(d, source, season, episode) {
   app.innerHTML = "";
   const wrap = el("div", "nowplaying");
   wrap.appendChild(el("div", "np-title", d.title || d.name || "Now playing"));
-  if (season != null) wrap.appendChild(el("div", "muted", `Season ${season}, Episode ${episode}`));
+  if (season != null) {
+    const shown = shownSE(d, season, episode);
+    wrap.appendChild(el("div", "muted", `Season ${shown.season}, Episode ${shown.episode}`));
+  }
   wrap.appendChild(el("div", "muted", [source.quality || "", source.size != null ? source.size + " GB" : "", source.provider || ""].filter(Boolean).join(" \u00b7 ")));
 
   const bar = el("div", "np-bar");

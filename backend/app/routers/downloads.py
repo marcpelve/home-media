@@ -23,6 +23,10 @@ class DownloadRequest(BaseModel):
     episode: int | None = None
     size_bytes: int | None = None
     filename: str | None = None
+    # An anime episode's numbers in its season layout (v0.4.0): file name
+    # and labels only.
+    display_season: int | None = None
+    display_episode: int | None = None
 
 
 def _get_manager(request: Request) -> DownloadManager:
@@ -41,6 +45,8 @@ async def start_download(req: DownloadRequest, request: Request):
         size_bytes=req.size_bytes,
         filename=req.filename,
         media_type=req.type,
+        display_season=req.display_season,
+        display_episode=req.display_episode,
     )
     return {"id": dl_id}
 

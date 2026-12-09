@@ -115,14 +115,15 @@ def build_library(db_path: str) -> dict:
         # keyed by (tmdb_id, type) -- a movie and a show can share an id.
         files: dict[tuple, list[dict]] = {}
         for r in conn.execute(
-            "SELECT title_id, type, season, episode, file_path FROM downloads "
-            "WHERE status='done'"
+            "SELECT title_id, type, season, episode, file_path, display_season, "
+            "display_episode FROM downloads WHERE status='done'"
         ):
             fp = r["file_path"]
             if fp and Path(fp).exists():
                 files.setdefault((r["title_id"], r["type"]), []).append(
                     {"season": r["season"], "episode": r["episode"],
-                     "file_path": fp}
+                     "file_path": fp, "display_season": r["display_season"],
+                     "display_episode": r["display_episode"]}
                 )
         # Watch progress grouped by (tmdb_id, type).
         progress: dict[tuple, list] = {}
@@ -167,6 +168,8 @@ def build_library(db_path: str) -> dict:
             episodes.append({
                 "season": season,
                 "episode": ep_num,
+                "display_season": f["display_season"],
+                "display_episode": f["display_episode"],
                 "file_path": f["file_path"],
                 "completed": bool(match["completed"]) if match else False,
                 "position_ms": match["position_ms"] if match else 0,
