@@ -9,6 +9,7 @@ import logging
 import os
 import re
 import shutil
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -19,7 +20,7 @@ from fastapi.responses import JSONResponse
 from app.config import load_config
 from app.db import init_db
 from app.drive_auth import make_cloud_backend
-from app.sync import BUSY, ProgressPusher, pull, run_full_sync
+from app.sync import BUSY, ProgressPusher, run_full_sync, startup_pull
 from app.tmdb import TmdbClient
 from app.torbox import TorboxClient
 from app.downloads import DownloadManager
@@ -79,6 +80,36 @@ async def _cloud_sync_loop(app: FastAPI) -> None:
             log.warning("cloud sync failed: %s", e)
 
 
+async def _startup_sync(app: FastAPI) -> None:
+    """Sign in to Drive and pull the newest docs, after the backend is up.
+
+    Runs as a task started by the lifespan, so the backend answers (and the
+    window shows Home from the local DB) straight away; it used to take
+    ~5 s before the first request was served. The frontend polls
+    GET /sync/startup and refreshes Home once if rows changed. Never raises.
+    """
+    state = app.state.startup_sync
+    started = time.monotonic()
+    try:
+        backend = await asyncio.to_thread(make_cloud_backend, app.state.db_path)
+        if backend is None:
+            state["connected"] = False
+            return
+        changed, errors = await asyncio.to_thread(startup_pull, backend, app.state.db_path)
+        state.update(changed=changed, error=errors[0] if errors else None)
+        (log.warning if errors else log.info)(
+            "startup pull: %d rows changed, %d errors, %.1fs",
+            changed, len(errors), time.monotonic() - started)
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        # Cloud sync is optional: an expired sign-in must not break anything.
+        log.warning("startup cloud pull failed: %s", e)
+        state["error"] = str(e)
+    finally:
+        state["done"] = True
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Create the local DB (source of truth) on startup if it is absent.
@@ -134,16 +165,6 @@ async def lifespan(app: FastAPI):
     app.state.trakt = TraktClient(
         client_id=_config.trakt_client_id, db_path=_config.db_path
     )
-    # Cloud storage backend (P-M4b): make_cloud_backend returns a backend
-    # with a valid token, or None when Drive is not connected — cloud sync
-    # stays disabled until the user connects (local mode is unaffected).
-    try:
-        app.state.cloud_backend = make_cloud_backend(_config.db_path)
-    except Exception:
-        # Cloud sync is optional: nothing about it may stop the backend from
-        # starting (an expired Drive sign-in once did exactly that).
-        log.exception("cloud backend unavailable at startup; continuing without sync")
-        app.state.cloud_backend = None
     # Pusher takes a factory, not a backend: it outlives any single access
     # token (which expires ~1h) and gets a fresh one per push. It can always
     # be created; the factory returns None when not connected.
@@ -152,15 +173,10 @@ async def lifespan(app: FastAPI):
         lambda: make_cloud_backend(_config.db_path),
         delay_s=30.0,
     )
-    # Startup pull: seed the local DB with the newest cloud docs. Best-effort
-    # and offline-safe — a failed pull must not block startup.
-    if app.state.cloud_backend is not None:
-        try:
-            await asyncio.to_thread(
-                pull, app.state.cloud_backend, _config.db_path
-            )
-        except Exception as e:
-            log.warning("startup cloud pull failed: %s", e)
+    # Startup pull, in the background (see _startup_sync): the Drive sign-in
+    # and reading the remote docs no longer hold up the first request.
+    app.state.startup_sync = {"done": False, "connected": True, "changed": 0, "error": None}
+    startup_task = asyncio.create_task(_startup_sync(app))
     # Always started: the loop builds a fresh backend each iteration, so a
     # Drive connection made after startup is picked up on the next tick.
     cloud_task = asyncio.create_task(_cloud_sync_loop(app))
@@ -179,6 +195,7 @@ async def lifespan(app: FastAPI):
         await asyncio.to_thread(app.state.watcher.end, True)
         await app.state.pusher.flush()
         cloud_task.cancel()
+        startup_task.cancel()
     app.state.mpv.stop()
 
 
@@ -250,6 +267,21 @@ app.include_router(settings_router)
 @app.get("/health")
 def health():
     return {"status": "ok", "app": "home-media"}
+
+
+@app.post("/startup-timing")
+async def startup_timing(request: Request):
+    """The frontend reports how long launch took (ms since the window's page
+    started loading): until the backend answered, and until Home was drawn.
+    Logged so launches can be compared from backend.log."""
+    try:
+        body = await request.json()
+        backend_ms = int(body.get("backend_ms"))
+        home_ms = int(body.get("home_ms"))
+    except (ValueError, TypeError, AttributeError):
+        return JSONResponse({"error": "backend_ms and home_ms must be numbers"}, status_code=400)
+    log.info("startup: backend answered after %d ms, Home drawn after %d ms", backend_ms, home_ms)
+    return {"ok": True}
 
 
 @app.post("/shutdown")

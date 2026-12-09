@@ -34,6 +34,17 @@ def _settings(request: Request) -> dict:
     return {row["key"]: row["value"] for row in rows}
 
 
+@router.get("/startup")
+def startup_status(request: Request) -> dict:
+    """The background pull at launch (main._startup_sync): done, whether
+    Drive is connected, rows changed and any error. The frontend polls it
+    once after launch to refresh Home when the pull brought changes."""
+    st = getattr(request.app.state, "startup_sync", None)
+    if st is None:
+        return {"done": True, "connected": False, "changed": 0, "error": None}
+    return dict(st)
+
+
 @router.post("")
 async def sync(request: Request, reason: str | None = None) -> dict:
     # Only known reasons reach the log: the value comes from a query string.

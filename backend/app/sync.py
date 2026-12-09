@@ -699,6 +699,25 @@ def run_full_sync(backend, db_path, wait: bool, timeout: float = 20.0) -> dict:
         _full_sync_lock.release()
 
 
+def startup_pull(backend, db_path, timeout: float = 60.0) -> tuple[int, list[str]]:
+    """The pull at launch, run in the background after the backend is up.
+
+    It used to run inside the lifespan, before the backend answered any
+    request: the Drive sign-in refresh plus reading every remote doc took
+    about 5 s on the dev PC, and the window showed "Starting..." for all
+    of it. It holds the full-sync lock, so "Sync now" pressed meanwhile
+    reports "already syncing" rather than pulling the same docs twice.
+    Returns (rows_changed, errors).
+    """
+    if not _full_sync_lock.acquire(timeout=timeout):
+        return 0, [BUSY]
+    try:
+        changed, errors, _docs = pull(backend, db_path)
+        return changed, errors
+    finally:
+        _full_sync_lock.release()
+
+
 async def leave_sync(pusher, timeout: float = 20.0) -> dict:
     """The sync when leaving the app (power button or the window's X).
 
