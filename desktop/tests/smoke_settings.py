@@ -112,6 +112,8 @@ def open_app(browser, update="null", tmdb_ok=True, drive_reconnect=False, clock=
     page.route("http://127.0.0.1:8790/**", route)
     page.goto(FRONTEND)
     page.wait_for_selector("#power")
+    # #power is in index.html; main.js may not have run yet (a loaded PC).
+    page.wait_for_function("typeof navPush === 'function'")
     page._errors = errors
     page._puts = puts
     return page, gets, warnings

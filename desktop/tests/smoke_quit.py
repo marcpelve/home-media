@@ -80,6 +80,8 @@ def run_case(browser, *, confirm, hang_sync=False, trigger="power", downloads=()
     page.route("http://127.0.0.1:8790/**", route)
     page.goto(FRONTEND)
     page.wait_for_selector("#power")
+    # #power is in index.html; main.js may not have run yet (a loaded PC).
+    page.wait_for_function("typeof navPush === 'function'")
     if trigger == "close":
         page.evaluate("() => window.__quitFromShell()")
     else:

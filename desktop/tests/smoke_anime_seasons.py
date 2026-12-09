@@ -192,6 +192,8 @@ def main():
         page.route("https://image.tmdb.org/**", lambda r: r.abort())
         page.goto(FRONTEND)
         page.wait_for_selector("#power")
+        # #power is in index.html; main.js may not have run yet (a loaded PC).
+        page.wait_for_function("typeof navPush === 'function'")
         page.evaluate("() => navPush('detail', { id: 207347, type: 'tv' })")
         page.wait_for_selector(".ep-card")
         page.wait_for_timeout(300)
