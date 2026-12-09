@@ -3,7 +3,7 @@
 Lightweight native Windows media app to replace Kodi.
 Design: PLAN.md  ·  Detailed log: STATE.md  ·  Latest handoff: HANDOFF.md  ·  This file: phase checklist.
 
-**All build phases done. Current release: v0.3.0 (2026-12-08, built by CI). Next: the backlog in docs/review-2026-12-08-v0.3.0.md (its "Suggested order").**
+**All build phases done. Current release: v0.4.0 (2026-12-09, built by CI). Next: the backlog in docs/review-2026-12-09-v0.4.0.md (its "Suggested order"), then 0.5.0 (play next, skip intro) and 0.6.0 (refactor, tests in CI).**
 
 ## Phases
 
@@ -50,6 +50,12 @@ Design: PLAN.md  ·  Detailed log: STATE.md  ·  Latest handoff: HANDOFF.md  · 
       HDR switching, Settings in categories, backend progress tracking,
       downloads by season, clean and quicker quitting, synced hides, air
       dates, a faster Home; resource gate passed on the HTPC (PRs #16-#22)
+- [x] v0.3.1 (2026-12-08) - faster launch (Drive pull in the background),
+      a progress bar and check on every poster card (PRs #25, #26)
+- [x] v0.4.0 (2026-12-09) - anime seasons and sources (nyaa), faster source
+      lists, Download season, rewatch reset, Library progress, the detail
+      page's Download / Watched groups and season heading, HDR on the app's
+      monitor, a sync fix, faster test builds (PRs #29-#33)
 
 ## Cloud-storage sync (PLAN.md S16) - complete
 
@@ -177,6 +183,44 @@ Later (not 0.3.0):
       then play), so the black while the display changes mode isn't mid-film
       (review §8)
 
+## v0.4.0 (planned 2026-12-08, released 2026-12-09; docs/plan-v0.4.0.md, PLAN.md S18)
+
+Round 1, anime seasons (PR #29; tested on the dev PC 2026-12-09):
+- [x] Season layouts from TMDB's "Seasons" episode groups, display only
+      (storage stays in TMDB numbering); real numbers everywhere
+- [x] Layout choice per show, synced (season_layout in the title doc)
+- [x] Downloads named by the real numbers (display_season/display_episode)
+- [x] Detail page moved to desktop/src/detail.js; review §6 and §9
+
+Round 2, anime sources (PR #30; tested on the dev PC 2026-12-09):
+- [x] nyaa next to Cocoscrapers, by real season and absolute number
+- [x] Pack file picking by every numbering; no wrong episode from a pack
+- [x] Tags (Dual Audio, Dub, Season Pack, EN Subs) and ranking by language
+- [x] Faster lists: bitcq, mediafusion and Cocoscrapers' nyaa off, 5 s
+      scrape limit, one batched TorBox cached check
+- [x] HDR switches the app's monitor; full subtitles over Signs & Songs
+
+Round 3 (PR #31; tested on the dev PC 2026-12-09):
+- [x] Rewatching resets progress after 2 minutes
+- [x] Library cards show progress
+- [x] Download season (backend job, two at a time, one retry pass)
+- [x] Download / Watched groups; no Mark episode button; 250 ms hover rest
+- [x] Season name heading (when the name says more than "Season N")
+- [x] Faster test builds (skip unchanged parts, parallel browser tests)
+
+Sync fix (PR #32): one failed Drive read no longer pushes titles nobody
+read. Not yet checked on the dev PC.
+
+## Next
+- [ ] 0.4.x: docs/review-2026-12-09-v0.4.0.md §1 (a cancelled download in
+      a season download comes back), §3 (heading repeats the show's name),
+      §5 (SyntaxWarnings logged as errors), then §2 (lookups during
+      downloads)
+- [ ] 0.5.0: play next and skip intro (mpv Lua buttons, auto-play on with a
+      10 s countdown, "Still watching?" after 2 episodes, HDR kept between
+      HDR files)
+- [ ] 0.6.0: tests in GitHub Actions, main.js split, workflow cleanups
+
 ## Open
 
 - [ ] Clean-machine installer run (needs the user - see STATE.md handoff)
@@ -188,9 +232,8 @@ Later (not 0.3.0):
 - [ ] Known: intermittent ctypes access violation when seeking during playback
       (mpv.py). v0.3.0 added the mpv command lock (round 1), the likely
       cause; recheck and close if it doesn't come back
-- [ ] docs/review-2026-12-08-v0.3.0.md: a listener leak in Settings > Language,
-      backend memory, download speed in measure.ps1 (tests in CI declined;
-      back-to-back HDR skipped: no autoplay)
+- [ ] Check the sync fix (PR #32) on the dev PC: Sync now, launch pull,
+      progress reaching the other PC
 - [ ] Older review items (docs/review-*.md), e.g. the port
       check trusting anything on :8790, Drive PATCH instead of delete +
       create, reading every remote doc every 5 minutes

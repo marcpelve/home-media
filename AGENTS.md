@@ -10,12 +10,11 @@ mpv playback, watch tracking with a local SQLite source of truth synced
 across machines via Google Drive (Trakt is a one-time history import).
 
 Full design: PLAN.md. Detailed log: STATE.md. Latest handoff: HANDOFF.md.
-v0.3.0 is released (PLAN.md S17, docs/plan-v0.3.0.md: the record of how
-it was planned and built in three rounds); v0.3.1 followed (faster launch,
-progress on every card). Next: v0.4.0, anime seasons and sources
-(docs/plan-v0.4.0.md).
-Improvement backlog: docs/review-2026-12-08-v0.3.0.md first (review of
-v0.3.0), then docs/review-2026-12-07-v0.2.6.md, then
+v0.4.0 is released (anime seasons and sources, Download season; PLAN.md
+S18, docs/plan-v0.4.0.md, which also records what 0.5.0 and 0.6.0 will be).
+Improvement backlog: docs/review-2026-12-09-v0.4.0.md first (review of
+v0.4.0), then docs/review-2026-12-08-v0.3.0.md, then
+docs/review-2026-12-07-v0.2.6.md, then
 docs/review-2026-12-05-v0.2.5.md (v0.2.4-v0.2.5),
 then docs/review-2026-12-05.md (v0.2.3), then
 docs/review-2026-11-28.md (its progress note says what's done; refs are to
@@ -102,7 +101,9 @@ Playback design and the Kodi comparison: docs/playback-smoothness.md.
    tests when desktop/src and desktop/tests last passed as they are (tree
    hashes in %TEMP%\home-media-build-test.backend/.frontend). `set FORCE=1`
    runs every step. run_all.py runs the browser tests 4 at a time
-   (HM_TEST_JOBS=1 runs them one by one).
+   (HM_TEST_JOBS=1 runs them one by one) and reruns a failed one alone,
+   naming it in the summary. The script runs from the main checkout, so a
+   change to build-test.bat itself takes effect once main has it.
 3. The user tests the build on the dev PC. Close Home Media and any dev
    uvicorn first.
 4. Open the PR only after the user confirms, with the results in it.
@@ -195,6 +196,17 @@ Playback design and the Kodi comparison: docs/playback-smoothness.md.
   tests/conftest.py gives the app a switcher with no display API.
 - Backend and browser tests run on Windows too (build-test.bat): no
   Linux-only assumptions (os.name, zoneinfo without tzdata, timing).
+- Anime numbers are display-only (app/seasons.py): store, sync, dedupe and
+  delete by TMDB's season/episode; convert only for labels, file names and
+  searches. The frontend's seasonSel/episodeSel `.value` is TMDB's,
+  `.label` is the shown number.
+- For parallel work where an item may fail, use one future per item, not
+  `pool.map`: its iterator stops at the first exception (the 2026-12-09
+  sync bug pushed 30 unread titles).
+- Test data comes from real data: an invented season name once made a
+  test pass that the real page failed. scripts/anime_survey.py's output
+  (on the dev PC, %LOCALAPPDATA%\HomeMedia\logs\anime_survey.json) has
+  TMDB's real seasons and groups for 330 anime.
 
 ## Edit-scope rules
 - One task = one git worktree. Never edit in the primary checkout

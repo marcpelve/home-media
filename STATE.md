@@ -890,8 +890,17 @@ Full design: PLAN.md. This file tracks multi-session progress.
   read is now its own future, an unread title isn't pushed that round, and
   nothing is pushed when the listing fails. 579 backend tests. Not yet
   tested on the dev PC.
-- (2026-12-09) Release prep v0.4.0 (branch release/v0.4.0): version
-  bumped in the five files.
+- (2026-12-09) Release prep v0.4.0 (branch release/v0.4.0, PR #33):
+  version bumped in the five files.
+- (2026-12-09) v0.4.0 released by CI (tag on 2d66426): published, workflow
+  green, setup .exe + .sig, .nsis.zip + .sig, latest.json (0.4.0, signed,
+  url downloads, 206). GitHub has only main. Wrap-up: sandbox worktrees and
+  branches removed; on the dev PC the two probe scripts staged in
+  C:\ai\repos\scratch and an old staged sync-main.bat in %TEMP% were
+  deleted. New backlog: docs/review-2026-12-09-v0.4.0.md (top: a download
+  cancelled during a season download comes back; lookups fail while
+  downloads use the bandwidth; the season heading can repeat the show's
+  name).
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 
@@ -1084,6 +1093,28 @@ Resolved since the prior handoff:
   every release is built with build-test.bat first, which runs the backend
   and browser tests. Keeping HDR on between back-to-back HDR files (§2) is
   skipped while there is no autoplay of the next episode.
+- (2026-12-09) Anime seasons are display-only: TMDB's "Seasons" episode
+  group gives the real seasons; storage, sync, dedupe and delete stay in
+  TMDB numbering. Downloads are named by the real numbers. The layout
+  choice syncs from the start. Season names show as a subtitle in the
+  season list and as a heading over the episodes, only when they say more
+  than "Season N".
+- (2026-12-09) Anime sources come from nyaa's RSS search (the probe found
+  it answers in every naming style); TorBox's Search API and AnimeTosho
+  don't resolve on the dev PC's network. bitcq, mediafusion and
+  Cocoscrapers' own nyaa (all categories, French included) are off.
+- (2026-12-09) Download season: a backend job, two downloads at a time, up
+  to 3 sources an episode, one more try once its downloads finish. No
+  season-pack downloads (the user's choice).
+- (2026-12-09) The picker row: Download and Watched groups; no Mark episode
+  button (the episode's menu has it); episode cards are selected after a
+  250 ms rest.
+- (2026-12-09) Later releases: 0.5.0 is play next and skip intro (a
+  bundled mpv Lua script draws the buttons; auto-play on by default, 10 s
+  countdown, "Still watching?" after 2 episodes in a row; HDR kept only
+  when the next file is HDR too). 0.6.0 is a refactor and workflow
+  release: tests in GitHub Actions (now wanted), main.js split by area.
+  No more anime sources for now; same-release-group preference not needed.
 
 ## Already tried / didn't work
 - Delegating P0a to opencode: it wrote all files and passed 3 tests, but wedged
@@ -1149,6 +1180,16 @@ Resolved since the prior handoff:
   (so the user tested the previous build and saw no HDR lines), and
   zoneinfo needs tzdata there. Tests must pass on Windows and Linux; the
   conftest keeps the app's HDR switcher off real displays.
+
+- (2026-12-09) A test fixture invented a season name ("Second Summer") that
+  TMDB doesn't have, so the heading test passed while the real Blue Box
+  page showed nothing. Use real data (scripts/anime_survey.py output).
+- (2026-12-09) pool.map for parallel reads: its results iterator stops at
+  the first exception, so every later item raised StopIteration. Use one
+  future per item when items may fail.
+- (2026-12-09) Four browser tests at once on the dev PC made
+  smoke_context_menu miss a 10 s wait; fixed waits are fragile under load
+  (run_all.py now reruns a failed test alone).
 
 ## Blockers / notes
 - Tauri CLI installed (npm -g @tauri-apps/cli, v2.12.4) and on PATH.
