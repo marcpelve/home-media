@@ -27,7 +27,15 @@ DRIVE_REAUTH_MESSAGE = (
     "Google Drive sign-in expired or was revoked - reconnect Drive in Settings"
 )
 
-DRIVE_SCOPE = "https://www.googleapis.com/auth/drive"
+# drive.file (v0.4.2): only the files this app created - the HomeMedia
+# folder and its docs, which is all sync touches. It was the full-Drive
+# scope, which Google classes as restricted: published, the app was flagged
+# for verification (with a possible paid security assessment). drive.file
+# isn't restricted. Grants are per OAuth client, so every PC signed in with
+# the same client sees the same folder. A folder made by hand, or by a
+# different client, isn't visible: bootstrap then makes a new one and the
+# PCs fill it from their own databases (sync never deletes).
+DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file"
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 DRIVE_API_URL = "https://www.googleapis.com/drive/v3"
@@ -196,8 +204,21 @@ def _bootstrap_root(
     db_path: str, access_token: str, client: httpx.Client
 ) -> str:
     root_id = _find_folder(client, access_token, ROOT_FOLDER_NAME, "root")
+    known = _get_setting(db_path, "drive_root_folder_id")
     if root_id is None:
         root_id = _create_folder(client, access_token, ROOT_FOLDER_NAME, None)
+        if known:
+            # The folder used before isn't visible to this sign-in (made by
+            # another OAuth client, or by hand, under drive.file). The new
+            # one fills from this PC's database on the next sync.
+            log.warning("drive: the %s folder used before (%s) isn't visible to "
+                        "this sign-in; created a new one (%s)",
+                        ROOT_FOLDER_NAME, known, root_id)
+        else:
+            log.info("drive: created the %s folder (%s)", ROOT_FOLDER_NAME, root_id)
+    else:
+        log.info("drive: using the %s folder (%s)%s", ROOT_FOLDER_NAME, root_id,
+                 "" if not known or known == root_id else f", not {known} as before")
     for name in ROOT_SUBFOLDERS:
         if _find_folder(client, access_token, name, root_id) is None:
             _create_folder(client, access_token, name, root_id)
