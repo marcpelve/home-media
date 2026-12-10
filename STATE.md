@@ -910,6 +910,25 @@ Full design: PLAN.md. This file tracks multi-session progress.
   its log line. 585 backend tests, 13 browser tests.
 - (2026-12-09) Release prep v0.4.1 (branch release/v0.4.1): version bumped
   in the five files. Next: an Anime tab (0.4.2).
+- (2026-12-09) v0.4.1 released by CI (tag on e8728c7): published, workflow
+  green, 5 assets, latest.json 0.4.1 (signed, url downloads, 206).
+- (2026-12-10) Anime tab (PR #37, tested on the dev PC): All / Movies /
+  TV / Anime tabs on Home, Search and Library, with All / Shows / Movies
+  under Anime; each screen remembers its tab (localStorage hm.tabs.*).
+  Anime = Animation (genre 16) and Japanese (original language ja or
+  origin country JP). GET /tmdb/anime gives the Anime home rows (airing,
+  popular, new, top rated); library and Continue Watching items carry
+  "anime". 587 backend tests, 14 browser tests.
+- (2026-12-10) Google sign-in published ("In production") with a home
+  page, privacy policy and terms on GitHub Pages (gh-pages branch,
+  marcpelve.github.io/home-media/). Full Drive access needed Google's
+  verification, so Drive now asks for drive.file only (PR #38): the app
+  sees only the files it created, which is all it uses. Reconnecting
+  reuses the saved HomeMedia folder when it can see it. Drive reads get
+  15 s and one retry on a timeout (a sync lost 4 titles to the 5 s
+  default). Tested on the dev PC. 592 backend tests.
+- (2026-12-10) Release prep v0.4.2 (branch release/v0.4.2): version bumped
+  in the five files.
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 
