@@ -15,7 +15,8 @@ backend, so it carries on while the app shows other pages.
   a list.
 - Once its downloads are done, the job tries once more every episode that
   isn't there: a lookup that came back empty, or a download that failed.
-  It is "running" until then.
+  It is "running" until then. A download you cancelled or removed is left
+  alone.
 - Jobs live in memory. Quitting stops a job; the downloads it started are
   like any others (reset_interrupted marks them failed, and the next run
   resumes them).
@@ -200,9 +201,21 @@ class SeasonJobs:
         started: set[str] = set()
         skipped: set[str] = set()
         dl_ids: list[int] = []
+        ep_dl: dict[str, int] = {}  # label -> the download this job started
 
         def have(t: Target) -> bool:
             return self._mgr.has_episode(title_id, "tv", t.season, t.episode)
+
+        def dropped(t: Target) -> bool:
+            """You cancelled or removed this job's download of it (review
+            2026-12-09 §1): the retry pass leaves it alone. A removed row is
+            gone; Clear all removes failed rows too, which also counts."""
+            dl_id = ep_dl.get(t.label)
+            if dl_id is None:
+                return False
+            row = self._mgr.row_state(dl_id)
+            return row is None or (row["status"] == "failed"
+                                   and row["error"] in ("Cancelled", "Removed"))
 
         def publish() -> None:
             job["started"] = len(started)
@@ -215,7 +228,10 @@ class SeasonJobs:
             if have(t):  # started by hand while this one waited
                 failed.pop(t.label, None)
                 return
+            before = len(dl_ids)
             err = await self._attempt(job, t, find_sources, resolve, dl_ids)
+            if len(dl_ids) > before:
+                ep_dl[t.label] = dl_ids[-1]
             if err is None:
                 started.add(t.label)
                 failed.pop(t.label, None)
@@ -236,7 +252,8 @@ class SeasonJobs:
             # timed out while two downloads took the bandwidth) or a download
             # that failed (an HTTP 400 for a torrent added a second before).
             await self._wait_for_downloads(job, dl_ids)
-            retry = [t for t in targets if t.label not in skipped and not have(t)]
+            retry = [t for t in targets
+                     if t.label not in skipped and not have(t) and not dropped(t)]
             if retry:
                 log.info("season download %d: trying %d episode(s) again", job["id"],
                          len(retry))
@@ -244,7 +261,8 @@ class SeasonJobs:
                 await one(t)
             await self._wait_for_downloads(job, dl_ids)
             for t in targets:
-                if t.label not in skipped and t.label not in failed and not have(t):
+                if (t.label not in skipped and t.label not in failed and not have(t)
+                        and not dropped(t)):
                     failed[t.label] = "The download failed (see Failed below)."
             publish()
             job["status"] = "done"

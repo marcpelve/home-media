@@ -538,3 +538,66 @@ def test_remove_logs_a_file_it_cannot_delete(db: Path, tmp_path: Path, monkeypat
     mgr = DownloadManager(db_path=db, dest_dir=tmp_path)
     assert mgr.remove(1) is True
     assert "couldn't delete" in caplog.text
+
+
+# -- pausing for a source lookup (review 2026-12-09 §2) ----------------------
+
+class _CountingBody(httpx.AsyncByteStream):
+    """Ten 1 MB chunks; `read` counts how many the download pulled."""
+
+    def __init__(self):
+        self.read = 0
+
+    async def __aiter__(self):
+        for _ in range(10):
+            self.read += 1
+            yield b"x" * dl_mod.CHUNK_BYTES
+            await asyncio.sleep(0)
+
+
+async def _until(cond, timeout_s: float = 5.0):
+    loop = asyncio.get_running_loop()
+    end = loop.time() + timeout_s
+    while not cond():
+        assert loop.time() < end, "timed out"
+        await asyncio.sleep(0.01)
+
+
+def test_downloads_stop_reading_during_a_lookup(db: Path, tmp_path: Path):
+    _seed_title(db)
+    stream = _CountingBody()
+    client = _client(lambda r: httpx.Response(200, stream=stream))
+    mgr = DownloadManager(db_path=db, dest_dir=tmp_path / "d", client=client)
+
+    async def body(m):
+        with m.paused_for_lookup():
+            dl_id = m.start("h", "https://cdn/f.mkv", title_id=1, episode=1, season=1,
+                            size_bytes=10 * dl_mod.CHUNK_BYTES)
+            await _until(lambda: stream.read >= 1)
+            await asyncio.sleep(0.3)
+            read_while_paused = stream.read
+        await _until(lambda: not m.is_active(dl_id))
+        return read_while_paused
+
+    read_while_paused = _run(mgr, client, body)
+    # The first chunk (and the one after it, read ahead) arrive; then it waits.
+    assert read_while_paused <= 2, read_while_paused
+    assert stream.read == 10
+    assert _rows(db)[0]["status"] == "done"
+
+
+def test_a_lookup_never_holds_downloads_for_long(db: Path, tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(dl_mod, "LOOKUP_PAUSE_MAX_S", 0.2)
+    _seed_title(db)
+    stream = _CountingBody()
+    client = _client(lambda r: httpx.Response(200, stream=stream))
+    mgr = DownloadManager(db_path=db, dest_dir=tmp_path / "d", client=client)
+
+    async def body(m):
+        with m.paused_for_lookup():  # a lookup that doesn't end in time
+            dl_id = m.start("h", "https://cdn/f.mkv", title_id=1, episode=1, season=1,
+                            size_bytes=10 * dl_mod.CHUNK_BYTES)
+            await _until(lambda: not m.is_active(dl_id))
+
+    _run(mgr, client, body)
+    assert stream.read == 10 and _rows(db)[0]["status"] == "done"

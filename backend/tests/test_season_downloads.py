@@ -254,6 +254,9 @@ class _SlotsManager:
     def is_active(self, dl_id):
         return False
 
+    def row_state(self, dl_id):
+        return {"status": "done", "error": None}
+
     def has_episode(self, title_id, type_, season, episode):
         return (season, episode) in self.have
 
@@ -352,3 +355,61 @@ def test_route_starts_lists_and_stops(db, tmp_path, monkeypatch):
         assert tc.get("/downloads").json()["seasons"] == []
         assert tc.delete(f"/downloads/season/{job_id}").status_code == 404
     asyncio.run(client.aclose())
+
+
+class _SlowBody(httpx.AsyncByteStream):
+    """A download body that trickles until the test lets it finish."""
+
+    def __init__(self, release: asyncio.Event):
+        self.release = release
+
+    async def __aiter__(self):
+        yield b"part"
+        await self.release.wait()
+        yield b"rest"
+
+
+@pytest.mark.parametrize("how", ["cancel", "remove"])
+def test_a_download_you_stop_is_not_retried(db, tmp_path, how):
+    """Review 2026-12-09 §1: the retry pass used to start an episode again
+    after you cancelled or removed its download."""
+    release = asyncio.Event()
+    lookups = []
+
+    async def find(s, e):
+        lookups.append(e)
+        return [{"hash": f"h{e}"}]
+
+    async def resolve(h, s, e):
+        res = _resolved(h, f"Show S01E0{e}.mkv", url=f"https://cdn/{h}.mkv")
+        res["files"][0]["size"] = 8  # "part" + "rest": E1 isn't done after "part"
+        return res
+
+    def cdn(r):
+        if r.url.path == "/h1.mkv":
+            return httpx.Response(200, stream=_SlowBody(release))
+        return httpx.Response(200, content=b"body")
+
+    async def body(mgr, jobs):
+        jobs.start(TITLE, "Blue Box", "Season 1", [Target(1, 1), Target(1, 2)], find, resolve)
+        loop = asyncio.get_running_loop()
+        end = loop.time() + 5
+        while True:
+            e1 = next((r["id"] for r in _rows(db) if r["episode"] == 1), None)
+            if e1 is not None and mgr.is_active(e1):
+                break
+            assert loop.time() < end, ("E1 never started", [(r["episode"], r["status"], r["error"]) for r in _rows(db)])
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.05)  # into its body, which waits on release
+        if how == "cancel":
+            mgr.cancel(e1)
+        else:
+            mgr.remove(e1)
+        release.set()
+
+    _, listed = _run(db, tmp_path, body, cdn=cdn)
+    assert lookups == [1, 2], "E1 isn't looked up again"
+    rows = {r["episode"]: r["status"] for r in _rows(db)}
+    assert rows == ({1: "failed", 2: "done"} if how == "cancel" else {2: "done"})
+    job = listed[0]
+    assert (job["status"], job["failed"]) == ("done", []), "and isn't reported as failed"

@@ -639,3 +639,50 @@ def test_scrape_stops_waiting_for_a_slow_provider(monkeypatch):
     out = cd.scrape(cd.build_movie_data("M", "2020", "tt1"))
     assert time.monotonic() - t < 1.5
     assert [s["hash"] for s in out] == ["fast1"]
+
+
+def test_cocoscrapers_syntax_warnings_are_ignored():
+    """Review 2026-12-09 §5: compiling a provider with invalid escapes logged
+    SyntaxWarnings to backend.log at ERROR."""
+    import warnings
+    from pathlib import Path
+
+    from app import coco_driver
+
+    src = next((Path(coco_driver.__file__).parent / "coco").rglob("yourbittorrent.py"))
+    text = src.read_text(encoding="utf-8", errors="replace")
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        compile(text, str(src), "exec")
+    assert any(w.category is SyntaxWarning for w in seen), "the file still has them"
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        coco_driver._quiet_cocoscrapers_warnings()
+        compile(text, str(src), "exec")
+    assert [w for w in seen if w.category is SyntaxWarning] == []
+
+
+def test_downloads_are_paused_while_sources_are_scraped(sources_app):
+    """Review 2026-12-09 §2: a lookup during fast downloads found nothing."""
+    import contextlib
+
+    state = {"paused": 0, "during_scrape": None}
+
+    class _Downloads:
+        @contextlib.contextmanager
+        def paused_for_lookup(self):
+            state["paused"] += 1
+            try:
+                yield
+            finally:
+                state["paused"] -= 1
+
+    def _scrape(data):
+        state["during_scrape"] = state["paused"]
+        return FAKE_SCRAPE_RESULT
+
+    sources_app.state.downloads = _Downloads()
+    with patch("app.routers.sources.scrape", side_effect=_scrape):
+        resp = TestClient(sources_app).post("/sources/550", json={})
+    assert resp.status_code == 200
+    assert state == {"paused": 0, "during_scrape": 1}

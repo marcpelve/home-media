@@ -64,6 +64,8 @@ def open_now_playing(browser, positions):
     page.route("http://127.0.0.1:8790/**", route)
     page.goto(FRONTEND)
     page.wait_for_selector("#power")
+    # #power is in index.html; main.js may not have run yet (a loaded PC).
+    page.wait_for_function("typeof navPush === 'function'")
     page.evaluate("""() => {
       cacheSet(detailKey(79744, "tv"), { id: 79744, _type: "tv", name: "The Rookie" });
       navPush("nowplaying", { id: 79744, type: "tv", source: { quality: "1080p" },

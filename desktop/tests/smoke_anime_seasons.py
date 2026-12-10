@@ -84,6 +84,20 @@ MOB = {
 }
 
 
+# Overlord as TMDB has it (scripts/anime_survey.py, 2026-12-09): season 1
+# is named like the show itself, which isn't worth a heading (review
+# 2026-12-09 §3).
+OVERLORD = {
+    "id": 64196, "name": "Overlord", "_type": "tv", "overview": "",
+    "genres": [{"id": 16, "name": "Animation"}],
+    "seasons": [{"season_number": 1, "name": "Overlord", "episode_count": 13, "air_date": "2015-07-07"},
+                {"season_number": 2, "name": "Overlord II", "episode_count": 13, "air_date": "2018-01-09"},
+                {"season_number": 3, "name": "Overlord III", "episode_count": 13, "air_date": "2018-07-10"},
+                {"season_number": 4, "name": "Overlord IV", "episode_count": 13, "air_date": "2022-07-05"}],
+    "last_episode_to_air": {"season_number": 4, "episode_number": 13},
+}
+
+
 def check(name, ok, detail=""):
     results.append((name, bool(ok), detail))
     print(("PASS " if ok else "FAIL ") + name + (f"  [{detail}]" if detail else ""))
@@ -111,6 +125,14 @@ class Fake:
             return r.fulfill(json=TITLE)
         if path == "/tmdb/title/67075":
             return r.fulfill(json=MOB)
+        if path == "/tmdb/title/64196":
+            return r.fulfill(json=OVERLORD)
+        if path.startswith("/tmdb/season/64196/"):
+            return r.fulfill(json={"episodes": [
+                {"episode_number": e, "name": f"Episode {e}", "air_date": "2015-07-07"}
+                for e in range(1, 14)]})
+        if path == "/watch/progress/64196":
+            return r.fulfill(json={})
         if path.startswith("/tmdb/season/67075/"):
             n = int(path.rsplit("/", 1)[1])
             count = {1: 12, 2: 13, 3: 12}.get(n, 0)
@@ -170,6 +192,8 @@ def main():
         page.route("https://image.tmdb.org/**", lambda r: r.abort())
         page.goto(FRONTEND)
         page.wait_for_selector("#power")
+        # #power is in index.html; main.js may not have run yet (a loaded PC).
+        page.wait_for_function("typeof navPush === 'function'")
         page.evaluate("() => navPush('detail', { id: 207347, type: 'tv' })")
         page.wait_for_selector(".ep-card")
         page.wait_for_timeout(300)
@@ -289,6 +313,18 @@ def main():
         head = page.inner_text(".season-head")
         check("named season: heading with count and year",
               head.split("\n") == ["Mob Psycho II", "13 episodes \u00b7 2019"], head)
+
+        # A season named like the show: no subtitle, no heading.
+        page.evaluate("() => navPush('detail', { id: 64196, type: 'tv' })")
+        page.wait_for_function("document.querySelector('.ep-picker .season-btn') && "
+                               "document.querySelector('.ep-picker .season-btn').textContent === 'Season 1'",
+                               timeout=5000)
+        page.wait_for_selector(".ep-card")
+        items = season_items(page)
+        check("season 1 named like the show: no subtitle",
+              [i["sub"] for i in items] == ["", "Overlord II", "Overlord III", "Overlord IV"], items)
+        check("...and no heading", page.inner_text(".season-head") == "",
+              page.inner_text(".season-head"))
         browser.close()
 
     failed = [r for r in results if not r[1]]

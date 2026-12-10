@@ -31,7 +31,7 @@ def app_screen_index() -> int | None:
 
 
 def app_monitor() -> tuple[int | None, str | None]:
-    """(mpv --screen index, Windows device name like \\.\DISPLAY2) of the
+    r"""(mpv --screen index, Windows device name like \\.\DISPLAY2) of the
     monitor showing the app window; (None, None) when unknown.
 
     The device name is what the HDR switcher needs. mpv's own display-names
