@@ -319,7 +319,7 @@ function cacheSet(key, val) {
 function renderView(view, params) {
   if (sourcePrefetchTimer) { clearTimeout(sourcePrefetchTimer); sourcePrefetchTimer = null; }
   if (view !== "detail") abortStalePrefetch(null);
-  if (view === "search") return renderSearch(params.query, params.category || "all");
+  if (view === "search") return renderSearch(params.query, params.category, params.sub);
   if (view === "detail") {
     if ((params.autoplay || params.pick) && history.state && history.state.view === "detail") {
       // One-shot: going back to this entry must not start playback (or
@@ -329,7 +329,7 @@ function renderView(view, params) {
     return openDetail(params.id, params.type, params.season, params.episode, params.autoplay, params.pick);
   }
   if (view === "settings") return renderSettings(params);
-  if (view === "library") return renderLibrary();
+  if (view === "library") return renderLibrary(params && params.category, params && params.sub);
   if (view === "librarytitle") return openLibraryTitle(params.id, params.type);
   if (view === "downloads") return renderDownloads();
   if (view === "nowplaying") {
@@ -339,11 +339,11 @@ function renderView(view, params) {
     renderNowPlaying(d, params.source, params.season, params.episode);
     return;
   }
-  return renderHome(params && params.category);
+  return renderHome(params && params.category, params && params.sub);
 }
 
 function navPush(view, params) {
-  if (view === "home") { renderHome(params && params.category); updateBackButton(); return; }
+  if (view === "home") { renderHome(params && params.category, params && params.sub); updateBackButton(); return; }
   // Leaving home: stash the live home DOM so "back" restores it exactly -
   // scroll, active tab, and focused card all preserved, no re-fetch.
   if (history.state && history.state.view === "home") {
@@ -354,9 +354,10 @@ function navPush(view, params) {
     const savedFocus = (fe && fe.dataset && fe.dataset.id) ? fe.dataset.id : null;
     homeStash = document.createElement("div");
     while (app.firstChild) homeStash.appendChild(app.firstChild);
+    const hp = history.state.params || {};
     history.replaceState({
       view: "home",
-      params: { category: (history.state.params && history.state.params.category) || "all" },
+      params: { category: hp.category || "all", sub: hp.sub || "all" },
       scroll: savedScroll,
       focus: savedFocus,
     }, "", "");
@@ -407,7 +408,7 @@ window.addEventListener("popstate", (e) => {
         }
       }, 0);
     } else {
-      renderHome(s && s.params && s.params.category);
+      renderHome(s && s.params && s.params.category, s && s.params && s.params.sub);
     }
   } else {
     renderView(s.view, s.params);
@@ -740,7 +741,80 @@ function makeRow(title, items, opts) {
 }
 
 function normTmdb(it, type) {
-  return { id: it.id, title: it.title || it.name, type, poster_path: it.poster_path };
+  return { id: it.id, title: it.title || it.name, type, poster_path: it.poster_path,
+           anime: tmdbIsAnime(it) };
+}
+
+// ---- category tabs: All / Movies / TV / Anime (v0.4.2) ----
+// Anime = Animation + Japanese, the backend's seasons.is_anime rule, so a
+// title counts the same here, in its season layout and in its sources. TMDB
+// list results carry genre_ids, original_language and (shows) origin_country.
+const ANIMATION_GENRE = 16;
+function tmdbIsAnime(it) {
+  if (!it) return false;
+  const genres = it.genre_ids || (it.genres || []).map((g) => g && g.id);
+  return genres.includes(ANIMATION_GENRE)
+    && (it.original_language === "ja" || (it.origin_country || []).includes("JP"));
+}
+
+const CAT_TABS = [["all", "All"], ["movie", "Movies"], ["tv", "TV"], ["anime", "Anime"]];
+const ANIME_SUBS = [["all", "All"], ["tv", "Shows"], ["movie", "Movies"]];
+
+// Movies and TV leave anime out (it has its own tab); All keeps everything.
+// Under Anime, `sub` narrows to shows or movies.
+function filterByCat(items, cat, sub) {
+  if (!cat || cat === "all") return items;
+  if (cat === "anime") {
+    return items.filter((it) => it.anime && (!sub || sub === "all" || it.type === sub));
+  }
+  return items.filter((it) => it.type === cat && !it.anime);
+}
+
+// The tab each screen (home, search, library) opens on when its history
+// entry doesn't say: the last one picked there, kept across launches.
+// localStorage can throw (or be empty) in some contexts; then it's All.
+function savedTabs(screen) {
+  try {
+    const v = JSON.parse(localStorage.getItem("hm.tabs." + screen) || "null");
+    if (v && CAT_TABS.some(([c]) => c === v.cat)) {
+      return { cat: v.cat, sub: ANIME_SUBS.some(([c]) => c === v.sub) ? v.sub : "all" };
+    }
+  } catch (_) { /* fall through */ }
+  return { cat: "all", sub: "all" };
+}
+
+function saveTabs(screen, cat, sub) {
+  try { localStorage.setItem("hm.tabs." + screen, JSON.stringify({ cat, sub })); } catch (_) { /* ignore */ }
+}
+
+// The tab rows for a screen: the main row, plus All / Shows / Movies under
+// Anime. onPick(cat, sub) re-renders; picking also remembers the choice.
+// data-level/data-val let the focus map put focus back on the picked tab
+// after the re-render replaces the buttons.
+function catTabsEl(screen, cat, sub, onPick) {
+  const wrap = el("div", "cat-tabs-wrap");
+  const row = (choices, level, current, pick) => {
+    const tabs = el("div", "cat-tabs" + (level === "sub" ? " cat-subtabs" : ""));
+    for (const [val, label] of choices) {
+      const t = el("button", "cat-tab" + (val === current ? " active" : ""), label);
+      t.dataset.level = level;
+      t.dataset.val = val;
+      t.addEventListener("click", () => pick(val));
+      tabs.appendChild(t);
+    }
+    wrap.appendChild(tabs);
+  };
+  row(CAT_TABS, "main", cat, (val) => {
+    saveTabs(screen, val, sub);
+    onPick(val, sub);
+  });
+  if (cat === "anime") {
+    row(ANIME_SUBS, "sub", sub, (val) => {
+      saveTabs(screen, cat, val);
+      onPick(cat, val);
+    });
+  }
+  return wrap;
 }
 
 function normRec(it, type) {
@@ -750,10 +824,6 @@ function normRec(it, type) {
     type,
     poster_path: it.poster_path,
   };
-}
-
-function filterByCat(items, cat) {
-  return cat === "all" ? items : items.filter((it) => it.type === cat);
 }
 
 function tmdbItems(movie, tv) {
@@ -769,6 +839,7 @@ function continueItems(watch) {
     id: it.title_id,
     title: it.title,
     type: it.type,
+    anime: !!it.anime,
     poster: it.poster,
     position_ms: it.position_ms,
     duration_ms: it.duration_ms,
@@ -804,25 +875,69 @@ function buildHomeRows(watch, popular, trending, latest, recs) {
   return rows;
 }
 
-function renderHomeRows(rows, category, allRejected) {
+// The Anime tab's rows (GET /tmdb/anime), fetched the first time the tab
+// is opened and kept like the other Home data (the backend caches them for
+// a day, "Airing" for 6 h). Discover only returns anime, so every item is.
+let animeRowsP = null;
+let animeRowsCache = null;
+function loadAnimeRows() {
+  if (!animeRowsP) {
+    animeRowsP = api("/tmdb/anime").catch((e) => { animeRowsP = null; throw e; });
+  }
+  return animeRowsP;
+}
+
+function animeHomeRows(rows, anime) {
+  const asAnime = (list, type) => (list || []).map((it) => ({ ...normTmdb(it, type), anime: true }))
+    .filter((it) => it.poster_path);
+  const both = (pair) => [...asAnime(pair && pair.tv, "tv"), ...asAnime(pair && pair.movie, "movie")];
+  const out = [];
+  // Continue Watching (the anime in it) comes from the home rows; "Because
+  // You Watched" has no genre data, so it isn't here.
+  const cw = rows.find(([title]) => title === "Continue Watching");
+  if (cw) out.push(cw);
+  out.push(["Airing This Week", asAnime(anime.airing, "tv")]);
+  out.push(["Popular Anime", both(anime.popular)]);
+  out.push(["New Anime", both(anime.new)]);
+  out.push(["Top Rated Anime", both(anime.top)]);
+  return out;
+}
+
+function renderHomeRows(rows, category, allRejected, sub) {
+  sub = sub || "all";
   app.innerHTML = "";
   showHero();
   heroEl.classList.remove("full");
   document.body.classList.remove("full-hero");
-  const tabs = el("div", "cat-tabs");
-  for (const [val, label] of [["all", "All"], ["movie", "Movies"], ["tv", "TV"]]) {
-    const t = el("button", "cat-tab" + (val === category ? " active" : ""), label);
-    t.addEventListener("click", () => {
-      history.replaceState({ view: "home", params: { category: val }, scroll: 0 }, "", "");
-      renderHomeRows(rows, val, allRejected);
-    });
-    tabs.appendChild(t);
+  app.appendChild(catTabsEl("home", category, sub, (cat, s) => {
+    history.replaceState({ view: "home", params: { category: cat, sub: s }, scroll: 0 }, "", "");
+    renderHomeRows(rows, cat, allRejected, s);
+  }));
+
+  let shown = rows;
+  if (category === "anime") {
+    // Not fetched yet: draw the tabs, then the rows once they come (if the
+    // tab is still Anime and Home still showing).
+    if (!animeRowsCache) {
+      const wait = el("p", "muted anime-loading", "Loading anime\u2026");
+      app.appendChild(wait);
+      loadAnimeRows().then((a) => {
+        animeRowsCache = a;
+        const st = history.state;
+        if (wait.isConnected && st && st.view === "home" && st.params && st.params.category === "anime") {
+          renderHomeRows(rows, "anime", allRejected, st.params.sub || "all");
+        }
+      }, () => {
+        if (wait.isConnected) wait.textContent = "Couldn't load anime.";
+      });
+      return;
+    }
+    shown = animeHomeRows(rows, animeRowsCache);
   }
-  app.appendChild(tabs);
 
   let rendered = 0;
-  for (const [title, items, opts] of rows) {
-    const row = makeRow(title, filterByCat(items, category), opts);
+  for (const [title, items, opts] of shown) {
+    const row = makeRow(title, filterByCat(items, category, sub), opts);
     if (row) { app.appendChild(row); rendered++; }
   }
   if (!rendered) {
@@ -830,7 +945,7 @@ function renderHomeRows(rows, category, allRejected) {
     if (allRejected) {
       box.appendChild(el("p", "muted", "Backend unreachable."));
       const btn = el("button", "btn", "Retry");
-      btn.addEventListener("click", () => renderHome(category));
+      btn.addEventListener("click", () => renderHome(category, sub));
       box.appendChild(btn);
     } else {
       box.appendChild(el("p", "muted", "Nothing to show here yet."));
@@ -856,13 +971,29 @@ function renderHomeRows(rows, category, allRejected) {
   }
 }
 
-async function renderHome(category) {
+async function renderHome(category, sub) {
   stopPlayPoll();
-  category = category || "all";
+  if (!category) {
+    const saved = savedTabs("home");
+    category = saved.cat;
+    sub = saved.sub;
+    // Record it, so leaving and coming back (and the CW refresh) agree.
+    if (history.state && history.state.view === "home") {
+      history.replaceState({ ...history.state, params: { ...(history.state.params || {}), category, sub } }, "", "");
+    }
+  }
+  sub = sub || "all";
   app.innerHTML = "";
   // The five status checks run alongside the rows but don't hold them up:
   // the dots and the missing-key note fill in when they answer.
   const statusP = getServiceStatus();
+  // Home is drawn afresh: the Anime rows are asked again too (the backend's
+  // cache answers), so a long-running app's "Airing This Week" moves on.
+  animeRowsP = null;
+  animeRowsCache = null;
+  const animeP = category === "anime"
+    ? loadAnimeRows().then((a) => { animeRowsCache = a; }, () => {})
+    : Promise.resolve();
   const [watch, popular, trending, latest, recs] = await Promise.allSettled([
     api("/watch"),
     api("/tmdb/popular"),
@@ -870,9 +1001,10 @@ async function renderHome(category) {
     api("/tmdb/latest"),
     api("/trakt/recommendations"),
   ]);
+  await animeP;
   const rows = buildHomeRows(watch, popular, trending, latest, recs);
   const allRejected = [watch, popular, trending, latest, recs].every((r) => r.status === "rejected");
-  renderHomeRows(rows, category, allRejected);
+  renderHomeRows(rows, category, allRejected, sub);
   const drawn = app.firstChild;
   let status;
   try { status = await statusP; } catch (_) { return; }
@@ -890,9 +1022,15 @@ async function renderHome(category) {
 }
 
 // ---- offline library (works with no internet) ----
-async function renderLibrary() {
+async function renderLibrary(category, sub) {
   stopPlayPoll();
   hideHero();
+  if (!category) {
+    const saved = savedTabs("library");
+    category = saved.cat;
+    sub = saved.sub;
+  }
+  sub = sub || "all";
   app.innerHTML = "";
   let data;
   try {
@@ -911,13 +1049,32 @@ async function renderLibrary() {
     app.appendChild(box);
     return;
   }
-  const grid = el("div", "grid");
-  for (const t of titles) grid.appendChild(makeLibraryCard(t));
-  const row = el("section", "row");
-  row.appendChild(el("h2", null, `My Library (${titles.length})`));
-  row.appendChild(grid);
-  app.appendChild(row);
+  drawLibraryGrid(titles, category, sub);
   window.scrollTo(0, 0);
+}
+
+// The library under a tab. Anime-ness comes from the backend (the title's
+// cached TMDB details); a title whose page was never opened counts as not
+// anime until it is.
+function drawLibraryGrid(titles, category, sub) {
+  app.innerHTML = "";
+  app.appendChild(catTabsEl("library", category, sub, (cat, s) => {
+    if (history.state && history.state.view === "library") {
+      history.replaceState({ ...history.state, params: { ...(history.state.params || {}), category: cat, sub: s } }, "", "");
+    }
+    drawLibraryGrid(titles, cat, s);
+  }));
+  const shown = filterByCat(titles.map((t) => ({ ...t, anime: !!t.anime })), category, sub);
+  const row = el("section", "row");
+  row.appendChild(el("h2", null, `My Library (${shown.length})`));
+  if (!shown.length) {
+    row.appendChild(el("p", "muted", "Nothing downloaded under this tab."));
+  } else {
+    const grid = el("div", "grid");
+    for (const t of shown) grid.appendChild(makeLibraryCard(t));
+    row.appendChild(grid);
+  }
+  app.appendChild(row);
 }
 
 function makeLibraryCard(t) {
@@ -1110,7 +1267,8 @@ async function removeFromLibrary(titleId, episode, label, type, season) {
     if (history.state && history.state.view === "librarytitle") {
       openLibraryTitle(titleId, type);
     } else {
-      renderLibrary();
+      const lp = (history.state && history.state.params) || {};
+      renderLibrary(lp.category, lp.sub);
     }
   } catch (e) {
     alert("Could not remove: " + e.message);
@@ -1835,10 +1993,11 @@ async function refreshContinueWatching(addIfMissing = false) {
   try { watch = await api("/watch"); } catch (e) { return; }
   if (!history.state || history.state.view !== "home") return;
   continueStale = false;
-  const cat = (history.state && history.state.params && history.state.params.category) || "all";
+  const hp = (history.state && history.state.params) || {};
+  const cat = hp.category || "all";
   const cards = row ? [...row.querySelectorAll(".card")] : [];
   const idx = cards.indexOf(currentFocus());
-  const fresh = makeRow("Continue Watching", filterByCat(continueItems(watch), cat), { withProgress: true });
+  const fresh = makeRow("Continue Watching", filterByCat(continueItems(watch), cat, hp.sub), { withProgress: true });
   if (!row) {
     const first = app.querySelector(".row");
     if (fresh && first) first.before(fresh);
@@ -2556,10 +2715,18 @@ function renderNowPlaying(d, source, season, episode) {
   }, 2000);
 }
 
-async function renderSearch(q, category) {
+async function renderSearch(q, category, sub) {
   stopPlayPoll();
   hideHero();
-  category = category || "all";
+  if (!category) {
+    const saved = savedTabs("search");
+    category = saved.cat;
+    sub = saved.sub;
+    if (history.state && history.state.view === "search") {
+      history.replaceState({ ...history.state, params: { ...(history.state.params || {}), category, sub } }, "", "");
+    }
+  }
+  sub = sub || "all";
   // Empty query: show a prompt and focus the search box; no API call.
   if (!q) {
     app.innerHTML = "";
@@ -2573,25 +2740,26 @@ async function renderSearch(q, category) {
   const key = "search:" + q;
   let res = cacheGet(key);
   if (!res) { res = await api(`/tmdb/search?q=${encodeURIComponent(q)}`); cacheSet(key, res); }
-  renderSearchGrid(q, res, category);
+  renderSearchGrid(q, res, category, sub);
 }
 
-function renderSearchGrid(q, res, category) {
+function renderSearchGrid(q, res, category, sub) {
+  sub = sub || "all";
   app.innerHTML = "";
-  const tabs = el("div", "cat-tabs");
-  for (const [val, label] of [["all", "All"], ["movie", "Movies"], ["tv", "TV"]]) {
-    const t = el("button", "cat-tab" + (val === category ? " active" : ""), label);
-    t.addEventListener("click", () => {
-      history.replaceState({ view: "search", params: { query: q, category: val }, scroll: 0 }, "", "");
-      renderSearchGrid(q, res, val);
-    });
-    tabs.appendChild(t);
+  app.appendChild(catTabsEl("search", category, sub, (cat, s) => {
+    history.replaceState({ view: "search", params: { query: q, category: cat, sub: s }, scroll: 0 }, "", "");
+    renderSearchGrid(q, res, cat, s);
+  }));
+  const all = [
+    ...(res.movie || []).map((m) => ({ ...m, type: "movie", anime: tmdbIsAnime(m) })),
+    ...(res.tv || []).map((t) => ({ ...t, type: "tv", anime: tmdbIsAnime(t) })),
+  ];
+  const items = filterByCat(all, category, sub);
+  if (!items.length) {
+    const where = category === "all" ? "" : " under this tab";
+    app.appendChild(el("p", "muted", `No results for "${q}"${where}.`));
+    return;
   }
-  app.appendChild(tabs);
-  let items = [];
-  if (category === "all" || category === "movie") items = items.concat((res.movie || []).map(m => ({...m, type: "movie"})));
-  if (category === "all" || category === "tv") items = items.concat((res.tv || []).map(t => ({...t, type: "tv"})));
-  if (!items.length) { app.appendChild(el("p", "muted", `No results for "${q}".`)); return; }
   const grid = el("div", "grid");
   for (const it of items) grid.appendChild(makeCard(it));
   app.appendChild(grid);
@@ -2607,11 +2775,13 @@ searchInput.addEventListener("input", () => {
     if (st && st.view === "search") {
       // Refine the current search in place - don't flood the back-stack.
       const cat = (st.params && st.params.category) || "all";
-      history.replaceState({ view: "search", params: { query: q, category: cat }, scroll: 0 }, "", "");
-      renderSearch(q, cat);
+      const sub = (st.params && st.params.sub) || "all";
+      history.replaceState({ view: "search", params: { query: q, category: cat, sub }, scroll: 0 }, "", "");
+      renderSearch(q, cat, sub);
       updateBackButton();
     } else {
-      navPush("search", { query: q, category: "all" });
+      // No category: a new search opens on the tab last picked there.
+      navPush("search", { query: q });
     }
   }, 300);
 });
@@ -2678,9 +2848,13 @@ function buildFocusMap() {
   }
   // Category tabs lead the map so Up from the top card row reaches them, then
   // Down enters the grid. (The search bar stays reachable via "/" only.)
+  // Under Anime there are two tab rows (the categories, then All / Shows /
+  // Movies): each is its own focus row, so Down goes from one to the next.
   const top = [];
-  const tabs = [...app.querySelectorAll(".cat-tab")];
-  if (tabs.length) top.push(tabs);
+  for (const tabRow of app.querySelectorAll(".cat-tabs")) {
+    const tabs = [...tabRow.querySelectorAll(".cat-tab")];
+    if (tabs.length) top.push(tabs);
+  }
   // Drop empty rows so Up from the first populated row reaches the tabs (an
   // empty "Continue Watching" row used to swallow the keypress).
   focusRows = top.concat(rows).concat([...byRow.values()]).filter((r) => r.length > 0);
@@ -2689,6 +2863,15 @@ function buildFocusMap() {
   if (prev) {
     for (let r = 0; r < focusRows.length; r++) {
       const c = focusRows[r].indexOf(prev);
+      if (c !== -1) { restore = [r, c]; break; }
+    }
+  }
+  // A picked tab redraws the page, so the button that had focus is gone:
+  // focus its replacement (same row, same value) rather than the first tab.
+  if (!restore && prev && prev.classList && prev.classList.contains("cat-tab") && !prev.isConnected) {
+    const again = app.querySelector(`.cat-tab[data-level="${prev.dataset.level}"][data-val="${prev.dataset.val}"]`);
+    for (let r = 0; again && r < focusRows.length; r++) {
+      const c = focusRows[r].indexOf(again);
       if (c !== -1) { restore = [r, c]; break; }
     }
   }
