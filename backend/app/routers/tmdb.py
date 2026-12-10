@@ -62,6 +62,13 @@ async def latest(request: Request):
     return await client.latest()
 
 
+@router.get("/anime")
+async def anime(request: Request):
+    """The Anime tab's rows: airing, popular, new, top (TmdbClient.anime)."""
+    _ensure_configured(request)
+    return await get_tmdb_client(request).anime()
+
+
 @router.get("/categories")
 async def categories(request: Request):
     _ensure_configured(request)

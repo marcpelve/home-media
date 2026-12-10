@@ -13,6 +13,7 @@ import os
 import sqlite3
 from pathlib import Path
 
+from app import seasons
 from app.db import get_db
 from app.title_identity import resolve_type
 
@@ -103,6 +104,18 @@ def _device_id(conn: sqlite3.Connection) -> str:
     return os.environ.get("USERNAME", "default")
 
 
+def _cached_is_anime(conn, tmdb_id: int, media_type: str | None) -> bool:
+    """seasons.is_anime on the cached TMDB details, whatever their age."""
+    if media_type not in ("movie", "tv"):
+        return False
+    try:
+        row = conn.execute("SELECT payload FROM tmdb_cache WHERE path = ?",
+                           (f"{media_type}/{tmdb_id}",)).fetchone()
+        return bool(row) and seasons.is_anime(json.loads(row[0]))
+    except (sqlite3.Error, ValueError, TypeError):
+        return False
+
+
 def build_library(db_path: str) -> dict:
     """Return the local library, grouped by title, from the DB only.
 
@@ -138,6 +151,10 @@ def build_library(db_path: str) -> dict:
             "SELECT tmdb_id, type, title, year, poster_path, overview FROM titles"
         ):
             titles[(r["tmdb_id"], r["type"])] = r
+        # Anime or not (the Anime tab, v0.4.2), from the TMDB details cached
+        # when the title's page was opened. Stale rows are fine: genre and
+        # language don't change. No cached details: not anime, until opened.
+        anime = {key: _cached_is_anime(conn, *key) for key in files}
     finally:
         conn.close()
 
@@ -192,6 +209,7 @@ def build_library(db_path: str) -> dict:
             "poster": (f"/tmdb/poster/{tid}?size=w342&type={type_}"
                        if meta["poster_path"] else None),
             "overview": meta["overview"],
+            "anime": anime.get(key, False),
             "file_count": len(local_files),
             "episodes": episodes,
             "watch": {
