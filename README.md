@@ -251,7 +251,7 @@ running it again picks up where it stopped.
 
 See `PLAN.md` for the full design and phased build plan.
 See `STATE.md` for the detailed log, `PROGRESS.md` for the phase checklist,
-`HANDOFF.md` for the latest session handoff, `docs/review-2026-12-09-v0.4.0.md`
+`HANDOFF.md` for the latest session handoff, `docs/review-2026-12-10-v0.4.2.md`
 (then the older `docs/review-*.md` files) for the improvement backlog,
 `docs/playback-smoothness.md` for the playback design, and `AGENTS.md` for
 working conventions.
