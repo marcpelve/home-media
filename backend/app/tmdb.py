@@ -29,6 +29,9 @@ log = logging.getLogger("app.tmdb")
 #   reviews        1 day  – new reviews appear daily
 #   posters        6 months – image paths are immutable per TMDB
 TTL_HOME = 86_400
+# The Anime tab's "Airing this week" (v0.4.2): episodes air daily.
+TTL_ANIME_AIRING = 6 * 3600
+ANIME_TOP_MIN_VOTES = 300
 TTL_GENRES = 30 * 86_400
 TTL_DETAILS = 7 * 86_400
 TTL_REVIEWS = 86_400
@@ -355,6 +358,56 @@ class TmdbClient:
             ),
         )
         return {"movie": movie.get("results", []), "tv": tv.get("results", [])}
+
+    async def anime(self) -> dict:
+        """The Anime tab's rows (v0.4.2): TMDB's discover, filtered the way
+        seasons.is_anime defines anime (Animation, Japanese). Japanese
+        original language, not origin country: Solo Leveling (a Korean
+        story) is a Japanese production and counts.
+
+        airing:   shows with an episode between 7 days ago and 7 days ahead
+        popular:  by popularity
+        new:      first aired / released in the last 90 days
+        top:      by rating, at least 300 votes (a handful of 10s can't top it)
+        Each but airing is {"movie": [...], "tv": [...]}. The date params
+        change daily, so the rows refresh each day; airing every 6 h.
+        """
+        import asyncio as _aio
+        from datetime import date, timedelta
+
+        today = date.today()
+        anime = {"with_genres": "16", "with_original_language": "ja"}
+        week_ago = (today - timedelta(days=7)).isoformat()
+        week_on = (today + timedelta(days=7)).isoformat()
+        new_from = (today - timedelta(days=90)).isoformat()
+        today_s = today.isoformat()
+
+        def tv(params, ttl=TTL_HOME):
+            return self._fetch("discover/tv", ttl, {**anime, **params})
+
+        def movie(params):
+            return self._fetch("discover/movie", TTL_HOME, {**anime, **params})
+
+        results = await _aio.gather(
+            tv({"sort_by": "popularity.desc", "air_date.gte": week_ago,
+                "air_date.lte": week_on}, TTL_ANIME_AIRING),
+            tv({"sort_by": "popularity.desc"}),
+            movie({"sort_by": "popularity.desc"}),
+            tv({"sort_by": "popularity.desc", "first_air_date.gte": new_from,
+                "first_air_date.lte": today_s}),
+            movie({"sort_by": "popularity.desc", "primary_release_date.gte": new_from,
+                   "primary_release_date.lte": today_s}),
+            tv({"sort_by": "vote_average.desc", "vote_count.gte": ANIME_TOP_MIN_VOTES}),
+            movie({"sort_by": "vote_average.desc", "vote_count.gte": ANIME_TOP_MIN_VOTES}),
+        )
+        airing, pop_tv, pop_movie, new_tv, new_movie, top_tv, top_movie = (
+            r.get("results", []) for r in results)
+        return {
+            "airing": airing,
+            "popular": {"movie": pop_movie, "tv": pop_tv},
+            "new": {"movie": new_movie, "tv": new_tv},
+            "top": {"movie": top_movie, "tv": top_tv},
+        }
 
     async def genres(self) -> dict:
         """Genre lists for movie + tv."""

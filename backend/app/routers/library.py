@@ -217,6 +217,7 @@ async def continue_watching(db_path: str, client, concurrency: int = CW_CONCURRE
                 "title_id": title_id,
                 "title": details.get("title") or details.get("name"),
                 "type": media_type,
+                "anime": seasons.is_anime(details),  # the Anime tab (v0.4.2)
                 "poster": f"/tmdb/poster/{title_id}?size=w342&type={media_type}",
                 "season": next_up[0],
                 "episode": next_up[1],
@@ -230,6 +231,7 @@ async def continue_watching(db_path: str, client, concurrency: int = CW_CONCURRE
             "title_id": title_id,
             "title": details.get("title") or details.get("name"),
             "type": media_type,
+            "anime": seasons.is_anime(details),
             "poster": f"/tmdb/poster/{title_id}?size=w342&type={media_type}",
             "season": resume["season"],
             "episode": resume["episode"],

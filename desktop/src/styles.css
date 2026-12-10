@@ -179,6 +179,10 @@ body.full-hero main { padding-top: 8px; }
 .cat-tab:hover { color: var(--text); }
 .cat-tab.active { background: var(--accent); color: #fff; border-color: var(--accent); }
 .cat-tab.focused { box-shadow: 0 0 0 3px #fff; color: var(--text); }
+/* Anime's All / Shows / Movies: a smaller second row under the categories. */
+.cat-subtabs { margin-top: 10px; }
+.cat-subtabs .cat-tab { padding: 5px 14px; font-size: 13px; }
+.anime-loading { margin-top: 24px; }
 
 .card {
   flex: 0 0 auto;
