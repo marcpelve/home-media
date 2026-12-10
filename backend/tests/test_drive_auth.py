@@ -17,6 +17,7 @@ from app.drive_auth import (
     DRIVE_SCOPE,
     REDIRECT_URI,
     DriveAuthError,
+    bootstrap_drive_root,
     complete_connect,
     get_valid_access_token,
     make_cloud_backend,
@@ -518,3 +519,36 @@ def test_new_tokens_clear_reconnect_message(db: str):
     backend = make_cloud_backend(db, client=httpx.Client(transport=transport))
     assert isinstance(backend, DriveBackend)
     assert _get(db, DRIVE_AUTH_ERROR_KEY) == ""
+
+
+def test_scope_is_drive_file():
+    """v0.4.2: only the files the app created. The full-Drive scope is
+    restricted, which flagged the published app for verification."""
+    assert DRIVE_SCOPE == "https://www.googleapis.com/auth/drive.file"
+
+
+def test_reconnect_reuses_the_folder_it_can_see(db: str, caplog):
+    """Under drive.file the app sees the HomeMedia folder it created: a
+    reconnect keeps using it."""
+    _set(db, "drive_root_folder_id", "root_old")
+    transport = _make_oauth_drive_handler(drive_files={
+        "HomeMedia": [{"id": "root_old", "name": "HomeMedia"}],
+        "movies": [{"id": "m", "name": "movies"}],
+        "shows": [{"id": "s", "name": "shows"}],
+    })
+    with caplog.at_level("INFO", logger="app.drive_auth"):
+        root = bootstrap_drive_root(db, "at", client=_oauth_drive_client(transport))
+    assert root == "root_old" and _get(db, "drive_root_folder_id") == "root_old"
+    assert "using the HomeMedia folder (root_old)" in caplog.text
+
+
+def test_a_folder_it_cannot_see_is_replaced_and_logged(db: str, caplog):
+    """A folder made by hand or by another OAuth client isn't visible under
+    drive.file: a new one is made (filled from the local DB by sync), and
+    backend.log says so."""
+    _set(db, "drive_root_folder_id", "root_by_hand")
+    transport = _make_oauth_drive_handler()  # nothing visible
+    with caplog.at_level("INFO", logger="app.drive_auth"):
+        root = bootstrap_drive_root(db, "at", client=_oauth_drive_client(transport))
+    assert root == "folder_1" and _get(db, "drive_root_folder_id") == "folder_1"
+    assert "used before (root_by_hand) isn't visible" in caplog.text

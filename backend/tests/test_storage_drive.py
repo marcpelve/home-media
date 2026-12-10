@@ -379,6 +379,45 @@ def test_drive_4xx_raises():
     upload_client.close()
 
 
+def _flaky_backend(drv, timeouts: int):
+    """A backend whose first *timeouts* doc downloads (alt=media) raise the
+    ReadTimeout seen in backend.log on 2026-12-10."""
+    left = {"n": timeouts}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("alt") == "media" and left["n"] > 0:
+            left["n"] -= 1
+            raise httpx.ReadTimeout("The read operation timed out",
+                                    request=request)
+        return drv.handler(request)
+
+    transport = httpx.MockTransport(handler)
+    return (DriveBackend(TOKEN, ROOT,
+                         client=httpx.Client(base_url=BASE_URL,
+                                             transport=transport),
+                         upload_client=httpx.Client(base_url=UPLOAD_BASE_URL,
+                                                    transport=transport)),
+            left)
+
+
+def test_drive_read_retries_one_timeout(drive):
+    doc = build_doc(tmdb_id=603, type="movie", title={"title": "Example"},
+                    watch=[], device=None)
+    drive["backend"].write_title("movie:603", doc)
+    backend, left = _flaky_backend(drive["drv"], timeouts=1)
+    assert backend.read_title("movie:603") == doc
+    assert left["n"] == 0
+
+
+def test_drive_read_gives_up_after_two_timeouts(drive):
+    doc = build_doc(tmdb_id=603, type="movie", title={"title": "Example"},
+                    watch=[], device=None)
+    drive["backend"].write_title("movie:603", doc)
+    backend, _ = _flaky_backend(drive["drv"], timeouts=2)
+    with pytest.raises(httpx.ReadTimeout):
+        backend.read_title("movie:603")
+
+
 # ---------------------------------------------------------------------------
 # Factory
 # ---------------------------------------------------------------------------
@@ -388,5 +427,8 @@ def test_create_backend_drive():
                         "drive_access_token": TOKEN,
                         "drive_root_folder_id": ROOT})
     assert isinstance(b, DriveBackend)
+    # Longer than httpx's 5 s default, which Drive sometimes exceeds.
+    assert b.client.timeout.read == 15.0
+    assert b.upload_client.timeout.read == 15.0
     b.client.close()
     b.upload_client.close()
