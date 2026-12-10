@@ -90,6 +90,20 @@ releases come first and dub-only ones last; with a dub wanted, Dual Audio
 comes first. A pack only plays if it has the episode, and full subtitles
 are picked over "Signs & Songs" ones.
 
+## Anime tab
+
+Home, Search and Library have **All**, **Movies**, **TV** and **Anime** tabs.
+Movies and TV leave anime out; **Anime** shows only anime, with its own
+**All**, **Shows** and **Movies** tabs underneath. Each screen remembers
+the tab you left it on.
+
+Anime here means Japanese animation (TMDB's Animation genre with Japanese
+as the original language, or made in Japan), so Solo Leveling counts and
+Arcane stays under TV. Home's Anime tab has its own rows: your anime in
+Continue Watching, Airing This Week, Popular, New (the last 90 days) and
+Top Rated. In the Library, a downloaded title counts as anime once its page
+has been opened.
+
 ## Google Drive sync
 
 Settings -> Accounts -> Google Drive -> **Connect Drive** (enter the Google Cloud OAuth client ID
@@ -106,10 +120,18 @@ and secret once under "Drive credentials"). After that:
   stops mpv and pushes what changed on this PC, in about 3 seconds. It asks
   first only while a download is running. If Drive doesn't answer, the app
   closes anyway, and the next sync from this PC sends what was left.
-- Sign-ins that die about every 7 days mean the Google OAuth consent screen is
-  still in **Testing**. Publish it (Google Cloud Console -> APIs & Services ->
-  OAuth consent screen -> Publish app); verification isn't needed for
-  personal use.
+- **What the app can see:** since 0.4.2 it asks Google only for the files
+  it created itself (the `drive.file` permission), which is the HomeMedia
+  folder and its files. It can't see anything else in your Drive.
+- **After updating to 0.4.2,** a PC whose sign-in stops working needs one
+  **Reconnect Drive**. Reconnecting finds the existing HomeMedia folder.
+- **Your own Google Cloud project:** publish the OAuth app (Google Auth
+  Platform -> Audience -> Publish app), or sign-ins die about every 7 days.
+  Publishing needs a home page, privacy policy and terms link on an
+  authorized domain (Branding). With only `drive.file` under Data Access,
+  no verification is needed. Keep the same OAuth client: a new one can't
+  see the HomeMedia folder the old one created.
+- **Privacy policy:** https://marcpelve.github.io/home-media/privacy.html
 
 ## Playback
 
@@ -229,7 +251,7 @@ running it again picks up where it stopped.
 
 See `PLAN.md` for the full design and phased build plan.
 See `STATE.md` for the detailed log, `PROGRESS.md` for the phase checklist,
-`HANDOFF.md` for the latest session handoff, `docs/review-2026-12-09-v0.4.0.md`
+`HANDOFF.md` for the latest session handoff, `docs/review-2026-12-10-v0.4.2.md`
 (then the older `docs/review-*.md` files) for the improvement backlog,
 `docs/playback-smoothness.md` for the playback design, and `AGENTS.md` for
 working conventions.

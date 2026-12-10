@@ -3,7 +3,7 @@
 Lightweight native Windows media app to replace Kodi.
 Design: PLAN.md  ·  Detailed log: STATE.md  ·  Latest handoff: HANDOFF.md  ·  This file: phase checklist.
 
-**All build phases done. Current release: v0.4.0 (2026-12-09, built by CI). Next: the backlog in docs/review-2026-12-09-v0.4.0.md (its "Suggested order"), then 0.5.0 (play next, skip intro) and 0.6.0 (refactor, tests in CI).**
+**All build phases done. Current release: v0.4.2 (2026-12-10, built by CI). Next: the backlog in docs/review-2026-12-10-v0.4.2.md (its "Suggested order"), then 0.5.0 (play next, skip intro) and 0.6.0 (refactor, tests in CI).**
 
 ## Phases
 
@@ -56,6 +56,14 @@ Design: PLAN.md  ·  Detailed log: STATE.md  ·  Latest handoff: HANDOFF.md  · 
       lists, Download season, rewatch reset, Library progress, the detail
       page's Download / Watched groups and season heading, HDR on the app's
       monitor, a sync fix, faster test builds (PRs #29-#33)
+- [x] v0.4.1 (2026-12-09) - review fixes: a download you cancel during a
+      season download isn't started again, downloads pause while a source
+      lookup runs, no season heading that repeats the show's name,
+      Cocoscrapers' warnings no longer logged as errors (PRs #35, #36)
+- [x] v0.4.2 (2026-12-10) - Anime tab on Home, Search and Library (with
+      Shows / Movies under it); Drive asks only for the files the app
+      created (drive.file), and Drive reads allow 15 s with one retry
+      (PRs #37-#39)
 
 ## Cloud-storage sync (PLAN.md S16) - complete
 
@@ -209,13 +217,32 @@ Round 3 (PR #31; tested on the dev PC 2026-12-09):
 - [x] Faster test builds (skip unchanged parts, parallel browser tests)
 
 Sync fix (PR #32): one failed Drive read no longer pushes titles nobody
-read. Not yet checked on the dev PC.
+read. Seen working on the dev PC 2026-12-10 (four timed-out titles
+weren't pushed); progress reaching the HTPC is checked once it reconnects.
+
+## v0.4.1 and v0.4.2 (2026-12-09 and 2026-12-10; docs/plan-v0.4.2.md, PLAN.md S19)
+
+v0.4.1 (PR #35; tested on the dev PC 2026-12-09), review 2026-12-09:
+- [x] §1 a cancelled or removed download in a season download stays stopped
+- [x] §2 downloads pause during a source lookup (at most 15 s)
+- [x] §3 no season heading that repeats the show's name
+- [x] §5 Cocoscrapers' SyntaxWarnings ignored
+- [ ] §4 HTTP 400 on a just-added torrent: waiting for its logged body
+
+v0.4.2 (PRs #37, #38; tested on the dev PC 2026-12-10):
+- [x] Anime tab: All / Movies / TV / Anime on Home, Search and Library;
+      All / Shows / Movies under Anime; each screen remembers its tab
+- [x] Home's Anime rows (GET /tmdb/anime): airing, popular, new, top rated
+- [x] Google OAuth app published; home page, privacy policy and terms on
+      GitHub Pages (gh-pages)
+- [x] Drive scope narrowed to drive.file (no Google verification needed);
+      reconnecting reuses the HomeMedia folder
+- [x] Drive reads: 15 s timeout, one retry
 
 ## Next
-- [ ] 0.4.x: docs/review-2026-12-09-v0.4.0.md §1 (a cancelled download in
-      a season download comes back), §3 (heading repeats the show's name),
-      §5 (SyntaxWarnings logged as errors), then §2 (lookups during
-      downloads)
+- [ ] 0.4.x: docs/review-2026-12-10-v0.4.2.md, in its suggested order
+- [ ] HTPC: update to 0.4.2, then Reconnect Drive (its sign-in was
+      cancelled when the app's access was removed on 2026-12-10)
 - [ ] 0.5.0: play next and skip intro (mpv Lua buttons, auto-play on with a
       10 s countdown, "Still watching?" after 2 episodes, HDR kept between
       HDR files)
@@ -226,14 +253,15 @@ read. Not yet checked on the dev PC.
 - [ ] Clean-machine installer run (needs the user - see STATE.md handoff)
 - [ ] Test v0.2.1 downloads end-to-end + failed-downloads UI (HANDOFF.md)
 - [x] HTPC on the official 0.3.0; HDR switching works on the TV too (2026-12-08)
-- [ ] Publish the Google OAuth consent screen (Testing -> In production) to
-      stop the 7-day sign-in expiry
+- [x] Publish the Google OAuth consent screen (Testing -> In production) to
+      stop the 7-day sign-in expiry (2026-12-10, with drive.file)
 - [ ] Bump the pinned mpv build when shinchiro prunes it (CI fails loudly)
 - [ ] Known: intermittent ctypes access violation when seeking during playback
       (mpv.py). v0.3.0 added the mpv command lock (round 1), the likely
       cause; recheck and close if it doesn't come back
-- [ ] Check the sync fix (PR #32) on the dev PC: Sync now, launch pull,
-      progress reaching the other PC
+- [x] Check the sync fix (PR #32) on the dev PC (2026-12-10)
+- [ ] Progress synced from the dev PC shows on the HTPC (after its
+      0.4.2 update and Reconnect)
 - [ ] Older review items (docs/review-*.md), e.g. the port
       check trusting anything on :8790, Drive PATCH instead of delete +
       create, reading every remote doc every 5 minutes

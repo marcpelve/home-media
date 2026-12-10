@@ -887,3 +887,47 @@ v0.4.0 (PRs #29-#33; design and record: docs/plan-v0.4.0.md), as built:
   `scrape_timing.py`.
 - **Next:** 0.5.0 play next / skip intro; 0.6.0 refactor and CI (see
   docs/plan-v0.4.0.md, "Decided for later releases").
+
+## 19. v0.4.1 and v0.4.2 (released 2026-12-09 and 2026-12-10)
+
+v0.4.1 (PRs #35-#36; review 2026-12-09 §1, §2, §3, §5), as built:
+- **Season downloads:** `SeasonJobs` records each episode's download id;
+  the retry pass skips an episode whose download was cancelled or removed
+  by hand (`DownloadManager.row_state(dl_id)`: no row, or failed with
+  "Cancelled" / "Removed").
+- **Downloads pause during a lookup:** `DownloadManager.paused_for_lookup()`
+  (a context manager; nested lookups count) clears an `asyncio.Event` the
+  chunk loop waits on, for at most `LOOKUP_PAUSE_MAX_S` (15 s) in total.
+  `routers/sources.py` wraps both scrapes (anime and the rest) in it.
+- `seasonSubtitle(s, showName)` (detail.js) drops a name equal to the
+  show's. `coco_driver` ignores SyntaxWarnings from cocoscrapers modules.
+
+v0.4.2 (PRs #37-#39; design and record: docs/plan-v0.4.2.md), as built:
+- **Anime tab:**
+  - `TmdbClient.anime()` / `GET /tmdb/anime` ->
+    `{airing, popular: {movie, tv}, new: {movie, tv}, top: {movie, tv}}`:
+    seven TMDB discover calls with `with_genres=16` and
+    `with_original_language=ja`. Airing (an episode 7 days back to 7 days
+    ahead) is cached `TTL_ANIME_AIRING` (6 h); Top Rated needs
+    `ANIME_TOP_MIN_VOTES` (300) votes.
+  - Continue Watching items (`routers/library.py`) and library titles
+    (`library._cached_is_anime`, from `tmdb_cache` whatever its age) carry
+    `anime` (`seasons.is_anime`).
+  - Frontend (main.js): `CAT_TABS`, `ANIME_SUBS`, `filterByCat(items, cat,
+    sub)`, `tmdbIsAnime`, `catTabsEl`; tabs remembered in localStorage
+    `hm.tabs.home|search|library`; `loadAnimeRows` / `animeHomeRows`.
+    Browser test: `smoke_anime_tab.py` (real titles).
+- **Google Drive:**
+  - `drive_auth.DRIVE_SCOPE` is `https://www.googleapis.com/auth/drive.file`
+    (non-sensitive): the app sees only files its OAuth client created.
+  - `_bootstrap_root` reuses `drive_root_folder_id` when the sign-in can
+    see it; otherwise it creates a HomeMedia folder and logs a warning with
+    the old and new ids.
+  - `storage.DRIVE_TIMEOUT` = 15 s read, 10 s connect;
+    `DriveBackend._get` retries a timed-out GET once (`DRIVE_GET_TRIES`).
+    Writes aren't retried.
+  - The OAuth app is published. Its home page, privacy policy and terms
+    are on GitHub Pages (`gh-pages`, https://marcpelve.github.io/home-media/),
+    the Branding page's authorized domain is `marcpelve.github.io`, and
+    Data Access lists only `drive.file`.
+- **Next:** 0.5.0 play next / skip intro; 0.6.0 refactor and CI (S18).

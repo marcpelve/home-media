@@ -10,10 +10,12 @@ mpv playback, watch tracking with a local SQLite source of truth synced
 across machines via Google Drive (Trakt is a one-time history import).
 
 Full design: PLAN.md. Detailed log: STATE.md. Latest handoff: HANDOFF.md.
-v0.4.0 is released (anime seasons and sources, Download season; PLAN.md
-S18, docs/plan-v0.4.0.md, which also records what 0.5.0 and 0.6.0 will be).
-Improvement backlog: docs/review-2026-12-09-v0.4.0.md first (review of
-v0.4.0), then docs/review-2026-12-08-v0.3.0.md, then
+v0.4.2 is released (the Anime tab, Drive narrowed to drive.file; PLAN.md
+S19, docs/plan-v0.4.2.md). docs/plan-v0.4.0.md records what 0.5.0 and
+0.6.0 will be.
+Improvement backlog: docs/review-2026-12-10-v0.4.2.md first (review of
+v0.4.1 and v0.4.2), then docs/review-2026-12-09-v0.4.0.md, then
+docs/review-2026-12-08-v0.3.0.md, then
 docs/review-2026-12-07-v0.2.6.md, then
 docs/review-2026-12-05-v0.2.5.md (v0.2.4-v0.2.5),
 then docs/review-2026-12-05.md (v0.2.3), then
@@ -51,6 +53,10 @@ Playback design and the Kodi comparison: docs/playback-smoothness.md.
 - backend/.env  secrets - gitignored. NEVER commit, NEVER print, NEVER sync.
 - .github/workflows/release.yml  tag `v*.*.*` -> build, bundle pinned mpv,
               sign, publish.
+- gh-pages branch  the website Google's sign-in screen links to
+              (https://marcpelve.github.io/home-media/: index.html,
+              privacy.html, terms.html). Only those files; keep it. No
+              contact email on the pages (the user's choice).
 - Logs (installed app): %LOCALAPPDATA%\HomeMedia\logs\shell.log + backend.log
               (backend/app/logsetup.py; frozen builds only - dev uvicorn
               logs to the console).
@@ -138,6 +144,8 @@ Playback design and the Kodi comparison: docs/playback-smoothness.md.
    PROGRESS.md (releases, done, open), README.md (user-facing changes), this
    file (new rules), and a new docs/review-<date>[-<version>].md for local
    agents. Dates are the user's local date.
+7. If a release changes what the app does with Google data, update
+   privacy.html on gh-pages too.
 
 ## Domain rules that bit us
 - A title is (tmdb_id, type). TMDB reuses numbers across movies and shows
@@ -203,6 +211,15 @@ Playback design and the Kodi comparison: docs/playback-smoothness.md.
 - For parallel work where an item may fail, use one future per item, not
   `pool.map`: its iterator stops at the first exception (the 2026-12-09
   sync bug pushed 30 unread titles).
+- Google Drive: the app asks only for `drive.file` (drive_auth.DRIVE_SCOPE),
+  so it sees only files its own OAuth client created. Don't widen the
+  scope (full Drive is restricted and needs Google's verification), and
+  don't change the OAuth client (a new one can't see the HomeMedia
+  folder). Drive reads allow 15 s and retry once (storage.DRIVE_TIMEOUT);
+  writes are never retried.
+- Anime = Animation (genre 16) + Japanese (original language ja or origin
+  country JP), in one place per side: `seasons.is_anime` (backend) and
+  `tmdbIsAnime` (main.js). Tabs filter with `filterByCat`.
 - Test data comes from real data: an invented season name once made a
   test pass that the real page failed. scripts/anime_survey.py's output
   (on the dev PC, %LOCALAPPDATA%\HomeMedia\logs\anime_survey.json) has
