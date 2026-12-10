@@ -186,6 +186,7 @@ def test_continue_watching_and_downloads_use_the_real_numbers(tmp_path):
         app.state.tmdb_client = fake
         items = client.get("/watch").json()["items"]
     card = next(it for it in items if it["title_id"] == 207347)
+    assert card["anime"] is True, "the Anime tab's flag (v0.4.2)"
     assert (card["season"], card["episode"]) == (1, 26)
     assert (card["display_season"], card["display_episode"]) == (2, 1)
 
@@ -289,3 +290,30 @@ def test_full_subtitles_over_signs_and_songs():
     # One English track: nothing to choose.
     c, sent = client(tracks[:2])
     assert c.choose_full_subtitles(["en"]) is None and sent == []
+
+
+def test_library_titles_say_whether_they_are_anime(tmp_path):
+    """v0.4.2: from the TMDB details cached when the page was opened (Blue
+    Box's real details); a title with nothing cached isn't anime yet."""
+    from app.library import build_library
+
+    db = tmp_path / "l.db"
+    init_db(db)
+    d, _ = show("blue_box")
+    files = []
+    conn = sqlite3.connect(db)
+    for tid, typ in ((207347, "tv"), (79744, "tv")):
+        f = tmp_path / f"{tid}.mkv"
+        f.write_bytes(b"x")
+        files.append(f)
+        conn.execute("INSERT INTO titles (tmdb_id, type, title) VALUES (?, ?, ?)",
+                     (tid, typ, str(tid)))
+        conn.execute("INSERT INTO downloads (title_id, type, season, episode, hash, file_path, "
+                     "status, progress) VALUES (?, ?, 1, 1, 'h', ?, 'done', 1)",
+                     (tid, typ, str(f)))
+    conn.execute("INSERT INTO tmdb_cache (path, payload, created_at, ttl_seconds) "
+                 "VALUES ('tv/207347', ?, 0, 1)", (json.dumps(d),))  # long expired: still counts
+    conn.commit()
+    conn.close()
+    got = {t["tmdb_id"]: t["anime"] for t in build_library(str(db))["titles"]}
+    assert got == {207347: True, 79744: False}

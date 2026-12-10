@@ -680,3 +680,27 @@ def test_expired_airing_row_offline_raises_and_logs(tmp_path: Path, caplog):
         await http_client.aclose()
 
     asyncio.run(run())
+
+
+def test_anime_endpoint_rows_and_filters(tmdb_app):
+    """GET /tmdb/anime (v0.4.2): the Anime tab's rows from /discover, each
+    request limited to Animation in Japanese (as seasons.is_anime)."""
+    tc: TestClient = tmdb_app["client"]
+    calls: list[httpx.Request] = tmdb_app["calls"]
+    resp = tc.get("/tmdb/anime")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["airing"] == [{"id": 31, "name": "New Show"}]
+    for row in ("popular", "new", "top"):
+        assert data[row] == {"movie": [{"id": 30, "title": "New Movie"}],
+                             "tv": [{"id": 31, "name": "New Show"}]}, row
+    discover = [c.url.params for c in calls if "/discover/" in str(c.url.path)]
+    assert len(discover) == 7
+    assert all(p.get("with_genres") == "16" and p.get("with_original_language") == "ja"
+               for p in discover)
+    tv = [p for c, p in zip([c for c in calls if "/discover/" in str(c.url.path)], discover)
+          if str(c.url.path).endswith("/discover/tv")]
+    assert any(p.get("air_date.gte") and p.get("air_date.lte") for p in tv), "airing"
+    assert any(p.get("first_air_date.gte") for p in tv), "new shows"
+    assert any(p.get("sort_by") == "vote_average.desc" and p.get("vote_count.gte") == "300"
+               for p in tv), "top rated, with enough votes"
