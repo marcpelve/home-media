@@ -183,6 +183,15 @@ class LocalFolderBackend(StorageBackend):
 # Drive backend (Google Drive API v3)
 # ---------------------------------------------------------------------------
 
+# httpx's default is 5 s for every phase. Drive sometimes takes longer to
+# send a small doc: on 2026-12-09 and 2026-12-10 a sync lost 1 and then 4
+# titles to "ReadTimeout: The read operation timed out".
+DRIVE_TIMEOUT = httpx.Timeout(15.0, connect=10.0)
+# A GET that times out is tried once more (reads change nothing on Drive).
+# Writes are not retried: a create that timed out may still have landed.
+DRIVE_GET_TRIES = 2
+
+
 class DriveBackend(StorageBackend):
     """Per-title JSON on Google Drive, same layout as LocalFolderBackend:
     a root folder containing ``movies/`` and ``shows/`` subfolders, one
@@ -203,13 +212,16 @@ class DriveBackend(StorageBackend):
                  upload_client: httpx.Client | None = None):
         self.access_token = access_token
         self.root_folder_id = root_folder_id
-        self.client = client if client is not None else httpx.Client(base_url=base_url)
+        self.client = (
+            client if client is not None
+            else httpx.Client(base_url=base_url, timeout=DRIVE_TIMEOUT)
+        )
         # File CONTENT goes to the upload endpoint (upload/drive/v3); the
         # plain drive/v3 endpoint only does metadata and cannot parse a
         # multipart body (it answers "Parse Error").
         self.upload_client = (
             upload_client if upload_client is not None
-            else httpx.Client(base_url=upload_base_url)
+            else httpx.Client(base_url=upload_base_url, timeout=DRIVE_TIMEOUT)
         )
         # Folder ids are stable for the app's lifetime; caching them spares
         # a lookup request on every title operation.
@@ -233,7 +245,14 @@ class DriveBackend(StorageBackend):
             raise RuntimeError(f"Drive API {resp.status_code}: {resp.text[:200]}")
 
     def _get(self, path: str, *, params: dict | None = None) -> httpx.Response:
-        resp = self.client.get(path, params=params, headers=self._headers())
+        for attempt in range(1, DRIVE_GET_TRIES + 1):
+            try:
+                resp = self.client.get(path, params=params,
+                                       headers=self._headers())
+                break
+            except httpx.TimeoutException:
+                if attempt == DRIVE_GET_TRIES:
+                    raise
         self._check(resp)
         return resp
 
