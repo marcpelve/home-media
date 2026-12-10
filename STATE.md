@@ -901,6 +901,15 @@ Full design: PLAN.md. This file tracks multi-session progress.
   cancelled during a season download comes back; lookups fail while
   downloads use the bandwidth; the season heading can repeat the show's
   name).
+- (2026-12-09) v0.4.1 fixes (PR #35, tested on the dev PC): review
+  2026-12-09 §1 (a download you cancel or remove during a season download
+  isn't started again), §2 (downloads pause while a source lookup runs, at
+  most 15 s), §3 (no season name that repeats the show's name), §5
+  (Cocoscrapers' SyntaxWarnings ignored). Browser tests wait for main.js,
+  not just #power; display.py's docstring escape. §4 (HTTP 400) waits for
+  its log line. 585 backend tests, 13 browser tests.
+- (2026-12-09) Release prep v0.4.1 (branch release/v0.4.1): version bumped
+  in the five files. Next: an Anime tab (0.4.2).
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 
