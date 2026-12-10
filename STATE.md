@@ -927,8 +927,13 @@ Full design: PLAN.md. This file tracks multi-session progress.
   reuses the saved HomeMedia folder when it can see it. Drive reads get
   15 s and one retry on a timeout (a sync lost 4 titles to the 5 s
   default). Tested on the dev PC. 592 backend tests.
-- (2026-12-10) Release prep v0.4.2 (branch release/v0.4.2): version bumped
-  in the five files.
+- (2026-12-10) Release prep v0.4.2 (branch release/v0.4.2, PR #39):
+  version bumped in the five files.
+- (2026-12-10) v0.4.2 released by CI (tag on 31295fb): published, workflow
+  green, setup .exe + .sig, .nsis.zip + .sig, latest.json (0.4.2, signed,
+  url downloads, 206). GitHub has main and gh-pages. privacy.html now says
+  the app can see only the files it created. Wrap-up: sandbox branches
+  removed. New backlog: docs/review-2026-12-10-v0.4.2.md.
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 
@@ -1143,6 +1148,17 @@ Resolved since the prior handoff:
   when the next file is HDR too). 0.6.0 is a refactor and workflow
   release: tests in GitHub Actions (now wanted), main.js split by area.
   No more anime sources for now; same-release-group preference not needed.
+- (2026-12-09) Anime tab: anime = Animation + Japanese (seasons.is_anime),
+  so Solo Leveling counts and Korean, Chinese and western animation stay
+  under TV. Tabs All / Movies / TV / Anime with All / Shows / Movies under
+  Anime, on Home, Search and Library; each screen remembers its tab. 0.4.1
+  shipped first with the tested fixes.
+- (2026-12-10) The Google OAuth app is published so sign-ins don't expire
+  after 7 days. It stays free: drive.file needs no verification, and the
+  required home page, privacy policy and terms live on GitHub Pages
+  (gh-pages), with no contact email.
+- (2026-12-10) Drive asks only for drive.file (the user: "narrow the access
+  if the experience doesn't change"). The OAuth client must not change.
 
 ## Already tried / didn't work
 - Delegating P0a to opencode: it wrote all files and passed 3 tests, but wedged
@@ -1218,6 +1234,13 @@ Resolved since the prior handoff:
 - (2026-12-09) Four browser tests at once on the dev PC made
   smoke_context_menu miss a 10 s wait; fixed waits are fragile under load
   (run_all.py now reruns a failed test alone).
+- (2026-12-10) Publishing the OAuth app with the full Drive scope: Google
+  flagged it for verification (restricted scope). Narrowed to drive.file.
+- (2026-12-10) Google's Publish button stays grey until the Branding page
+  has home page, privacy and terms links on an authorized domain;
+  placeholder links don't pass.
+- (2026-12-10) httpx's default 5 s timeout for Drive reads: a sync lost 4
+  titles to ReadTimeout. Now 15 s and one retry.
 
 ## Blockers / notes
 - Tauri CLI installed (npm -g @tauri-apps/cli, v2.12.4) and on PATH.
