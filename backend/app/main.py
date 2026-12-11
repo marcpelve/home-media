@@ -23,7 +23,8 @@ from app.db import init_db
 from app.drive_auth import make_cloud_backend
 from app import memtrace
 from app.sync import (BUSY, SHUTDOWN_FLUSH_BUDGET_S, SHUTDOWN_HTTP_TIMEOUT_S,
-                      ProgressPusher, run_full_sync, startup_pull)
+                      ProgressPusher, read_counts, run_full_sync,
+                      startup_pull)
 from app.tmdb import TmdbClient
 from app.torbox import TorboxClient
 from app.downloads import DownloadManager
@@ -66,8 +67,9 @@ def _log_loop_sync(result: dict) -> None:
         # Sync now or a quit sync is running; the next tick catches up.
         log.debug("cloud sync tick skipped: %s", BUSY)
     elif error:
-        log.warning("sync (loop): pushed=%s pulled=%s error=%s",
-                    result.get("pushed", 0), result.get("pulled", 0), error)
+        log.warning("sync (loop): pushed=%s pulled=%s error=%s%s",
+                    result.get("pushed", 0), result.get("pulled", 0), error,
+                    read_counts(result))
 
 
 async def _cloud_sync_loop(app: FastAPI) -> None:

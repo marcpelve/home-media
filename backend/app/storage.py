@@ -115,6 +115,16 @@ def doc_is_valid(doc: dict) -> bool:
 class StorageBackend(abc.ABC):
     """One per-title doc behind a swappable transport (local folder, Drive)."""
 
+    # Names where the docs live (the Drive folder) for sync's record of the
+    # versions it has read. None: versions aren't tracked, every doc is read.
+    seen_scope: str | None = None
+
+    def list_versions(self) -> dict[str, str] | None:
+        """{key: version} for every stored doc, where a version changes
+        whenever the doc is written; None when the backend can't tell, and
+        then sync reads every doc."""
+        return None
+
     @abc.abstractmethod
     def list_titles(self) -> list[str]:
         """Return all stored keys."""
@@ -258,6 +268,7 @@ class DriveBackend(StorageBackend):
         # workers may race the first listing of a subfolder.
         self._files_cache: dict[str, dict[str, dict]] = {}
         self._files_lock = threading.Lock()
+        self.seen_scope = f"drive:{root_folder_id}"
 
     # -- transport helpers --------------------------------------------------
 
@@ -323,14 +334,17 @@ class DriveBackend(StorageBackend):
             while True:
                 q = (f"'{subfolder_id}' in parents and "
                      f"mimeType='application/json' and trashed=false")
+                # modifiedTime comes free with the listing: list_versions
+                # uses it so sync downloads only the docs that changed.
                 params: dict = {"q": q,
-                                "fields": "files(id,name),nextPageToken"}
+                                "fields": "files(id,name,modifiedTime),nextPageToken"}
                 if page_token:
                     params["pageToken"] = page_token
                 resp = self._get("/files", params=params)
                 data = resp.json()
                 for f in data.get("files", []):
-                    files[f["name"]] = {"id": f["id"], "name": f["name"]}
+                    files[f["name"]] = {"id": f["id"], "name": f["name"],
+                                        "modifiedTime": f.get("modifiedTime")}
                 page_token = data.get("nextPageToken")
                 if not page_token:
                     break
@@ -357,6 +371,23 @@ class DriveBackend(StorageBackend):
                 except ValueError:
                     continue
         return keys
+
+    def list_versions(self) -> dict[str, str] | None:
+        """From the cached listing (no extra request after list_titles).
+        Every write replaces the file (delete + create), so the id alone
+        changes on each write; modifiedTime is kept with it in case a file
+        is ever updated in place."""
+        out: dict[str, str] = {}
+        for subdir, t_type in (("movies", "movie"), ("shows", "tv")):
+            fid = self._subfolder(subdir)
+            for f in self._list_subfolder(fid).values():
+                stem = f["name"].rsplit(".", 1)[0]
+                try:
+                    key = make_key(t_type, int(stem))
+                except ValueError:
+                    continue
+                out[key] = f"{f['id']}@{f.get('modifiedTime') or ''}"
+        return out
 
     def read_title(self, key: str) -> dict | None:
         t_type, tmdb_id = parse_key(key)

@@ -403,25 +403,66 @@ def pull(backend, db_path) -> tuple[int, list[str], dict[str, dict]]:
     doc read succeeded to its doc (keys that raised or returned None are
     absent).
     """
-    changed, errors, docs, _unread = _pull(backend, db_path)
+    changed, errors, docs, _unread, _skipped = _pull(backend, db_path)
     return changed, errors, docs
 
 
-def _pull(backend, db_path) -> tuple[int, list[str], dict[str, dict], set[str]]:
+def _load_seen(conn: sqlite3.Connection, scope: str) -> dict[str, tuple[str, str]]:
+    """{key: (version, data_ts)} for *scope*; rows of any other scope (an
+    earlier HomeMedia folder) are dropped."""
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS remote_seen (scope TEXT NOT NULL, "
+        "key TEXT NOT NULL, version TEXT NOT NULL, data_ts TEXT NOT NULL, "
+        "PRIMARY KEY (scope, key))")
+    conn.execute("DELETE FROM remote_seen WHERE scope != ?", (scope,))
+    rows = conn.execute(
+        "SELECT key, version, data_ts FROM remote_seen WHERE scope = ?", (scope,)
+    ).fetchall()
+    conn.commit()
+    return {r["key"]: (r["version"], r["data_ts"]) for r in rows}
+
+
+def _pull(backend, db_path) -> tuple[int, list[str], dict[str, dict], set[str],
+                                     dict[str, str]]:
     """pull(), plus the keys whose doc couldn't be read (a network error or
     timeout, not a doc that is absent or corrupt): sync_all_cloud must not
-    push those, since it doesn't know what the remote holds.
+    push those, since it doesn't know what the remote holds. And the keys
+    not read because they hadn't changed: {key: data_ts}.
 
     Each read is its own future. It was pool.map, whose results iterator
     stops for good at the first read that raises: on 2026-12-09 one Drive
     ReadTimeout made every later title fail with StopIteration, and the
-    loop then pushed 30 titles over remote docs it never read."""
+    loop then pushed 30 titles over remote docs it never read.
+
+    A doc whose version (backend.list_versions) is the one this PC last read
+    and merged isn't downloaded again: its data is already here. Reading
+    all of them every 5 minutes was most of the sync's Drive requests, and
+    of its timeouts. Its stored data_ts takes its place in sync_all_cloud's
+    push check. A version is recorded only after its doc merged without
+    error, so a failed merge is retried on the next sync."""
     keys = backend.list_titles()
+    versions = backend.list_versions() if hasattr(backend, "list_versions") else None
+    scope = getattr(backend, "seen_scope", None)
+    seen: dict[str, tuple[str, str]] = {}
+    if versions is not None and scope:
+        conn = _conn(db_path)
+        try:
+            seen = _load_seen(conn, scope)
+        finally:
+            conn.close()
+    skipped: dict[str, str] = {}
+    to_read: list[str] = []
+    for key in keys:
+        known = seen.get(key)
+        if versions is not None and known and versions.get(key) == known[0]:
+            skipped[key] = known[1]
+        else:
+            to_read.append(key)
     remote_docs: dict[str, dict] = {}
     errors: list[str] = []
     unread: set[str] = set()
     with ThreadPoolExecutor(max_workers=8) as pool:
-        futures = {key: pool.submit(backend.read_title, key) for key in keys}
+        futures = {key: pool.submit(backend.read_title, key) for key in to_read}
         for key, fut in futures.items():
             try:
                 doc = fut.result()
@@ -444,10 +485,18 @@ def _pull(backend, db_path) -> tuple[int, list[str], dict[str, dict], set[str]]:
                 rows_changed += _merge_doc(conn, doc)
             except Exception as e:
                 errors.append(f"{key}: {type(e).__name__}: {e}")
+                continue
+            version = versions.get(key) if versions is not None else None
+            if version and scope:
+                conn.execute(
+                    "INSERT INTO remote_seen (scope, key, version, data_ts) "
+                    "VALUES (?, ?, ?, ?) ON CONFLICT(scope, key) DO UPDATE SET "
+                    "version = excluded.version, data_ts = excluded.data_ts",
+                    (scope, key, version, doc_data_ts(doc)))
         conn.commit()
     finally:
         conn.close()
-    return rows_changed, errors, remote_docs, unread
+    return rows_changed, errors, remote_docs, unread, skipped
 
 
 def _valid_watch_entries(watch, media_type: str) -> list[dict]:
@@ -648,6 +697,15 @@ def _merge_season_layout(conn: sqlite3.Connection, tmdb_id: int, media_type: str
     return 1
 
 
+def read_counts(result: dict) -> str:
+    """", N read, M unchanged" for a full sync's log line (empty when the
+    pull didn't run): how many remote docs were downloaded, and how many
+    were skipped because they hadn't changed since this PC last read them."""
+    if result.get("read") is None:
+        return ""
+    return f", {result['read']} read, {result.get('skipped', 0)} unchanged"
+
+
 def record_sync_status(db_path, pending_count: int, last_error: str | None) -> None:
     """Write the single sync_status row (last_sync_at = last_push_at = now)."""
     conn = _conn(db_path)
@@ -699,8 +757,9 @@ def sync_all_cloud(backend, db_path) -> dict:
     pulled = 0
     remote_docs: dict[str, dict] = {}
     unread: set[str] = set()
+    skipped: dict[str, str] = {}
     try:
-        pulled, pull_errors, remote_docs, unread = _pull(backend, db_path)
+        pulled, pull_errors, remote_docs, unread, skipped = _pull(backend, db_path)
         errors.extend(pull_errors)
     except Exception as e:
         errors.append(f"pull: {type(e).__name__}: {e}")
@@ -729,7 +788,13 @@ def sync_all_cloud(backend, db_path) -> dict:
         if local_doc is None:
             continue
         remote = remote_docs.get(key)
-        if remote is None or doc_data_ts(local_doc) > doc_data_ts(remote):
+        if remote is not None:
+            remote_ts = doc_data_ts(remote)
+        elif key in skipped:
+            remote_ts = skipped[key]  # unchanged since we read it
+        else:
+            remote_ts = None  # missing on Drive (or corrupt): self-heal
+        if remote_ts is None or doc_data_ts(local_doc) > remote_ts:
             to_push.append((key, local_doc))
 
     pushed = 0
@@ -749,7 +814,8 @@ def sync_all_cloud(backend, db_path) -> dict:
     error = "; ".join(errors) if errors else None
     # Everything that needed pushing was pushed, so nothing is pending.
     record_sync_status(db_path, 0, error)
-    return {"pushed": pushed, "pulled": pulled, "error": error}
+    return {"pushed": pushed, "pulled": pulled, "error": error,
+            "read": len(remote_docs), "skipped": len(skipped)}
 
 
 # One full sync at a time (v0.3.0 item 18). The quit/close sync, Sync now and
