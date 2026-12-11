@@ -18,7 +18,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Callable
 
-from app.storage import StorageBackend, build_doc, make_key, parse_key
+from app.storage import (StorageBackend, WriteSkipped, build_doc, make_key,
+                         parse_key)
 from app.title_identity import TYPES, resolve_type
 from app.trakt import TraktClient
 
@@ -348,15 +349,21 @@ def build_local_doc(db_path, key: str) -> dict | None:
         conn.close()
 
 
-def push_title(backend, db_path, key: str) -> bool:
+def push_title(backend, db_path, key: str,
+               deadline: float | None = None) -> bool:
     """Build the doc for *key* from the local DB and write it to *backend*.
 
     Returns False (and writes nothing) when the title row does not exist.
+    *deadline* goes to write_title (closing the app), which raises
+    WriteSkipped instead of starting a write it may not finish.
     """
     doc = build_local_doc(db_path, key)
     if doc is None:
         return False
-    backend.write_title(key, doc)
+    if deadline is None:
+        backend.write_title(key, doc)
+    else:
+        backend.write_title(key, doc, deadline=deadline)
     return True
 
 
@@ -791,6 +798,18 @@ def startup_pull(backend, db_path, timeout: float = 60.0) -> tuple[int, list[str
 # the backend must answer before the frontend gives up, or a quit during a
 # slow loop sync reads as a failure in the log (review 2026-12-08 §6).
 LEAVE_SYNC_WAIT_S = 10.0
+# The whole quit sync, the wait above included: 2 s under the frontend's
+# 15 s for the request itself.
+LEAVE_SYNC_BUDGET_S = 13.0
+# Each Drive request made while closing gives up after this long, with no
+# retry (the full sync allows 15 s and retries a read). A replace needs two
+# requests after its delete, so a title is started only with at least
+# twice this left (DriveBackend.write_title).
+QUIT_HTTP_TIMEOUT_S = 3.0
+# The lifespan's own flush at shutdown: the shell kills the backend 5 s
+# after asking it to stop (GRACEFUL_STOP in lib.rs).
+SHUTDOWN_FLUSH_BUDGET_S = 4.0
+SHUTDOWN_HTTP_TIMEOUT_S = 1.5
 
 
 async def leave_sync(pusher, timeout: float = LEAVE_SYNC_WAIT_S) -> dict:
@@ -807,7 +826,10 @@ async def leave_sync(pusher, timeout: float = LEAVE_SYNC_WAIT_S) -> dict:
     start = time.monotonic()
     got = await asyncio.to_thread(_full_sync_lock.acquire, True, timeout)
     try:
-        pushed = await pusher.flush() if pusher is not None else 0
+        left_s = LEAVE_SYNC_BUDGET_S - (time.monotonic() - start)
+        pushed = (await pusher.flush(budget_s=left_s,
+                                     timeout_s=QUIT_HTTP_TIMEOUT_S)
+                  if pusher is not None else 0)
     finally:
         if got:
             _full_sync_lock.release()
@@ -857,14 +879,18 @@ class ProgressPusher:
     token that expires ~1h, while the pusher lives for the app's lifetime,
     so it must get a fresh backend per push (the factory also refreshes the
     token). A factory that returns None (Drive not connected) makes fire and
-    flush no-ops.
+    flush no-ops. *make_quick_backend(timeout_s)* builds the backend for a
+    flush with a time budget (closing the app): short request timeouts and
+    no retry. Without it, make_backend is used.
     """
     def __init__(
         self, db_path, make_backend: Callable[[], StorageBackend | None],
         delay_s: float = 30.0,
+        make_quick_backend: Callable[[float], StorageBackend | None] | None = None,
     ):
         self._db_path = db_path
         self._make_backend = make_backend
+        self._make_quick_backend = make_quick_backend
         self._delay_s = delay_s
         self._loop = asyncio.get_running_loop()
         self._timers: dict[str, asyncio.TimerHandle] = {}
@@ -906,17 +932,25 @@ class ProgressPusher:
         self._inflight.add(task)
         task.add_done_callback(self._inflight.discard)
 
-    def _push_keys(self, keys: list[str]) -> int:
+    def _push_keys(self, keys: list[str], deadline: float | None = None,
+                   timeout_s: float | None = None) -> int:
         """Push *keys* with one fresh backend; returns how many were written.
 
         Runs in a worker thread, the keys in parallel (the backend's client
         is shared across threads, as in sync_all_cloud). A failure is logged
         and the key kept for the next flush; one bad title must not stop the
         rest. The next full sync also reconciles it.
+
+        With a *deadline* (closing the app) the backend is the quick one
+        (*timeout_s*), and a title whose write can't finish in time isn't
+        started: it stays unsynced, so the next full sync pushes it.
         """
         if not keys:
             return 0
-        backend = self._make_backend()
+        if timeout_s is not None and self._make_quick_backend is not None:
+            backend = self._make_quick_backend(timeout_s)
+        else:
+            backend = self._make_backend()
         if backend is None:
             # Not connected: keep the keys so a flush after reconnecting
             # (or the next full sync) still pushes them.
@@ -924,8 +958,14 @@ class ProgressPusher:
             return 0
 
         def one(key: str) -> bool:
+            if deadline is not None and time.monotonic() >= deadline:
+                self._unsynced.add(key)
+                return False
             try:
-                written = push_title(backend, self._db_path, key)
+                written = push_title(backend, self._db_path, key, deadline)
+            except WriteSkipped:
+                self._unsynced.add(key)
+                return False
             except Exception as e:
                 log.warning("push %s failed: %s", key, e)
                 self._unsynced.add(key)
@@ -946,18 +986,33 @@ class ProgressPusher:
     def unsynced(self) -> set[str]:
         return set(self._unsynced)
 
-    async def flush(self) -> int:
+    async def flush(self, budget_s: float | None = None,
+                    timeout_s: float | None = None) -> int:
         """Cancel timers and push all pending keys now, plus any whose
-        earlier push failed (used when leaving the app and on shutdown)."""
+        earlier push failed (used when leaving the app and on shutdown).
+
+        With *budget_s*, everything here (waiting for running pushes
+        included) aims to end within that many seconds: Drive requests give
+        up after *timeout_s*, and a title is only started when its write can
+        finish in time. What isn't pushed stays in unsynced."""
+        deadline = (time.monotonic() + budget_s) if budget_s is not None else None
         for t in list(self._timers.values()):
             t.cancel()
         self._timers.clear()
         keys = sorted(self._pending | self._unsynced)
         self._pending.clear()
         # Pushes already running finish first, so shutdown doesn't cut one
-        # off between Drive's delete and create.
+        # off between Drive's delete and create. With a budget, the wait is
+        # capped: such a push uses the full sync's timeouts.
         if self._inflight:
-            await asyncio.gather(*list(self._inflight), return_exceptions=True)
+            if deadline is None:
+                await asyncio.gather(*list(self._inflight), return_exceptions=True)
+            else:
+                await asyncio.wait(list(self._inflight),
+                                   timeout=max(0.0, deadline - time.monotonic()))
         if not keys:
             return 0
-        return await asyncio.to_thread(self._push_keys, keys)
+        if deadline is not None and time.monotonic() >= deadline:
+            self._unsynced.update(keys)
+            return 0
+        return await asyncio.to_thread(self._push_keys, keys, deadline, timeout_s)

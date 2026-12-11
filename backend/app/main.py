@@ -13,6 +13,7 @@ import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+import httpx
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -21,7 +22,8 @@ from app.config import load_config
 from app.db import init_db
 from app.drive_auth import make_cloud_backend
 from app import memtrace
-from app.sync import BUSY, ProgressPusher, run_full_sync, startup_pull
+from app.sync import (BUSY, SHUTDOWN_FLUSH_BUDGET_S, SHUTDOWN_HTTP_TIMEOUT_S,
+                      ProgressPusher, run_full_sync, startup_pull)
 from app.tmdb import TmdbClient
 from app.torbox import TorboxClient
 from app.downloads import DownloadManager
@@ -188,6 +190,9 @@ async def lifespan(app: FastAPI):
         _config.db_path,
         lambda: make_cloud_backend(_config.db_path),
         delay_s=30.0,
+        # Closing the app: short Drive timeouts, no retry (sync.leave_sync).
+        make_quick_backend=lambda t: make_cloud_backend(
+            _config.db_path, timeout=httpx.Timeout(t)),
     )
     # Startup pull, in the background (see _startup_sync): the Drive sign-in
     # and reading the remote docs no longer hold up the first request.
@@ -211,8 +216,14 @@ async def lifespan(app: FastAPI):
         # Save the playing title first (its push joins the pending ones),
         # then flush pending pushes before cancelling tasks so no progress
         # is lost. end() reads mpv over the pipe, so off the event loop.
+        stop_start = time.monotonic()
         await asyncio.to_thread(app.state.watcher.end, True)
-        await app.state.pusher.flush()
+        # The shell kills the backend 5 s after asking it to stop, so this
+        # flush has a budget: a write cut off between Drive's delete and
+        # create would leave the title without a doc.
+        await app.state.pusher.flush(
+            budget_s=SHUTDOWN_FLUSH_BUDGET_S - (time.monotonic() - stop_start),
+            timeout_s=SHUTDOWN_HTTP_TIMEOUT_S)
         cloud_task.cancel()
         startup_task.cancel()
         if memtrace_task:
