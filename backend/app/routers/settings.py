@@ -40,9 +40,6 @@ _WHITELIST = {
     "prefer_original_audio",
     # "1"/"": switch the display to HDR for HDR videos (item 11, app/hdr.py).
     "hdr_auto_switch",
-    # "1" hides the top-bar Trakt reminder (Trakt is an optional one-time
-    # history import); "" shows it again.
-    "trakt_dot_dismissed",
 }
 
 
@@ -163,7 +160,6 @@ def view(db_path: str) -> dict:
         "playback_mode": (settings.get("playback_mode")
                           if settings.get("playback_mode") in PLAYBACK_MODES
                           else DEFAULT_MODE),
-        "trakt_dot_dismissed": settings.get("trakt_dot_dismissed") == "1",
         "play_button": choice(settings, "play_button"),
         "play_fallback": choice(settings, "play_fallback"),
         "audio_lang": choice(settings, "audio_lang"),
@@ -188,8 +184,6 @@ def update(db_path: str, updates: dict) -> dict:
         val = updates["storage_backend"]
         if val not in ("local", "drive"):
             raise ValueError(f"storage_backend must be 'local' or 'drive'")
-    if "trakt_dot_dismissed" in updates and updates["trakt_dot_dismissed"] not in ("1", ""):
-        raise ValueError("trakt_dot_dismissed must be '1' or ''")
     if "playback_mode" in updates and updates["playback_mode"] not in PLAYBACK_MODES:
         raise ValueError(
             "playback_mode must be one of: " + ", ".join(PLAYBACK_MODES))

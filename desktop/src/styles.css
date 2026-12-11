@@ -787,16 +787,6 @@ select.focused { outline: 2px solid #fff; outline-offset: 2px; }
   cursor: pointer;
 }
 .svc-fix:hover { filter: brightness(1.12); }
-.svc-dismiss {
-  background: transparent;
-  color: var(--muted);
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  border-radius: 7px;
-  padding: 5px 12px;
-  font-size: 12.5px;
-  cursor: pointer;
-}
-.svc-dismiss:hover { color: var(--text, #fff); border-color: rgba(255, 255, 255, 0.35); }
 
 /* Home: a service missing a key, shown right where its rows would be */
 .svc-note {

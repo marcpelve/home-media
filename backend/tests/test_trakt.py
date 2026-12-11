@@ -31,16 +31,6 @@ USER = "raymond"
 FRESH = time.time() + 100000  # far-future expiry: no refresh needed
 
 
-class _MockTmdb:
-    """Minimal stand-in for TmdbClient: title_typed returns a poster_path."""
-
-    def __init__(self, posters: dict | None = None):
-        self._posters = posters or {}
-
-    async def title_typed(self, tmdb_id: int, media_type: str) -> dict:
-        return {"poster_path": self._posters.get(tmdb_id)}
-
-
 def _db(tmp_path: Path) -> str:
     db_path = tmp_path / "trakt.db"
     init_db(db_path)
@@ -859,65 +849,6 @@ def test_router_status_not_authenticated(tmp_path: Path):
         assert data["authenticated"] is False
         assert data["username"] is None
         assert data["last_import"] is None
-    asyncio.run(http_client.aclose())
-
-
-# ---------------------------------------------------------------------------
-# Recommendations
-# ---------------------------------------------------------------------------
-
-def test_recommendations_endpoint_shape(tmp_path: Path):
-    """GET /trakt/recommendations normalizes Trakt recs to {id, title, type}."""
-    db_path = _db(tmp_path)
-    # Real Trakt wraps each rec in a "movie"/"show" key.
-    rec_movie = [{"score": 0.9, "movie": {"ids": {"tmdb": 155}, "title": "Rec Movie"}}]
-    rec_show = [{"score": 0.9, "show": {"ids": {"tmdb": 645}, "title": "Rec Show"}}]
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        path = request.url.path
-        if path.endswith("/recommendations/movie"):
-            return httpx.Response(200, json=rec_movie)
-        if path.endswith("/recommendations/show"):
-            return httpx.Response(200, json=rec_show)
-        return httpx.Response(404, json={})
-
-    transport = httpx.MockTransport(handler)
-    http_client = httpx.AsyncClient(
-        base_url="https://api.trakt.tv", transport=transport
-    )
-    client = TraktClient(client_id=MOCK_ID, db_path=db_path, client=http_client)
-    client.save_tokens(USER, "at1", "rt1", FRESH)
-    app = FastAPI()
-    app.include_router(trakt_router)
-    app.state.trakt = client
-    app.state.db_path = db_path
-    app.state.tmdb_client = _MockTmdb({155: "/p155.jpg", 645: "/p645.jpg"})
-    with TestClient(app) as c:
-        r = c.get("/trakt/recommendations")
-        assert r.status_code == 200
-        data = r.json()
-        assert data["movie"] == [{"id": 155, "title": "Rec Movie", "type": "movie", "poster_path": "/p155.jpg"}]
-        assert data["show"] == [{"id": 645, "title": "Rec Show", "type": "tv", "poster_path": "/p645.jpg"}]
-    asyncio.run(http_client.aclose())
-
-
-def test_recommendations_unauthenticated_empty(tmp_path: Path):
-    """Unauthenticated: the endpoint degrades to empty lists, not an error."""
-    db_path = _db(tmp_path)
-    transport = httpx.MockTransport(lambda r: httpx.Response(401, json={}))
-    http_client = httpx.AsyncClient(
-        base_url="https://api.trakt.tv", transport=transport
-    )
-    client = TraktClient(client_id=MOCK_ID, db_path=db_path, client=http_client)
-    app = FastAPI()
-    app.include_router(trakt_router)
-    app.state.trakt = client
-    app.state.db_path = db_path
-    app.state.tmdb_client = _MockTmdb()
-    with TestClient(app) as c:
-        r = c.get("/trakt/recommendations")
-        assert r.status_code == 200
-        assert r.json() == {"movie": [], "show": []}
     asyncio.run(http_client.aclose())
 
 

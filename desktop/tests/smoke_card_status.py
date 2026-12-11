@@ -92,8 +92,8 @@ class Fake:
             return r.fulfill(json={"movie": [], "tv": []})
         if path == "/tmdb/home":
             return r.fulfill(json={"results": []})
-        if path == "/trakt/recommendations":
-            return r.fulfill(json={"movie": [], "show": []})
+        if path == "/tmdb/recommendations":
+            return r.fulfill(json={"for_you": [], "because": None})
         if path == "/tmdb/search":
             return r.fulfill(json={"movie": [POPULAR["movie"][0]], "tv": [POPULAR["tv"][1]]})
         if path == "/library":
