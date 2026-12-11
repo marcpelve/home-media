@@ -14,6 +14,7 @@ import abc
 import json
 import os
 import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -114,6 +115,16 @@ def doc_is_valid(doc: dict) -> bool:
 class StorageBackend(abc.ABC):
     """One per-title doc behind a swappable transport (local folder, Drive)."""
 
+    # Names where the docs live (the Drive folder) for sync's record of the
+    # versions it has read. None: versions aren't tracked, every doc is read.
+    seen_scope: str | None = None
+
+    def list_versions(self) -> dict[str, str] | None:
+        """{key: version} for every stored doc, where a version changes
+        whenever the doc is written; None when the backend can't tell, and
+        then sync reads every doc."""
+        return None
+
     @abc.abstractmethod
     def list_titles(self) -> list[str]:
         """Return all stored keys."""
@@ -125,8 +136,15 @@ class StorageBackend(abc.ABC):
         ...
 
     @abc.abstractmethod
-    def write_title(self, key: str, data: dict) -> None:
-        """Atomically persist *data* under *key*."""
+    def write_title(self, key: str, data: dict, *,
+                    deadline: float | None = None) -> None:
+        """Atomically persist *data* under *key*.
+
+        *deadline* (a time.monotonic() value) is for writes made while the
+        app closes: a backend whose write can't be cut short safely raises
+        WriteSkipped, having changed nothing, when too little time is left
+        to finish it.
+        """
         ...
 
     @abc.abstractmethod
@@ -166,7 +184,9 @@ class LocalFolderBackend(StorageBackend):
             return None
         return json.loads(path.read_text(encoding="utf-8"))
 
-    def write_title(self, key: str, data: dict) -> None:
+    def write_title(self, key: str, data: dict, *,
+                    deadline: float | None = None) -> None:
+        # A local write is instant, so *deadline* never stops it.
         # Atomic: write to .tmp then os.replace so a crash never leaves a
         # truncated title file.
         path = self._path(key)
@@ -192,6 +212,11 @@ DRIVE_TIMEOUT = httpx.Timeout(15.0, connect=10.0)
 DRIVE_GET_TRIES = 2
 
 
+class WriteSkipped(Exception):
+    """A write wasn't started because its deadline was too close: nothing
+    was changed, and the title is pushed by a later sync."""
+
+
 class DriveBackend(StorageBackend):
     """Per-title JSON on Google Drive, same layout as LocalFolderBackend:
     a root folder containing ``movies/`` and ``shows/`` subfolders, one
@@ -209,19 +234,30 @@ class DriveBackend(StorageBackend):
                  *, base_url: str = "https://www.googleapis.com/drive/v3",
                  upload_base_url: str = "https://www.googleapis.com/upload/drive/v3",
                  client: httpx.Client | None = None,
-                 upload_client: httpx.Client | None = None):
+                 upload_client: httpx.Client | None = None,
+                 timeout: httpx.Timeout = DRIVE_TIMEOUT,
+                 get_tries: int = DRIVE_GET_TRIES):
         self.access_token = access_token
         self.root_folder_id = root_folder_id
+        # The full sync and the startup pull use the defaults (15 s, one
+        # retry). Closing the app uses a short timeout and no retry (see
+        # make_cloud_backend(timeout=...)): the frontend gives the quit sync
+        # 15 s, and the shell kills the backend 5 s after asking it to stop.
+        self._get_tries = max(1, get_tries)
+        # A replace is delete, then create (POST + PUT). Once the delete is
+        # sent, the two create requests must fit before the deadline, or
+        # the title has no doc on Drive until a later sync puts it back.
+        self._write_reserve_s = 2 * (timeout.read or DRIVE_TIMEOUT.read)
         self.client = (
             client if client is not None
-            else httpx.Client(base_url=base_url, timeout=DRIVE_TIMEOUT)
+            else httpx.Client(base_url=base_url, timeout=timeout)
         )
         # File CONTENT goes to the upload endpoint (upload/drive/v3); the
         # plain drive/v3 endpoint only does metadata and cannot parse a
         # multipart body (it answers "Parse Error").
         self.upload_client = (
             upload_client if upload_client is not None
-            else httpx.Client(base_url=upload_base_url, timeout=DRIVE_TIMEOUT)
+            else httpx.Client(base_url=upload_base_url, timeout=timeout)
         )
         # Folder ids are stable for the app's lifetime; caching them spares
         # a lookup request on every title operation.
@@ -232,6 +268,7 @@ class DriveBackend(StorageBackend):
         # workers may race the first listing of a subfolder.
         self._files_cache: dict[str, dict[str, dict]] = {}
         self._files_lock = threading.Lock()
+        self.seen_scope = f"drive:{root_folder_id}"
 
     # -- transport helpers --------------------------------------------------
 
@@ -245,13 +282,13 @@ class DriveBackend(StorageBackend):
             raise RuntimeError(f"Drive API {resp.status_code}: {resp.text[:200]}")
 
     def _get(self, path: str, *, params: dict | None = None) -> httpx.Response:
-        for attempt in range(1, DRIVE_GET_TRIES + 1):
+        for attempt in range(1, self._get_tries + 1):
             try:
                 resp = self.client.get(path, params=params,
                                        headers=self._headers())
                 break
             except httpx.TimeoutException:
-                if attempt == DRIVE_GET_TRIES:
+                if attempt == self._get_tries:
                     raise
         self._check(resp)
         return resp
@@ -297,14 +334,17 @@ class DriveBackend(StorageBackend):
             while True:
                 q = (f"'{subfolder_id}' in parents and "
                      f"mimeType='application/json' and trashed=false")
+                # modifiedTime comes free with the listing: list_versions
+                # uses it so sync downloads only the docs that changed.
                 params: dict = {"q": q,
-                                "fields": "files(id,name),nextPageToken"}
+                                "fields": "files(id,name,modifiedTime),nextPageToken"}
                 if page_token:
                     params["pageToken"] = page_token
                 resp = self._get("/files", params=params)
                 data = resp.json()
                 for f in data.get("files", []):
-                    files[f["name"]] = {"id": f["id"], "name": f["name"]}
+                    files[f["name"]] = {"id": f["id"], "name": f["name"],
+                                        "modifiedTime": f.get("modifiedTime")}
                 page_token = data.get("nextPageToken")
                 if not page_token:
                     break
@@ -332,6 +372,23 @@ class DriveBackend(StorageBackend):
                     continue
         return keys
 
+    def list_versions(self) -> dict[str, str] | None:
+        """From the cached listing (no extra request after list_titles).
+        Every write replaces the file (delete + create), so the id alone
+        changes on each write; modifiedTime is kept with it in case a file
+        is ever updated in place."""
+        out: dict[str, str] = {}
+        for subdir, t_type in (("movies", "movie"), ("shows", "tv")):
+            fid = self._subfolder(subdir)
+            for f in self._list_subfolder(fid).values():
+                stem = f["name"].rsplit(".", 1)[0]
+                try:
+                    key = make_key(t_type, int(stem))
+                except ValueError:
+                    continue
+                out[key] = f"{f['id']}@{f.get('modifiedTime') or ''}"
+        return out
+
     def read_title(self, key: str) -> dict | None:
         t_type, tmdb_id = parse_key(key)
         fid = self._subfolder(self._subdir_for(t_type))
@@ -341,7 +398,8 @@ class DriveBackend(StorageBackend):
         resp = self._get(f"/files/{found['id']}", params={"alt": "media"})
         return json.loads(resp.content)
 
-    def write_title(self, key: str, data: dict) -> None:
+    def write_title(self, key: str, data: dict, *,
+                    deadline: float | None = None) -> None:
         t_type, tmdb_id = parse_key(key)
         fid = self._subfolder(self._subdir_for(t_type))
         name = f"{tmdb_id}.json"
@@ -354,6 +412,12 @@ class DriveBackend(StorageBackend):
         # 404 on ours, and leave two same-name files behind.
         with _writer_lock(key):
             found = self._find_file(fid, str(tmdb_id))
+            # Checked after the lookups (a slow one only fails the write)
+            # and before the delete: past this point, stopping leaves the
+            # title without a doc.
+            if (deadline is not None
+                    and time.monotonic() + self._write_reserve_s > deadline):
+                raise WriteSkipped(f"{key}: too close to the deadline")
             # Invalidate the cached listing BEFORE mutating: replace-on-
             # update (delete + create) changes the file id, so a stale
             # entry would 404 on the next read; and if the create fails,
@@ -420,19 +484,27 @@ class DriveBackend(StorageBackend):
 # Factory
 # ---------------------------------------------------------------------------
 
-def create_backend(settings: dict) -> StorageBackend:
+def create_backend(settings: dict,
+                   timeout: httpx.Timeout | None = None) -> StorageBackend:
     """Pick a StorageBackend from app settings.
 
     ``settings["storage_backend"]`` selects the transport:
     - ``"local"`` (default) -> LocalFolderBackend
     - ``"drive"``           -> DriveBackend (needs ``drive_access_token``
       and ``drive_root_folder_id``; OAuth acquisition is P-M4)
+
+    *timeout* replaces Drive's default (15 s, one retry for reads) with a
+    short one and no retry: for the pushes made while the app closes.
     """
     backend_name = settings.get("storage_backend", "local")
     if backend_name == "local":
         root = settings.get("storage_local_root", "data/storage")
         return LocalFolderBackend(root)
     if backend_name == "drive":
+        if timeout is not None:
+            return DriveBackend(settings["drive_access_token"],
+                                settings["drive_root_folder_id"],
+                                timeout=timeout, get_tries=1)
         return DriveBackend(settings["drive_access_token"],
                             settings["drive_root_folder_id"])
     raise ValueError(f"unknown storage_backend: {backend_name!r}")

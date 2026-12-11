@@ -18,7 +18,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Callable
 
-from app.storage import StorageBackend, build_doc, make_key, parse_key
+from app.storage import (StorageBackend, WriteSkipped, build_doc, make_key,
+                         parse_key)
 from app.title_identity import TYPES, resolve_type
 from app.trakt import TraktClient
 
@@ -348,15 +349,21 @@ def build_local_doc(db_path, key: str) -> dict | None:
         conn.close()
 
 
-def push_title(backend, db_path, key: str) -> bool:
+def push_title(backend, db_path, key: str,
+               deadline: float | None = None) -> bool:
     """Build the doc for *key* from the local DB and write it to *backend*.
 
     Returns False (and writes nothing) when the title row does not exist.
+    *deadline* goes to write_title (closing the app), which raises
+    WriteSkipped instead of starting a write it may not finish.
     """
     doc = build_local_doc(db_path, key)
     if doc is None:
         return False
-    backend.write_title(key, doc)
+    if deadline is None:
+        backend.write_title(key, doc)
+    else:
+        backend.write_title(key, doc, deadline=deadline)
     return True
 
 
@@ -396,25 +403,66 @@ def pull(backend, db_path) -> tuple[int, list[str], dict[str, dict]]:
     doc read succeeded to its doc (keys that raised or returned None are
     absent).
     """
-    changed, errors, docs, _unread = _pull(backend, db_path)
+    changed, errors, docs, _unread, _skipped = _pull(backend, db_path)
     return changed, errors, docs
 
 
-def _pull(backend, db_path) -> tuple[int, list[str], dict[str, dict], set[str]]:
+def _load_seen(conn: sqlite3.Connection, scope: str) -> dict[str, tuple[str, str]]:
+    """{key: (version, data_ts)} for *scope*; rows of any other scope (an
+    earlier HomeMedia folder) are dropped."""
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS remote_seen (scope TEXT NOT NULL, "
+        "key TEXT NOT NULL, version TEXT NOT NULL, data_ts TEXT NOT NULL, "
+        "PRIMARY KEY (scope, key))")
+    conn.execute("DELETE FROM remote_seen WHERE scope != ?", (scope,))
+    rows = conn.execute(
+        "SELECT key, version, data_ts FROM remote_seen WHERE scope = ?", (scope,)
+    ).fetchall()
+    conn.commit()
+    return {r["key"]: (r["version"], r["data_ts"]) for r in rows}
+
+
+def _pull(backend, db_path) -> tuple[int, list[str], dict[str, dict], set[str],
+                                     dict[str, str]]:
     """pull(), plus the keys whose doc couldn't be read (a network error or
     timeout, not a doc that is absent or corrupt): sync_all_cloud must not
-    push those, since it doesn't know what the remote holds.
+    push those, since it doesn't know what the remote holds. And the keys
+    not read because they hadn't changed: {key: data_ts}.
 
     Each read is its own future. It was pool.map, whose results iterator
     stops for good at the first read that raises: on 2026-12-09 one Drive
     ReadTimeout made every later title fail with StopIteration, and the
-    loop then pushed 30 titles over remote docs it never read."""
+    loop then pushed 30 titles over remote docs it never read.
+
+    A doc whose version (backend.list_versions) is the one this PC last read
+    and merged isn't downloaded again: its data is already here. Reading
+    all of them every 5 minutes was most of the sync's Drive requests, and
+    of its timeouts. Its stored data_ts takes its place in sync_all_cloud's
+    push check. A version is recorded only after its doc merged without
+    error, so a failed merge is retried on the next sync."""
     keys = backend.list_titles()
+    versions = backend.list_versions() if hasattr(backend, "list_versions") else None
+    scope = getattr(backend, "seen_scope", None)
+    seen: dict[str, tuple[str, str]] = {}
+    if versions is not None and scope:
+        conn = _conn(db_path)
+        try:
+            seen = _load_seen(conn, scope)
+        finally:
+            conn.close()
+    skipped: dict[str, str] = {}
+    to_read: list[str] = []
+    for key in keys:
+        known = seen.get(key)
+        if versions is not None and known and versions.get(key) == known[0]:
+            skipped[key] = known[1]
+        else:
+            to_read.append(key)
     remote_docs: dict[str, dict] = {}
     errors: list[str] = []
     unread: set[str] = set()
     with ThreadPoolExecutor(max_workers=8) as pool:
-        futures = {key: pool.submit(backend.read_title, key) for key in keys}
+        futures = {key: pool.submit(backend.read_title, key) for key in to_read}
         for key, fut in futures.items():
             try:
                 doc = fut.result()
@@ -437,10 +485,18 @@ def _pull(backend, db_path) -> tuple[int, list[str], dict[str, dict], set[str]]:
                 rows_changed += _merge_doc(conn, doc)
             except Exception as e:
                 errors.append(f"{key}: {type(e).__name__}: {e}")
+                continue
+            version = versions.get(key) if versions is not None else None
+            if version and scope:
+                conn.execute(
+                    "INSERT INTO remote_seen (scope, key, version, data_ts) "
+                    "VALUES (?, ?, ?, ?) ON CONFLICT(scope, key) DO UPDATE SET "
+                    "version = excluded.version, data_ts = excluded.data_ts",
+                    (scope, key, version, doc_data_ts(doc)))
         conn.commit()
     finally:
         conn.close()
-    return rows_changed, errors, remote_docs, unread
+    return rows_changed, errors, remote_docs, unread, skipped
 
 
 def _valid_watch_entries(watch, media_type: str) -> list[dict]:
@@ -641,6 +697,15 @@ def _merge_season_layout(conn: sqlite3.Connection, tmdb_id: int, media_type: str
     return 1
 
 
+def read_counts(result: dict) -> str:
+    """", N read, M unchanged" for a full sync's log line (empty when the
+    pull didn't run): how many remote docs were downloaded, and how many
+    were skipped because they hadn't changed since this PC last read them."""
+    if result.get("read") is None:
+        return ""
+    return f", {result['read']} read, {result.get('skipped', 0)} unchanged"
+
+
 def record_sync_status(db_path, pending_count: int, last_error: str | None) -> None:
     """Write the single sync_status row (last_sync_at = last_push_at = now)."""
     conn = _conn(db_path)
@@ -692,8 +757,9 @@ def sync_all_cloud(backend, db_path) -> dict:
     pulled = 0
     remote_docs: dict[str, dict] = {}
     unread: set[str] = set()
+    skipped: dict[str, str] = {}
     try:
-        pulled, pull_errors, remote_docs, unread = _pull(backend, db_path)
+        pulled, pull_errors, remote_docs, unread, skipped = _pull(backend, db_path)
         errors.extend(pull_errors)
     except Exception as e:
         errors.append(f"pull: {type(e).__name__}: {e}")
@@ -722,7 +788,13 @@ def sync_all_cloud(backend, db_path) -> dict:
         if local_doc is None:
             continue
         remote = remote_docs.get(key)
-        if remote is None or doc_data_ts(local_doc) > doc_data_ts(remote):
+        if remote is not None:
+            remote_ts = doc_data_ts(remote)
+        elif key in skipped:
+            remote_ts = skipped[key]  # unchanged since we read it
+        else:
+            remote_ts = None  # missing on Drive (or corrupt): self-heal
+        if remote_ts is None or doc_data_ts(local_doc) > remote_ts:
             to_push.append((key, local_doc))
 
     pushed = 0
@@ -742,7 +814,8 @@ def sync_all_cloud(backend, db_path) -> dict:
     error = "; ".join(errors) if errors else None
     # Everything that needed pushing was pushed, so nothing is pending.
     record_sync_status(db_path, 0, error)
-    return {"pushed": pushed, "pulled": pulled, "error": error}
+    return {"pushed": pushed, "pulled": pulled, "error": error,
+            "read": len(remote_docs), "skipped": len(skipped)}
 
 
 # One full sync at a time (v0.3.0 item 18). The quit/close sync, Sync now and
@@ -791,6 +864,18 @@ def startup_pull(backend, db_path, timeout: float = 60.0) -> tuple[int, list[str
 # the backend must answer before the frontend gives up, or a quit during a
 # slow loop sync reads as a failure in the log (review 2026-12-08 §6).
 LEAVE_SYNC_WAIT_S = 10.0
+# The whole quit sync, the wait above included: 2 s under the frontend's
+# 15 s for the request itself.
+LEAVE_SYNC_BUDGET_S = 13.0
+# Each Drive request made while closing gives up after this long, with no
+# retry (the full sync allows 15 s and retries a read). A replace needs two
+# requests after its delete, so a title is started only with at least
+# twice this left (DriveBackend.write_title).
+QUIT_HTTP_TIMEOUT_S = 3.0
+# The lifespan's own flush at shutdown: the shell kills the backend 5 s
+# after asking it to stop (GRACEFUL_STOP in lib.rs).
+SHUTDOWN_FLUSH_BUDGET_S = 4.0
+SHUTDOWN_HTTP_TIMEOUT_S = 1.5
 
 
 async def leave_sync(pusher, timeout: float = LEAVE_SYNC_WAIT_S) -> dict:
@@ -807,7 +892,10 @@ async def leave_sync(pusher, timeout: float = LEAVE_SYNC_WAIT_S) -> dict:
     start = time.monotonic()
     got = await asyncio.to_thread(_full_sync_lock.acquire, True, timeout)
     try:
-        pushed = await pusher.flush() if pusher is not None else 0
+        left_s = LEAVE_SYNC_BUDGET_S - (time.monotonic() - start)
+        pushed = (await pusher.flush(budget_s=left_s,
+                                     timeout_s=QUIT_HTTP_TIMEOUT_S)
+                  if pusher is not None else 0)
     finally:
         if got:
             _full_sync_lock.release()
@@ -857,14 +945,18 @@ class ProgressPusher:
     token that expires ~1h, while the pusher lives for the app's lifetime,
     so it must get a fresh backend per push (the factory also refreshes the
     token). A factory that returns None (Drive not connected) makes fire and
-    flush no-ops.
+    flush no-ops. *make_quick_backend(timeout_s)* builds the backend for a
+    flush with a time budget (closing the app): short request timeouts and
+    no retry. Without it, make_backend is used.
     """
     def __init__(
         self, db_path, make_backend: Callable[[], StorageBackend | None],
         delay_s: float = 30.0,
+        make_quick_backend: Callable[[float], StorageBackend | None] | None = None,
     ):
         self._db_path = db_path
         self._make_backend = make_backend
+        self._make_quick_backend = make_quick_backend
         self._delay_s = delay_s
         self._loop = asyncio.get_running_loop()
         self._timers: dict[str, asyncio.TimerHandle] = {}
@@ -906,17 +998,25 @@ class ProgressPusher:
         self._inflight.add(task)
         task.add_done_callback(self._inflight.discard)
 
-    def _push_keys(self, keys: list[str]) -> int:
+    def _push_keys(self, keys: list[str], deadline: float | None = None,
+                   timeout_s: float | None = None) -> int:
         """Push *keys* with one fresh backend; returns how many were written.
 
         Runs in a worker thread, the keys in parallel (the backend's client
         is shared across threads, as in sync_all_cloud). A failure is logged
         and the key kept for the next flush; one bad title must not stop the
         rest. The next full sync also reconciles it.
+
+        With a *deadline* (closing the app) the backend is the quick one
+        (*timeout_s*), and a title whose write can't finish in time isn't
+        started: it stays unsynced, so the next full sync pushes it.
         """
         if not keys:
             return 0
-        backend = self._make_backend()
+        if timeout_s is not None and self._make_quick_backend is not None:
+            backend = self._make_quick_backend(timeout_s)
+        else:
+            backend = self._make_backend()
         if backend is None:
             # Not connected: keep the keys so a flush after reconnecting
             # (or the next full sync) still pushes them.
@@ -924,8 +1024,14 @@ class ProgressPusher:
             return 0
 
         def one(key: str) -> bool:
+            if deadline is not None and time.monotonic() >= deadline:
+                self._unsynced.add(key)
+                return False
             try:
-                written = push_title(backend, self._db_path, key)
+                written = push_title(backend, self._db_path, key, deadline)
+            except WriteSkipped:
+                self._unsynced.add(key)
+                return False
             except Exception as e:
                 log.warning("push %s failed: %s", key, e)
                 self._unsynced.add(key)
@@ -946,18 +1052,33 @@ class ProgressPusher:
     def unsynced(self) -> set[str]:
         return set(self._unsynced)
 
-    async def flush(self) -> int:
+    async def flush(self, budget_s: float | None = None,
+                    timeout_s: float | None = None) -> int:
         """Cancel timers and push all pending keys now, plus any whose
-        earlier push failed (used when leaving the app and on shutdown)."""
+        earlier push failed (used when leaving the app and on shutdown).
+
+        With *budget_s*, everything here (waiting for running pushes
+        included) aims to end within that many seconds: Drive requests give
+        up after *timeout_s*, and a title is only started when its write can
+        finish in time. What isn't pushed stays in unsynced."""
+        deadline = (time.monotonic() + budget_s) if budget_s is not None else None
         for t in list(self._timers.values()):
             t.cancel()
         self._timers.clear()
         keys = sorted(self._pending | self._unsynced)
         self._pending.clear()
         # Pushes already running finish first, so shutdown doesn't cut one
-        # off between Drive's delete and create.
+        # off between Drive's delete and create. With a budget, the wait is
+        # capped: such a push uses the full sync's timeouts.
         if self._inflight:
-            await asyncio.gather(*list(self._inflight), return_exceptions=True)
+            if deadline is None:
+                await asyncio.gather(*list(self._inflight), return_exceptions=True)
+            else:
+                await asyncio.wait(list(self._inflight),
+                                   timeout=max(0.0, deadline - time.monotonic()))
         if not keys:
             return 0
-        return await asyncio.to_thread(self._push_keys, keys)
+        if deadline is not None and time.monotonic() >= deadline:
+            self._unsynced.update(keys)
+            return 0
+        return await asyncio.to_thread(self._push_keys, keys, deadline, timeout_s)

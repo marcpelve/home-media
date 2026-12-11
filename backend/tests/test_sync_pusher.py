@@ -249,7 +249,7 @@ def test_leave_sync_waits_for_a_running_full_sync(tmp_path):
     class P:
         unsynced: set = set()
 
-        async def flush(self):
+        async def flush(self, **kw):
             order.append("flush")
             return 0
 
@@ -281,7 +281,7 @@ def test_leave_sync_answers_before_the_frontend_gives_up():
     class P:
         unsynced: set = set()
 
-        async def flush(self):
+        async def flush(self, **kw):
             return 2
 
     release = threading.Event()
