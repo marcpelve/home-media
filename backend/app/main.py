@@ -271,6 +271,35 @@ async def reject_foreign_origins(request: Request, call_next):
     return await call_next(request)
 
 
+# The Host the request was sent to, checked before anything else. The origin
+# check above can't stop DNS rebinding: a page on evil.example whose DNS
+# name is switched to 127.0.0.1 makes SAME-origin requests, which carry no
+# Origin header on a GET, so it could read watch history or settings
+# status. Such a request still names evil.example in its Host header, and
+# everything that legitimately talks to the backend (the webview, the
+# shell's /shutdown, the Drive OAuth redirect, scripts) uses 127.0.0.1 or
+# localhost. Tests add "testserver", TestClient's default host.
+ALLOWED_HOSTS = {"127.0.0.1", "localhost", "[::1]"}
+
+
+def _host_name(host_header: str) -> str:
+    """The Host header without its port, lowercased ("[::1]:8790" -> "[::1]")."""
+    host = host_header.strip().lower()
+    if host.startswith("["):
+        return host.split("]", 1)[0] + "]"
+    return host.rsplit(":", 1)[0] if ":" in host else host
+
+
+# Registered last, so it runs first (outermost).
+@app.middleware("http")
+async def reject_foreign_hosts(request: Request, call_next):
+    host = request.headers.get("host", "")
+    if _host_name(host) not in ALLOWED_HOSTS:
+        log.warning("refused %s %s for host %r", request.method, request.url.path, host)
+        return JSONResponse({"detail": "host not allowed"}, status_code=400)
+    return await call_next(request)
+
+
 app.include_router(tmdb_router)
 app.include_router(torbox_router)
 app.include_router(sources_router)
