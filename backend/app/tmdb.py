@@ -399,9 +399,14 @@ class TmdbClient:
                    "primary_release_date.lte": today_s}),
             tv({"sort_by": "vote_average.desc", "vote_count.gte": ANIME_TOP_MIN_VOTES}),
             movie({"sort_by": "vote_average.desc", "vote_count.gte": ANIME_TOP_MIN_VOTES}),
+            # Each call fails on its own: one slow or failed request leaves
+            # its row empty instead of failing the whole tab (review
+            # 2026-12-10 §2). _fetch has already logged the failure.
+            return_exceptions=True,
         )
         airing, pop_tv, pop_movie, new_tv, new_movie, top_tv, top_movie = (
-            r.get("results", []) for r in results)
+            [] if isinstance(r, BaseException) else r.get("results", [])
+            for r in results)
         return {
             "airing": airing,
             "popular": {"movie": pop_movie, "tv": pop_tv},
