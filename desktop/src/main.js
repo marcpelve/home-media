@@ -429,16 +429,15 @@ document.getElementById("downloads").addEventListener("click", () => navPush("do
 document.getElementById("settings").addEventListener("click", () => navPush("settings", {}));
 document.getElementById("power").addEventListener("click", exitAndSync);
 
-// ---- service status (TMDB / Torbox / Trakt) --------------------------------
+// ---- service status (TMDB / Torbox / Drive) --------------------------------
 // A lightweight top-bar indicator: a dot per service that needs attention
 // (no key / not signed in). Hovering a dot shows a box explaining how to fix
 // it; "Open Settings" jumps to and highlights the relevant panel. Nothing
-// renders when every service is healthy. Driven by the three /status endpoints
+// renders when every service is healthy. Driven by the /status endpoints
 // (they read the in-app settings table, so no external calls — stays light).
-let svcStatus = null; // { tmdb: bool, torbox: bool, trakt: bool, drive: bool }
-// Trakt is optional (a one-time history import), so its reminder can be
-// dismissed; the choice is stored in the backend settings table.
-let traktDotDismissed = false;
+// Trakt has no dot since v0.4.3: it's only the optional history import
+// (Settings), and Home's recommendations come from TMDB.
+let svcStatus = null; // { tmdb: bool, torbox: bool, drive: bool }
 // The shell's check_for_update result: { version, notes } or null.
 let updateAvailable = null;
 // A PC left on for days still learns about a release (one HTTPS request).
@@ -448,24 +447,18 @@ let updateRecheckTimer = null;
 const SVC_MESSAGES = {
   tmdb: { name: "TMDB", msg: "Not configured. Add your token to enable metadata (trending, posters, titles)." },
   torbox: { name: "Torbox", msg: "Not connected. Add your key to enable debrid downloads." },
-  trakt: { name: "Trakt", msg: "Not signed in. Optional: sign in to import your past watch history.", dismissable: true },
   drive: { name: "Google Drive", msg: "Sign-in expired. Reconnect Drive to resume syncing watch progress between PCs.", panel: "sync-panel" },
 };
 
 async function getServiceStatus() {
-  const [tmdb, torbox, trakt, drive, settings] = await Promise.allSettled([
+  const [tmdb, torbox, drive] = await Promise.allSettled([
     api("/tmdb/status"),
     api("/sources/status"),
-    api("/trakt/status"),
     api("/drive/status"),
-    api("/settings"),
   ]);
-  traktDotDismissed = settings.status === "fulfilled" && !!settings.value.trakt_dot_dismissed;
   svcStatus = {
     tmdb: tmdb.status === "fulfilled" && tmdb.value.configured,
     torbox: torbox.status === "fulfilled" && torbox.value.configured,
-    // A dismissed reminder counts as healthy (no dot).
-    trakt: (trakt.status === "fulfilled" && trakt.value.authenticated) || traktDotDismissed,
     // Drive is optional: no dot when it was never connected, only when a
     // connected sign-in has died (otherwise sync just quietly stops).
     drive: !(drive.status === "fulfilled" && drive.value.needs_reconnect),
@@ -482,7 +475,7 @@ function renderServiceStatus() {
   if (!wrap) return;
   wrap.innerHTML = "";
   if (!svcStatus) { paintSettingsFlags(); return; }
-  for (const key of ["tmdb", "torbox", "trakt", "drive"]) {
+  for (const key of ["tmdb", "torbox", "drive"]) {
     if (svcStatus[key]) continue; // healthy -> no dot
     const m = SVC_MESSAGES[key];
     const dot = el("span", "svc-dot");
@@ -491,8 +484,7 @@ function renderServiceStatus() {
     tip.innerHTML =
       "<strong>" + m.name + "</strong>" +
       '<span class="svc-msg">' + m.msg + "</span>" +
-      '<button class="svc-fix" data-panel="' + (m.panel || key + "-panel") + '">Open Settings</button>' +
-      (m.dismissable ? '<button class="svc-dismiss" data-svc="' + key + '">Don\'t use ' + m.name + '</button>' : "");
+      '<button class="svc-fix" data-panel="' + (m.panel || key + "-panel") + '">Open Settings</button>';
     dot.appendChild(tip);
     wrap.appendChild(dot);
   }
@@ -538,27 +530,11 @@ async function checkForUpdateOnStartup() {
   }
 }
 
-// One-time delegated handler: "Open Settings" / "Don't use ..." from any status dot.
+// One-time delegated handler: "Open Settings" from any status dot.
 document.getElementById("svc-status").addEventListener("click", (e) => {
   const b = e.target.closest(".svc-fix");
-  if (b) { openSettingsFor(b.dataset.panel); return; }
-  const d = e.target.closest(".svc-dismiss");
-  if (d && d.dataset.svc === "trakt") setTraktDotDismissed(true);
+  if (b) openSettingsFor(b.dataset.panel);
 });
-
-// Persist the Trakt reminder choice, then redraw the dots (and the Trakt
-// panel, if Settings is open).
-async function setTraktDotDismissed(dismissed) {
-  try {
-    await api("/settings", { method: "PUT", headers: { "Content-Type": "application/json" },
-                             body: JSON.stringify({ trakt_dot_dismissed: dismissed ? "1" : "" }) });
-  } catch (e) {
-    console.warn("could not save the Trakt reminder setting", e);
-    return;
-  }
-  await refreshSvcStatus();
-  if (document.getElementById("trakt-panel")) loadTraktStatus();
-}
 
 function openSettingsFor(panelId) {
   const cat = settingsCatOf(panelId);
@@ -817,15 +793,6 @@ function catTabsEl(screen, cat, sub, onPick) {
   return wrap;
 }
 
-function normRec(it, type) {
-  return {
-    id: it.id,
-    title: it.title || "",
-    type,
-    poster_path: it.poster_path,
-  };
-}
-
 function tmdbItems(movie, tv) {
   return [
     ...(movie || []).map((it) => normTmdb(it, "movie")),
@@ -852,6 +819,24 @@ function continueItems(watch) {
   }));
 }
 
+// Home's last two rows (GET /tmdb/recommendations, v0.4.3): TMDB's
+// recommendations for what was watched here. "Because You Watched" is the
+// very last row. Items are TMDB list results, so normTmdb types them and
+// tags anime; opts.recs marks them for the Anime tab.
+function recommendationRows(recs) {
+  const items = (list) => (list || [])
+    .filter((it) => it.media_type === "movie" || it.media_type === "tv")
+    .map((it) => normTmdb(it, it.media_type))
+    .filter((it) => it.poster_path);
+  const out = [["Recommended for You", items(recs.for_you), { recs: true }]];
+  const b = recs.because;
+  if (b && b.seed) {
+    const name = b.seed.title ? "Because You Watched " + b.seed.title : "Because You Watched";
+    out.push([name, items(b.items), { recs: true }]);
+  }
+  return out;
+}
+
 function buildHomeRows(watch, popular, trending, latest, recs) {
   const rows = [];
   if (watch.status === "fulfilled") {
@@ -866,11 +851,8 @@ function buildHomeRows(watch, popular, trending, latest, recs) {
   if (latest.status === "fulfilled") {
     rows.push(["Latest Releases", tmdbItems(latest.value.movie, latest.value.tv)]);
   }
-  if (recs.status === "fulfilled") {
-    rows.push(["Because You Watched", [
-      ...(recs.value.movie || []).map((it) => normRec(it, "movie")),
-      ...(recs.value.show || []).map((it) => normRec(it, "tv")),
-    ].filter((it) => it.poster_path)]);
+  if (recs.status === "fulfilled" && recs.value) {
+    rows.push(...recommendationRows(recs.value));
   }
   return rows;
 }
@@ -892,14 +874,16 @@ function animeHomeRows(rows, anime) {
     .filter((it) => it.poster_path);
   const both = (pair) => [...asAnime(pair && pair.tv, "tv"), ...asAnime(pair && pair.movie, "movie")];
   const out = [];
-  // Continue Watching (the anime in it) comes from the home rows; "Because
-  // You Watched" has no genre data, so it isn't here.
+  // Continue Watching and the recommendation rows come from the home rows;
+  // renderHomeRows keeps only their anime. The recommendations stay last,
+  // as on All.
   const cw = rows.find(([title]) => title === "Continue Watching");
   if (cw) out.push(cw);
   out.push(["Airing This Week", asAnime(anime.airing, "tv")]);
   out.push(["Popular Anime", both(anime.popular)]);
   out.push(["New Anime", both(anime.new)]);
   out.push(["Top Rated Anime", both(anime.top)]);
+  out.push(...rows.filter(([, , opts]) => opts && opts.recs));
   return out;
 }
 
@@ -984,7 +968,7 @@ async function renderHome(category, sub) {
   }
   sub = sub || "all";
   app.innerHTML = "";
-  // The five status checks run alongside the rows but don't hold them up:
+  // The status checks run alongside the rows but don't hold them up:
   // the dots and the missing-key note fill in when they answer.
   const statusP = getServiceStatus();
   // Home is drawn afresh: the Anime rows are asked again too (the backend's
@@ -999,7 +983,7 @@ async function renderHome(category, sub) {
     api("/tmdb/popular"),
     api("/tmdb/home"),
     api("/tmdb/latest"),
-    api("/trakt/recommendations"),
+    api("/tmdb/recommendations"),
   ]);
   await animeP;
   const rows = buildHomeRows(watch, popular, trending, latest, recs);
@@ -2990,7 +2974,7 @@ const SETTINGS = [
   ] },
 ];
 // Which category a top-bar problem dot belongs to.
-const CAT_SVC = { tmdb: "accounts", torbox: "accounts", trakt: "accounts", drive: "accounts" };
+const CAT_SVC = { tmdb: "accounts", torbox: "accounts", drive: "accounts" };
 // The category last open, for this session ("s" and the gear reopen it).
 let lastSettingsCat = "playback";
 // One GET /config per category view: Storage has two panels that read it,
@@ -3605,22 +3589,12 @@ async function loadTraktStatus() {
     const b = document.getElementById("trakt-sync");
     if (b) b.addEventListener("click", doTraktSync);
   } else {
-    let dismissed = false;
-    try { dismissed = !!(await api("/settings")).trakt_dot_dismissed; } catch (e) { /* keep default */ }
     panel.innerHTML = '<h2>Trakt</h2>' +
-      '<p class="muted">Not connected. Sign in to import your Trakt watch history one time.</p>' +
+      '<p class="muted">Optional. Sign in to import your Trakt watch history one time.</p>' +
       '<button class="btn" id="trakt-signin">Sign in with Trakt</button>' +
-      (dismissed
-        ? '<p class="muted">The top-bar reminder is hidden.</p>' +
-          '<button class="btn btn-ghost" id="trakt-remind">Show the Trakt reminder again</button>'
-        : '<button class="btn btn-ghost" id="trakt-dismiss">Don\'t use Trakt (hide the reminder)</button>') +
       '<div class="trakt-auth-flow" id="trakt-auth-flow"></div>';
     const b = document.getElementById("trakt-signin");
     if (b) b.addEventListener("click", startTraktAuth);
-    const r = document.getElementById("trakt-remind");
-    if (r) r.addEventListener("click", () => setTraktDotDismissed(false));
-    const x = document.getElementById("trakt-dismiss");
-    if (x) x.addEventListener("click", () => setTraktDotDismissed(true));
   }
 }
 

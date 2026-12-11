@@ -1,0 +1,231 @@
+"""GET /tmdb/recommendations (v0.4.3): Home's "Recommended for You" and
+"Because You Watched" rows, from TMDB's recommendations for the titles
+watched here (app/recommendations.py).
+
+TMDB results below have the list-result shape captured from the dev PC's
+tmdb_cache (discover rows, 2026-12-10: adult, backdrop_path, genre_ids, id,
+origin_country, original_language, original_name/title, overview,
+popularity, poster_path, first_air_date/release_date, name/title,
+vote_average, vote_count), plus media_type as TMDB's recommendations add it.
+Titles and ids are real TMDB ones.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+import httpx
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app.db import init_db
+from app.routers.tmdb import router as tmdb_router
+from app.tmdb import TTL_RECOMMENDATIONS, TmdbClient
+
+
+def _tv(tmdb_id, name, genres, lang="en", country="US", popularity=50.0):
+    return {"adult": False, "backdrop_path": f"/b{tmdb_id}.jpg", "genre_ids": genres,
+            "id": tmdb_id, "origin_country": [country], "original_language": lang,
+            "original_name": name, "overview": "", "popularity": popularity,
+            "poster_path": f"/p{tmdb_id}.jpg", "first_air_date": "2020-01-01",
+            "name": name, "vote_average": 8.0, "vote_count": 1000, "media_type": "tv"}
+
+
+def _movie(tmdb_id, title, genres, lang="en", popularity=50.0):
+    return {"adult": False, "backdrop_path": f"/b{tmdb_id}.jpg", "genre_ids": genres,
+            "id": tmdb_id, "original_language": lang, "original_title": title,
+            "overview": "", "popularity": popularity, "poster_path": f"/p{tmdb_id}.jpg",
+            "release_date": "2020-01-01", "title": title, "video": False,
+            "vote_average": 8.0, "vote_count": 1000, "media_type": "movie"}
+
+
+BETTER_CALL_SAUL = _tv(60059, "Better Call Saul", [80, 18])
+OZARK = _tv(69740, "Ozark", [80, 18])
+NARCOS = _tv(63351, "Narcos", [80, 18])
+SEVERANCE = _tv(95396, "Severance", [18, 9648, 10765])
+NINE_ONE_ONE = _tv(75219, "9-1-1", [18, 80])
+CHICAGO_PD = _tv(58841, "Chicago P.D.", [80, 18])
+DEMON_SLAYER = _tv(85937, "Demon Slayer: Kimetsu no Yaiba", [16, 10759, 10765],
+                   lang="ja", country="JP")
+WEATHERING = _movie(568160, "Weathering with You", [16, 10749, 14], lang="ja")
+SPIRITED_AWAY = _movie(129, "Spirited Away", [16, 10751, 14], lang="ja")
+SUZUME = _movie(916224, "Suzume", [16, 12, 14], lang="ja")
+A_SILENT_VOICE = _movie(378064, "A Silent Voice: The Movie", [16, 18, 10749], lang="ja")
+BREAKING_BAD_TV = _tv(1396, "Breaking Bad", [18, 80])
+
+# Seeds' recommendations. Better Call Saul is recommended by two seeds, so
+# it leads "Recommended for You".
+RECS = {
+    "/tv/1396/recommendations": [BETTER_CALL_SAUL, OZARK, NARCOS, SEVERANCE],
+    "/tv/79744/recommendations": [NINE_ONE_ONE, CHICAGO_PD, BETTER_CALL_SAUL],
+    "/movie/372058/recommendations": [WEATHERING, SPIRITED_AWAY, SUZUME,
+                                      A_SILENT_VOICE, DEMON_SLAYER, BREAKING_BAD_TV],
+}
+
+
+def _db(tmp_path: Path) -> str:
+    db_path = str(tmp_path / "recs.db")
+    init_db(db_path)
+    conn = sqlite3.connect(db_path)
+    conn.executemany("INSERT INTO titles (tmdb_id, type, title) VALUES (?, ?, ?)", [
+        (1396, "tv", "Breaking Bad"),
+        (79744, "tv", "The Rookie"),
+        (372058, "movie", "Your Name."),
+        (95396, "tv", "Severance"),
+    ])
+    rows = [
+        # Breaking Bad: a Trakt import, finished long ago; updated_at is the
+        # import time and must not make it the latest.
+        (1396, "tv", 1, 1, 2700000, 2700000, 1, "2026-12-01 20:00:00", "2026-12-10 09:00:00"),
+        # The Rookie: an episode in progress, watched on 12-05.
+        (79744, "tv", 6, 3, 1200000, 2600000, 0, None, "2026-12-05 21:00:00"),
+        # Your Name.: finished on 12-08, the most recent watch.
+        (372058, "movie", None, None, 6400000, 6400000, 1, "2026-12-08 22:00:00", "2026-12-08 22:00:00"),
+        # Severance: unmarked (no progress, not completed). Not a seed, but
+        # you have touched it, so it isn't recommended either.
+        (95396, "tv", 1, 1, 0, 0, 0, None, "2026-12-09 10:00:00"),
+    ]
+    conn.executemany(
+        "INSERT INTO watch_progress (title_id, type, season, episode, position_ms, "
+        "duration_ms, completed, completed_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)", rows)
+    # Narcos was removed from Continue Watching (hidden): never recommended.
+    conn.execute("INSERT INTO continue_hidden (title_id, type, hidden_at) "
+                 "VALUES (63351, 'tv', '2026-12-02 10:00:00')")
+    conn.commit()
+    conn.close()
+    return db_path
+
+
+def _app(db_path: str, recs: dict, calls: list, fail: set[str] = frozenset()):
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = str(request.url.path).removeprefix("/3")
+        calls.append(path)
+        if path in fail:
+            return httpx.Response(503, json={"status_message": "Service unavailable"})
+        if path in recs:
+            return httpx.Response(200, json={"page": 1, "results": recs[path],
+                                             "total_pages": 1, "total_results": len(recs[path])})
+        return httpx.Response(404, json={"status_message": "Not found"})
+
+    http = httpx.AsyncClient(base_url="https://api.themoviedb.org/3",
+                             transport=httpx.MockTransport(handler))
+    app = FastAPI()
+    app.state.db_path = db_path
+    app.state.tmdb_client = TmdbClient(token="t", db_path=db_path, client=http)
+    app.include_router(tmdb_router)
+    return app
+
+
+def _ids(items):
+    return [(it["id"], it["media_type"]) for it in items]
+
+
+def test_rows_from_watch_history(tmp_path: Path):
+    db_path = _db(tmp_path)
+    calls: list[str] = []
+    with TestClient(_app(db_path, RECS, calls)) as tc:
+        resp = tc.get("/tmdb/recommendations")
+    assert resp.status_code == 200
+    data = resp.json()
+
+    # The most recent watch is Your Name. (completed_at 12-08), not
+    # Breaking Bad (whose updated_at is the 12-10 import stamp).
+    assert data["because"]["seed"] == {"id": 372058, "type": "movie", "title": "Your Name."}
+
+    for_you = _ids(data["for_you"])
+    # Recommended by two seeds: first.
+    assert for_you[0] == (60059, "tv")
+    # Watched (Breaking Bad, Severance) or hidden (Narcos): left out.
+    for skipped in [(1396, "tv"), (95396, "tv"), (63351, "tv")]:
+        assert skipped not in for_you
+    assert len(for_you) == len(set(for_you))
+
+    # "Because You Watched" holds Your Name.'s picks; none of them repeats a
+    # "Recommended for You" card unless that would leave under 4. Here all
+    # of them are already in "Recommended for You", so the row keeps them.
+    because = _ids(data["because"]["items"])
+    assert because == [(568160, "movie"), (129, "movie"), (916224, "movie"),
+                       (378064, "movie"), (85937, "tv")]
+    # The anime pick keeps what the frontend needs to tag it.
+    ds = data["because"]["items"][-1]
+    assert ds["genre_ids"][0] == 16 and ds["original_language"] == "ja"
+
+    # One request per seed; the unmarked title isn't a seed.
+    assert sorted(calls) == sorted(RECS)
+
+
+def test_because_row_skips_what_for_you_shows(tmp_path: Path):
+    """With enough of its own picks, the last row repeats nothing above it."""
+    db_path = _db(tmp_path)
+    recs = dict(RECS)
+    # Only Your Name. recommends these, so they're near the end of "For You"
+    # with a 20-item cap of 30 candidates: some are left for the last row.
+    extra = [_movie(10000 + i, f"Film {i}", [18]) for i in range(30)]
+    recs["/tv/1396/recommendations"] = extra[:15] + RECS["/tv/1396/recommendations"]
+    recs["/tv/79744/recommendations"] = extra[15:] + RECS["/tv/79744/recommendations"]
+    recs["/movie/372058/recommendations"] = RECS["/movie/372058/recommendations"] + [
+        _movie(20000 + i, f"Anime film {i}", [16], lang="ja") for i in range(6)]
+    calls: list[str] = []
+    with TestClient(_app(db_path, recs, calls)) as tc:
+        data = tc.get("/tmdb/recommendations").json()
+    for_you = set(_ids(data["for_you"]))
+    because = _ids(data["because"]["items"])
+    assert len(data["for_you"]) == 20
+    assert len(because) >= 4
+    assert not (set(because) & for_you)
+
+
+def test_one_failed_seed_drops_only_its_picks(tmp_path: Path):
+    db_path = _db(tmp_path)
+    calls: list[str] = []
+    with TestClient(_app(db_path, RECS, calls, fail={"/tv/79744/recommendations"})) as tc:
+        resp = tc.get("/tmdb/recommendations")
+    assert resp.status_code == 200
+    for_you = _ids(resp.json()["for_you"])
+    assert (75219, "tv") not in for_you  # The Rookie's pick
+    assert (69740, "tv") in for_you       # Breaking Bad's still there
+
+
+def test_recommendations_are_cached_for_a_day(tmp_path: Path):
+    db_path = _db(tmp_path)
+    calls: list[str] = []
+    with TestClient(_app(db_path, RECS, calls)) as tc:
+        tc.get("/tmdb/recommendations")
+        first = len(calls)
+        tc.get("/tmdb/recommendations")
+    assert first == 3 and len(calls) == 3
+    conn = sqlite3.connect(db_path)
+    ttls = {r[0]: r[1] for r in conn.execute(
+        "SELECT path, ttl_seconds FROM tmdb_cache WHERE path LIKE '%recommendations'")}
+    conn.close()
+    assert ttls == {"tv/1396/recommendations": TTL_RECOMMENDATIONS,
+                    "tv/79744/recommendations": TTL_RECOMMENDATIONS,
+                    "movie/372058/recommendations": TTL_RECOMMENDATIONS}
+    assert TTL_RECOMMENDATIONS == 86_400
+
+
+def test_one_title_watched_gives_only_the_because_row(tmp_path: Path):
+    db_path = str(tmp_path / "one.db")
+    init_db(db_path)
+    conn = sqlite3.connect(db_path)
+    conn.execute("INSERT INTO titles (tmdb_id, type, title) VALUES (372058, 'movie', 'Your Name.')")
+    conn.execute("INSERT INTO watch_progress (title_id, type, position_ms, duration_ms, "
+                 "completed, completed_at, updated_at) VALUES "
+                 "(372058, 'movie', 600000, 6400000, 0, NULL, '2026-12-08 22:00:00')")
+    conn.commit()
+    conn.close()
+    with TestClient(_app(db_path, RECS, [])) as tc:
+        data = tc.get("/tmdb/recommendations").json()
+    assert data["for_you"] == []
+    assert data["because"]["seed"]["title"] == "Your Name."
+    assert len(data["because"]["items"]) == 6
+
+
+def test_nothing_watched_gives_no_rows(tmp_path: Path):
+    db_path = str(tmp_path / "none.db")
+    init_db(db_path)
+    calls: list[str] = []
+    with TestClient(_app(db_path, RECS, calls)) as tc:
+        assert tc.get("/tmdb/recommendations").json() == {"for_you": [], "because": None}
+    assert calls == []

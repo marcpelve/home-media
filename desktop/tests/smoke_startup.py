@@ -31,7 +31,7 @@ window.__TAURI_INTERNALS__ = {
 };
 """
 
-STATUS_PATHS = {"/tmdb/status", "/sources/status", "/trakt/status", "/drive/status"}
+STATUS_PATHS = {"/tmdb/status", "/sources/status", "/drive/status"}
 POPULAR = {"movie": [{"id": 1, "title": "Film", "poster_path": "/p.jpg"}], "tv": []}
 WATCHED = {"items": [{"title_id": 5, "title": "Synced Show", "type": "tv", "poster": None,
                       "position_ms": 60000, "duration_ms": 2700000, "completed": False,
@@ -83,8 +83,8 @@ class Fake:
             return r.fulfill(json=POPULAR if path == "/tmdb/popular" else {"movie": [], "tv": []})
         if path == "/tmdb/home":
             return r.fulfill(json={"results": []})
-        if path == "/trakt/recommendations":
-            return r.fulfill(json={"movie": [], "show": []})
+        if path == "/tmdb/recommendations":
+            return r.fulfill(json={"for_you": [], "because": None})
         if path == "/downloads":
             return r.fulfill(json={"downloads": []})
         return r.fulfill(json={})
