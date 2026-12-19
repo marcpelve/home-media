@@ -120,39 +120,77 @@ COUNTERS = ("frame-drop-count", "vo-delayed-frame-count")
 
 
 class FallbackWatch:
-    """Switch a low spec file to video-sync=audio when frames come late.
+    """Switch a low spec file to video-sync=audio when frames keep coming late.
 
-    Fed the late-frame total on every watcher poll. The first GRACE_S after
-    it starts don't count (loading and the first seconds drop a few frames
-    anyway), then LIMIT late frames within WINDOW_S switch timing once for
-    the rest of the file. One late frame a minute isn't worth it; a GPU
-    that can't keep up runs past LIMIT within seconds.
+    Fed mpv's late-frame total on every watcher poll (every 2 s), with
+    whether it's paused and the position. A GPU that can't keep up is late
+    on nearly every poll; a one-off hitch isn't, so it takes both:
+    - late frames in BAD_POLLS of the last WINDOW_POLLS polls (~16 s), and
+    - MIN_LATE late frames in that window.
+    The user's point (2026-12-19): the renderer switch, unpausing and
+    seeking can each cause a hitch that corrects itself straight away, so
+    none of those may count. The first GRACE_S of the file are ignored,
+    nothing counts while paused, and after an unpause or a seek the next
+    SETTLE_S are ignored and the window starts over.
     """
 
     GRACE_S = 15.0
-    WINDOW_S = 30.0
-    LIMIT = 6
+    SETTLE_S = 5.0
+    WINDOW_POLLS = 8
+    BAD_POLLS = 5
+    MIN_LATE = 15
+    # A position change this far from the time that passed is a seek.
+    SEEK_JUMP_S = 3.0
 
     def __init__(self, now=time.monotonic):
         self._now = now
-        self._start = now()
-        self._samples: list[tuple[float, int]] = []
+        self._quiet_until = now() + self.GRACE_S
+        self._deltas: list[int] = []
+        self._prev_late: int | None = None
+        self._paused = False
+        self._last: tuple[float, float] | None = None  # (clock, position)
         self.done = False
 
-    def update(self, late_total: int) -> bool:
+    def _restart(self, t: float) -> None:
+        self._quiet_until = max(self._quiet_until, t + self.SETTLE_S)
+        self._deltas.clear()
+        self._prev_late = None
+
+    def update(self, late_total: int, paused: bool = False,
+               time_pos: float | None = None) -> bool:
         """True once, when it's time to fall back."""
         if self.done:
             return False
         t = self._now()
-        if t - self._start < self.GRACE_S:
+        if paused:
+            self._paused, self._last = True, None
+            self._deltas.clear()
+            self._prev_late = None
             return False
-        self._samples.append((t, late_total))
-        while self._samples and t - self._samples[0][0] > self.WINDOW_S:
-            self._samples.pop(0)
-        if late_total - self._samples[0][1] >= self.LIMIT:
+        if self._paused:  # just unpaused
+            self._paused = False
+            self._restart(t)
+        if time_pos is not None and self._last is not None:
+            last_t, last_pos = self._last
+            if abs((time_pos - last_pos) - (t - last_t)) > self.SEEK_JUMP_S:
+                self._restart(t)
+        self._last = (t, time_pos) if time_pos is not None else None
+        if t < self._quiet_until or self._prev_late is None:
+            self._prev_late = late_total
+            return False
+        delta = max(0, late_total - self._prev_late)
+        self._prev_late = late_total
+        self._deltas.append(delta)
+        del self._deltas[:-self.WINDOW_POLLS]
+        bad = sum(1 for d in self._deltas if d > 0)
+        if bad >= self.BAD_POLLS and sum(self._deltas) >= self.MIN_LATE:
             self.done = True
             return True
         return False
+
+    def summary(self) -> str:
+        return (f"{sum(self._deltas)} late frames in {len(self._deltas)} checks "
+                f"({sum(1 for d in self._deltas if d > 0)} with late frames)")
 
 
 def late_frames(client) -> int | None:

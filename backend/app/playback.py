@@ -222,7 +222,7 @@ class PlaybackWatcher:
                              error="Couldn't play this file")
             return
         self._check_hdr()
-        self._check_late_frames()
+        self._check_late_frames(st)
         self._check_subs()
         paused = bool(st.get("pause"))
         if paused and not self._paused:
@@ -285,17 +285,18 @@ class PlaybackWatcher:
                 self._client, self._hdr, transfer, display, switched):
             self._fallback = hdr_lowspec.FallbackWatch()
 
-    def _check_late_frames(self) -> None:
+    def _check_late_frames(self, st: dict) -> None:
         """Low spec only: fall back to video-sync=audio for the rest of the
-        file once frames keep coming late (hdr_lowspec.FallbackWatch). Two
-        property reads per poll, and only while low spec is on."""
+        file once frames keep coming late (hdr_lowspec.FallbackWatch, which
+        ignores pauses, seeks and the start). Two property reads per poll,
+        and only while low spec is on."""
         fb = self._fallback
         if fb is None or fb.done:
             return
         late = hdr_lowspec.late_frames(self._client)
-        if late is not None and fb.update(late):
-            hdr_lowspec.fall_back(self._client, f"{fb.LIMIT}+ late frames within "
-                                                f"{fb.WINDOW_S:.0f} s")
+        if late is not None and fb.update(late, paused=bool(st.get("pause")),
+                                          time_pos=st.get("time_pos")):
+            hdr_lowspec.fall_back(self._client, fb.summary())
 
     def _was_watched(self, session: PlaybackSession) -> bool:
         try:

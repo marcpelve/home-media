@@ -183,8 +183,10 @@ twice).
   Low spec, an HDR video whose screen stays SDR gets `vo=gpu` + the fast
   profile while /play still has it paused; the playback mode's own timing
   (display-resample + interpolation) stays, and the watcher falls back to
-  `video-sync=audio` if 6+ frames come late within 30 s. mpv is restarted
-  before the next file. Dolby Vision profile 5 / 10 (no HDR10 base) keeps
+  `video-sync=audio` when frames keep coming late: late frames in 5 of
+  the last 8 polls (~16 s) and 15+ in total. The first 15 s, pauses, and
+  5 s after an unpause or a seek don't count (the user: unpausing can
+  hitch once, then plays smoothly). mpv is restarted before the next file. Dolby Vision profile 5 / 10 (no HDR10 base) keeps
   gpu-next: vo=gpu doesn't reshape and shows those green/purple.
 - **Not explained yet:** highlights flashed inverted for a frame or two,
   once, while many options were stacked; it didn't come back in the

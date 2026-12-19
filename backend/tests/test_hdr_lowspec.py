@@ -272,37 +272,97 @@ class Clock:
         return self.t
 
 
-def test_fallback_ignores_the_first_seconds():
-    clock = Clock()
-    fb = hdr_lowspec.FallbackWatch(now=clock)
-    for late in (0, 10, 40):  # loading drops frames; not counted
-        clock.t += 4
-        assert not fb.update(late)
+class Feed:
+    """Drives a FallbackWatch like the watcher: one poll every 2 s, the
+    position moving with the clock unless paused or seeked."""
+
+    def __init__(self):
+        self.clock = Clock()
+        self.fb = hdr_lowspec.FallbackWatch(now=self.clock)
+        self.late = 0
+        self.pos = 100.0
+
+    def poll(self, new_late=0, paused=False, seek_to=None):
+        self.clock.t += 2
+        if seek_to is not None:
+            self.pos = seek_to
+        elif not paused:
+            self.pos += 2
+        self.late += new_late
+        return self.fb.update(self.late, paused=paused, time_pos=self.pos)
+
+    def past_grace(self):
+        while self.clock.t < self.fb.GRACE_S:
+            assert not self.poll()
+
+
+def test_fallback_ignores_the_start_and_the_renderer_switch():
+    f = Feed()
+    assert not any(f.poll(30) for _ in range(7))  # 14 s of start-up drops
 
 
 def test_fallback_when_frames_keep_coming_late():
-    clock = Clock()
-    fb = hdr_lowspec.FallbackWatch(now=clock)
-    clock.t = fb.GRACE_S
-    fired = []
-    for late in (3, 4, 6, 8, 10):
-        clock.t += 2
-        fired.append(fb.update(late))
-    assert fired == [False, False, False, False, True]
-    clock.t += 2
-    assert not fb.update(100) and fb.done  # once only
+    """A GPU that can't keep up: late frames on every poll."""
+    f = Feed()
+    f.past_grace()
+    fired = [f.poll(3) for _ in range(6)]
+    assert fired == [False, False, False, False, True, False]
+    assert f.fb.done and "15 late frames" in f.fb.summary()
+    assert not f.poll(50)  # once only
 
 
-def test_no_fallback_for_an_occasional_late_frame():
-    clock = Clock()
-    fb = hdr_lowspec.FallbackWatch(now=clock)
-    clock.t = fb.GRACE_S
-    late = 0
-    for i in range(60):  # 4 minutes, one late frame every 20 s
-        clock.t += 4
-        if i % 5 == 0:
-            late += 1
-        assert not fb.update(late)
+def test_one_burst_is_not_enough():
+    """A single hitch, however big, is one poll with late frames."""
+    f = Feed()
+    f.past_grace()
+    assert not f.poll(40)
+    assert not any(f.poll() for _ in range(20))
+
+
+def test_a_few_scattered_late_frames_are_not_enough():
+    f = Feed()
+    f.past_grace()
+    for i in range(120):  # 4 minutes, a late frame every 10 s
+        assert not f.poll(1 if i % 5 == 0 else 0)
+
+
+def test_late_on_most_polls_but_only_a_few_frames_is_not_enough():
+    f = Feed()
+    f.past_grace()
+    assert not any(f.poll(1) for _ in range(8))  # 8 late in 16 s: under MIN_LATE
+
+
+def test_pausing_and_unpausing_doesnt_count():
+    """The user's point: unpausing can hitch, then plays smoothly."""
+    f = Feed()
+    f.past_grace()
+    assert not f.poll(2)
+    assert not any(f.poll(5, paused=True) for _ in range(5))  # paused
+    assert not f.poll(20)  # the hitch on unpausing
+    assert not f.poll(4)   # still settling
+    assert not any(f.poll() for _ in range(10))  # and then smooth
+    assert not f.fb.done
+
+
+def test_after_a_pause_a_gpu_that_cant_keep_up_still_falls_back():
+    f = Feed()
+    f.past_grace()
+    f.poll(paused=True)
+    f.poll(20)  # settling
+    f.poll(20)
+    fired = [f.poll(4) for _ in range(6)]
+    assert True in fired
+
+
+def test_a_seek_doesnt_count():
+    f = Feed()
+    f.past_grace()
+    assert not f.poll(3)
+    assert not f.poll(3)
+    assert not f.poll(25, seek_to=1800.0)  # jumped ahead: the window starts over
+    assert not f.poll(5)                   # settling
+    assert not any(f.poll() for _ in range(10))
+    assert not f.fb.done
 
 
 def test_late_frames_sums_drops_and_delayed():
@@ -342,13 +402,17 @@ def test_watcher_falls_back_to_audio_sync_when_frames_are_late(tmp_path, monkeyp
     w = PlaybackWatcher(mpv, db, poll_s=3600, hdr=LowSpecSwitcher(can=False))
     s = PlaybackSession(title_id=1, type="movie")
     w.start(s, hdr_checked=True, low_spec=True, low_spec_applied=True)
+    _tick(w, s, 2)
+    mpv.props["frame-drop-count"] = 30  # one burst: not enough
     _tick(w, s)
     assert ("set", "video-sync", "audio") not in mpv.calls
-    mpv.props["frame-drop-count"] = 7
-    _tick(w, s)
+    for _ in range(5):                  # late on every poll: falls back
+        mpv.props["frame-drop-count"] += 4
+        _tick(w, s)
     assert mpv.calls.count(("set", "video-sync", "audio")) == 1
-    mpv.props["frame-drop-count"] = 30
-    _tick(w, s, 3)
+    for _ in range(5):
+        mpv.props["frame-drop-count"] += 10
+        _tick(w, s)
     assert mpv.calls.count(("set", "video-sync", "audio")) == 1  # once
     w.end()
 
