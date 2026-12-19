@@ -40,6 +40,9 @@ _WHITELIST = {
     "prefer_original_audio",
     # "1"/"": switch the display to HDR for HDR videos (item 11, app/hdr.py).
     "hdr_auto_switch",
+    # "quality"/"low_spec": an HDR video on a screen left in SDR
+    # (v0.4.3, app/hdr_lowspec.py).
+    "hdr_sdr_mode",
 }
 
 
@@ -60,6 +63,7 @@ DEFAULTS = {
     "sub_lang": "en",
     "prefer_original_audio": "1",
     "hdr_auto_switch": "1",
+    "hdr_sdr_mode": "quality",
 }
 _CHOICES = {
     "play_button": PLAY_BUTTON,
@@ -68,6 +72,7 @@ _CHOICES = {
     "sub_lang": LANGUAGE_CODES,
     "prefer_original_audio": {"1", ""},
     "hdr_auto_switch": {"1", ""},
+    "hdr_sdr_mode": {"quality", "low_spec"},
 }
 
 
@@ -169,6 +174,7 @@ def view(db_path: str, pusher=None) -> dict:
         "sub_lang": choice(settings, "sub_lang"),
         "prefer_original_audio": choice(settings, "prefer_original_audio") == "1",
         "hdr_auto_switch": choice(settings, "hdr_auto_switch") == "1",
+        "hdr_sdr_mode": choice(settings, "hdr_sdr_mode"),
         "languages": [{"code": c, "name": n} for c, n in LANGUAGES],
         "sync": {
             "last_sync": last_sync,

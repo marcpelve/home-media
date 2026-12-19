@@ -94,8 +94,10 @@ class FakeWatcher:
     def end(self, save=True):
         pass
 
-    def start(self, session, hdr_checked=False, slang=None, display=None):
+    def start(self, session, hdr_checked=False, slang=None, display=None,
+              low_spec=False, low_spec_applied=False):
         self.started.append((session, hdr_checked))
+        self.low_spec = (low_spec, low_spec_applied)
 
     def state(self):
         return {"playing": True}

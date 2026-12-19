@@ -144,7 +144,7 @@ def main():
         check("focus on the rail", focused(page) == "cat:playback", focused(page))
         check("Playback shows its sections", page.locator("#playback-panel .mode-list .btn").count() == 2
               and page.locator("#playbutton-panel .btn").count() == 4
-              and page.locator("#hdr-panel .btn").count() == 2)
+              and page.locator("#hdr-panel .btn").count() == 4)
         check("Playback doesn't walk /config", not any(g.startswith("/config") for g in gets),
               [g for g in gets if g.startswith("/config")])
         check("Playback doesn't load the account panels",
@@ -286,11 +286,28 @@ def main():
         page.wait_for_timeout(300)
         check("fallback saves play_fallback=next",
               page._puts[-2:] == [{"play_button": "top"}, {"play_fallback": "next"}], page._puts)
-        hdr_on = page.eval_on_selector_all("#hdr-panel .btn:not(.btn-ghost)", "els => els.map(e => e.textContent)")
+        hdr_on = page.eval_on_selector_all("#hdr-panel > :not(.set-sub) .btn:not(.btn-ghost)",
+                                           "els => els.map(e => e.textContent)")
         check("HDR switching defaults to on", hdr_on == ["Switch to HDR for HDR videos"], hdr_on)
         page.click("#hdr-panel .btn:has-text('Leave the display')")
         page.wait_for_timeout(300)
         check("HDR off saves hdr_auto_switch=''", page._puts[-1:] == [{"hdr_auto_switch": ""}], page._puts)
+        # On an SDR screen (v0.4.3, low spec HDR): Best quality by default,
+        # reachable with the keys, Low spec saves hdr_sdr_mode.
+        sdr_on = page.eval_on_selector_all("#hdr-panel .set-sub .btn:not(.btn-ghost)",
+                                           "els => els.map(e => e.textContent)")
+        check("SDR screen defaults to Best quality", sdr_on == ["Best quality"], sdr_on)
+        controls = page.evaluate("settingsPaneControls().map(e => e.textContent)")
+        check("Low spec is in the key order after the HDR choice",
+              "Low spec" in controls
+              and controls.index("Low spec") > controls.index("Leave the display as it is"), controls)
+        page.click("#hdr-panel .btn:has-text('Low spec')")
+        page.wait_for_timeout(300)
+        check("Low spec saves hdr_sdr_mode=low_spec",
+              page._puts[-1:] == [{"hdr_sdr_mode": "low_spec"}], page._puts)
+        sdr_on = page.eval_on_selector_all("#hdr-panel .set-sub .btn:not(.btn-ghost)",
+                                           "els => els.map(e => e.textContent)")
+        check("Low spec shows as chosen", sdr_on == ["Low spec"], sdr_on)
 
         page.keyboard.press("Escape")
         page.keyboard.press("ArrowDown")

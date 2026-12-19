@@ -3341,6 +3341,23 @@ async function loadHdrPanel() {
   panel.appendChild(el("p", "muted",
     "Turns Windows HDR on for the display the video plays on, and off again when it stops. " +
     "If Windows HDR is already on, it's left alone."));
+  // v0.4.3: an HDR video on a screen that stays SDR is converted by mpv,
+  // which is too heavy for a slower PC (app/hdr_lowspec.py). Per PC:
+  // settings don't sync.
+  const sdr = el("div", "set-sub");
+  sdr.appendChild(el("p", "set-label", "On an SDR screen"));
+  sdr.appendChild(choiceButtons(
+    [{ value: "quality", label: "Best quality" }, { value: "low_spec", label: "Low spec" }],
+    s.hdr_sdr_mode === "low_spec" ? "low_spec" : "quality",
+    async (v) => {
+      try { await putSettings({ hdr_sdr_mode: v }); msg.textContent = "Saved."; return true; }
+      catch (e) { msg.textContent = "Couldn't save: " + e.message; return false; }
+    }));
+  sdr.appendChild(el("p", "muted",
+    "When an HDR video plays on a screen left in SDR, the player converts it. " +
+    "Low spec uses a lighter converter, for a PC where HDR videos stutter and SDR ones don't. " +
+    "Colours are a little less accurate. Dolby Vision files without an HDR10 layer always use Best quality."));
+  panel.appendChild(sdr);
   panel.appendChild(msg);
 }
 

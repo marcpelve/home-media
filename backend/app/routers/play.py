@@ -37,6 +37,7 @@ from app import watch
 from app.display import app_monitor
 from app.mpv import MpvClient, MpvError
 from app.playback import COMPLETE_FRACTION, PlaybackSession, PlaybackWatcher
+from app import hdr_lowspec
 from app.routers.settings import language_settings, playback_mode
 from app.sync import push_key_for
 
@@ -162,14 +163,18 @@ _HDR_PARAMS_WAIT_S = 3.0
 _HDR_SETTLE_S = 1.75
 
 
-def _switch_hdr_before_start(client: MpvClient, hdr, display: str | None = None) -> bool:
+def _switch_hdr_before_start(client: MpvClient, hdr, display: str | None = None,
+                             low_spec: bool = False) -> tuple[bool, bool]:
     """With the file loaded and paused, hand its transfer and display to the
-    HDR switcher. Returns True when it decided (switched or not), so the
-    watcher needn't check again; False when mpv gave no video params in
-    time (the watcher then checks once it plays). display: the app's
-    monitor (app_monitor), which mpv opens on; mpv's display-names is only a
-    fallback, since it can still name the primary while paused. Never
-    raises."""
+    HDR switcher, then (low_spec: the setting is on) to hdr_lowspec, which
+    lightens mpv's settings for an HDR video left on an SDR screen.
+
+    Returns (decided, low_spec_applied). decided is True when the switcher
+    decided (switched or not), so the watcher needn't check again; False
+    when mpv gave no video params in time (the watcher then checks once it
+    plays). display: the app's monitor (app_monitor), which mpv opens on;
+    mpv's display-names is only a fallback, since it can still name the
+    primary while paused. Never raises."""
     deadline = time.monotonic() + _HDR_PARAMS_WAIT_S
     transfer = None
     while True:
@@ -184,7 +189,7 @@ def _switch_hdr_before_start(client: MpvClient, hdr, display: str | None = None)
     if not transfer:
         log.info("hdr: no video params within %.0f s; checking once it plays",
                  _HDR_PARAMS_WAIT_S)
-        return False
+        return False, False
     if display is None:
         try:
             names = client.get_property("display-names") or []
@@ -195,10 +200,13 @@ def _switch_hdr_before_start(client: MpvClient, hdr, display: str | None = None)
         switched = hdr.video_loaded(transfer, display)
     except Exception as e:  # never stop playback over HDR
         log.warning("hdr check before play failed: %s", e)
-        return False
+        return False, False
+    # Decided while still paused, so mpv's renderer change (a moment of
+    # black) happens before the film, like the display switch.
+    applied = low_spec and hdr_lowspec.maybe_apply(client, hdr, transfer, display, switched)
     if switched:
         time.sleep(_HDR_SETTLE_S)
-    return True
+    return True, applied
 
 
 def _safe_position(client: MpvClient) -> dict:
@@ -233,8 +241,11 @@ def play(req: PlayRequest, request: Request):
     watched = watcher is not None and req.title_id is not None
     # Only a watched session switches HDR (the watcher switches it back).
     hdr = getattr(request.app.state, "hdr", None) if watched else None
-    pre_hdr = hdr is not None and hdr.can_switch()
-    hdr_checked = False
+    # Low spec (hdr_lowspec) also needs the paused first-frame check, with
+    # HDR switching off too: that's when an HDR video stays on SDR.
+    low_spec = hdr is not None and hdr_lowspec.enabled(request.app.state.db_path)
+    pre_hdr = hdr is not None and (hdr.can_switch() or low_spec)
+    hdr_checked = low_applied = False
     if pre_hdr:
         client.pause()  # load paused: decide HDR before the first frame plays
     try:
@@ -247,7 +258,8 @@ def play(req: PlayRequest, request: Request):
         if req.start_seconds and req.start_seconds > 0:
             client.set_position(req.start_seconds)
         if pre_hdr and loaded:
-            hdr_checked = _switch_hdr_before_start(client, hdr, display)
+            hdr_checked, low_applied = _switch_hdr_before_start(client, hdr, display,
+                                                                low_spec)
     except Exception:
         if pre_hdr:
             hdr.restore()  # no session will end to switch it back
@@ -261,7 +273,8 @@ def play(req: PlayRequest, request: Request):
     if watched:
         watcher.start(PlaybackSession(req.title_id, req.type, req.season,
                                       req.episode), hdr_checked=hdr_checked,
-                      slang=langs["slang"], display=display)
+                      slang=langs["slang"], display=display,
+                      low_spec=low_spec, low_spec_applied=low_applied)
     request.app.state.play_watched = watched
     return {"playing": target, "position": _safe_position(client)}
 

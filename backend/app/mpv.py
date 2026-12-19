@@ -300,6 +300,10 @@ class MpvClient:
         # with its own keys (in exclusive fullscreen the app is hidden behind
         # it), it can't be asked any more, and this is what gets saved.
         self.last_position: dict | None = None
+        # Set when a file changed options mpv only resets on a new launch
+        # (hdr_lowspec: vo=gpu + the fast profile): the next ensure_running
+        # restarts mpv, so the next file gets the normal options again.
+        self._fresh_start_reason: str | None = None
 
     def start(self, spawn: bool = True, screen: int | None = None,
               mode: str | None = None) -> None:
@@ -313,6 +317,7 @@ class MpvClient:
                 self._spawn_process()
             self._transport.connect()
             self._running = True
+            self._fresh_start_reason = None
 
     def ensure_running(self, screen: int | None = None,
                        mode: str | None = None) -> None:
@@ -328,10 +333,12 @@ class MpvClient:
             if self._running and self.is_alive():
                 same_screen = screen is None or screen == self._screen
                 same_mode = mode is None or mode == self._mode
-                if same_screen and same_mode:
+                if same_screen and same_mode and not self._fresh_start_reason:
                     return
-                log.info("restarting mpv: screen %s -> %s, mode %s -> %s",
-                         self._screen, screen, self._mode, mode)
+                log.info("restarting mpv: screen %s -> %s, mode %s -> %s%s",
+                         self._screen, screen, self._mode, mode,
+                         f" ({self._fresh_start_reason} was on)"
+                         if self._fresh_start_reason else "")
             self.stop()
             self.start(screen=screen if screen is not None else self._screen,
                        mode=mode)
@@ -339,6 +346,16 @@ class MpvClient:
     @property
     def mode(self) -> str:
         return self._mode
+
+    def mark_needs_fresh_start(self, reason: str) -> None:
+        """The current file changed options that only a new launch resets;
+        ensure_running restarts mpv before the next one."""
+        with self._lock:
+            self._fresh_start_reason = reason
+
+    @property
+    def needs_fresh_start(self) -> bool:
+        return self._fresh_start_reason is not None
 
     def launch_args(self) -> list[str]:
         """The full mpv command line for the next spawn."""
@@ -482,6 +499,11 @@ class MpvClient:
         if reply.get("error") != "success":
             raise MpvError(str(reply.get("error", "unknown error")))
         return reply.get("data")
+
+    def set_property(self, name: str, value) -> None:
+        reply = self.command(["set_property", name, value])
+        if reply.get("error") != "success":
+            raise MpvError(str(reply.get("error", "unknown error")))
 
     def pause(self) -> None:
         self.command(["set_property", "pause", True])
