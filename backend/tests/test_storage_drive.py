@@ -49,6 +49,12 @@ class InMemoryDrive:
             self.files[fid] = {"name": name, "mimeType": FOLDER_MIME,
                                "parent": ROOT, "content": b""}
 
+    def _mtime(self) -> str:
+        # Called under self._lock. A counter, not the clock, so two writes
+        # in the same millisecond still differ.
+        self._seq += 1
+        return f"2026-12-10T06:18:{self._seq // 1000:02d}.{self._seq % 1000:03d}Z"
+
     def _next_id(self) -> str:
         # Called only from _handle, which already holds self._lock.
         self._seq += 1
@@ -99,9 +105,13 @@ class InMemoryDrive:
                          if f["parent"] == parent and f["name"] == name]
                 return httpx.Response(200, json={"files": files})
             # List: files under a parent with mimeType application/json.
+            # Drive returns only the fields asked for; modifiedTime is an
+            # RFC 3339 time with milliseconds ("2026-12-10T06:18:15.123Z").
             parent = _q_value(q, "parents")
-            files = [{"id": fid, "name": f["name"]} for fid, f
-                     in self.files.items()
+            want_mtime = "modifiedTime" in request.url.params.get("fields", "")
+            files = [{"id": fid, "name": f["name"],
+                      **({"modifiedTime": f["modifiedTime"]} if want_mtime else {})}
+                     for fid, f in self.files.items()
                      if f["parent"] == parent
                      and f["mimeType"] == "application/json"]
             return httpx.Response(200, json={"files": files})
@@ -120,7 +130,8 @@ class InMemoryDrive:
             self.files[fid] = {"name": meta["name"],
                                "mimeType": meta["mimeType"],
                                "parent": meta["parents"][0],
-                               "content": b""}
+                               "content": b"",
+                               "modifiedTime": self._mtime()}
             self.post_count += 1
             return self._session(fid)
 
@@ -130,6 +141,7 @@ class InMemoryDrive:
             if fid not in self.files:
                 return httpx.Response(404, json={"error": "not found"})
             self.files[fid]["content"] = request.content
+            self.files[fid]["modifiedTime"] = self._mtime()
             self.put_count += 1
             return httpx.Response(200, json={"id": fid,
                                              "name": self.files[fid]["name"]})

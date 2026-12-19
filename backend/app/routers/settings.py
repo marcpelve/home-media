@@ -40,9 +40,9 @@ _WHITELIST = {
     "prefer_original_audio",
     # "1"/"": switch the display to HDR for HDR videos (item 11, app/hdr.py).
     "hdr_auto_switch",
-    # "1" hides the top-bar Trakt reminder (Trakt is an optional one-time
-    # history import); "" shows it again.
-    "trakt_dot_dismissed",
+    # "quality"/"low_spec": an HDR video on a screen left in SDR
+    # (v0.4.3, app/hdr_lowspec.py).
+    "hdr_sdr_mode",
 }
 
 
@@ -63,6 +63,7 @@ DEFAULTS = {
     "sub_lang": "en",
     "prefer_original_audio": "1",
     "hdr_auto_switch": "1",
+    "hdr_sdr_mode": "quality",
 }
 _CHOICES = {
     "play_button": PLAY_BUTTON,
@@ -71,6 +72,7 @@ _CHOICES = {
     "sub_lang": LANGUAGE_CODES,
     "prefer_original_audio": {"1", ""},
     "hdr_auto_switch": {"1", ""},
+    "hdr_sdr_mode": {"quality", "low_spec"},
 }
 
 
@@ -166,13 +168,13 @@ def view(db_path: str, pusher=None) -> dict:
         "playback_mode": (settings.get("playback_mode")
                           if settings.get("playback_mode") in PLAYBACK_MODES
                           else DEFAULT_MODE),
-        "trakt_dot_dismissed": settings.get("trakt_dot_dismissed") == "1",
         "play_button": choice(settings, "play_button"),
         "play_fallback": choice(settings, "play_fallback"),
         "audio_lang": choice(settings, "audio_lang"),
         "sub_lang": choice(settings, "sub_lang"),
         "prefer_original_audio": choice(settings, "prefer_original_audio") == "1",
         "hdr_auto_switch": choice(settings, "hdr_auto_switch") == "1",
+        "hdr_sdr_mode": choice(settings, "hdr_sdr_mode"),
         "languages": [{"code": c, "name": n} for c, n in LANGUAGES],
         "sync": {
             "last_sync": last_sync,
@@ -191,8 +193,6 @@ def update(db_path: str, updates: dict, pusher=None) -> dict:
         val = updates["storage_backend"]
         if val not in ("local", "drive"):
             raise ValueError(f"storage_backend must be 'local' or 'drive'")
-    if "trakt_dot_dismissed" in updates and updates["trakt_dot_dismissed"] not in ("1", ""):
-        raise ValueError("trakt_dot_dismissed must be '1' or ''")
     if "playback_mode" in updates and updates["playback_mode"] not in PLAYBACK_MODES:
         raise ValueError(
             "playback_mode must be one of: " + ", ".join(PLAYBACK_MODES))

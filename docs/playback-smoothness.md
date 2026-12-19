@@ -154,3 +154,40 @@ twice).
   used when Windows answers them, else the older advanced-colour calls.
   `scripts/hdr_check.py` prints what the app reads for each display and
   can switch one on and back.
+
+## HDR on an SDR screen: low spec (v0.4.3, tested 2026-12-19 on the HTPC)
+
+- **Symptom:** with HDR switching off, HDR and Dolby Vision titles stuttered
+  on the HTPC while SDR titles were smooth. Test file: The Odyssey (2026),
+  2160p hybrid Dolby Vision profile 8 + HDR10+, HEVC Main 10, 23.976 fps,
+  on the HTPC's 4K **29.97 Hz** TV (VSync ratio 1.25).
+- **Cause:** mpv converts HDR to SDR itself when the screen stays SDR.
+  gpu-next's pass (Dolby Vision reshaping, spline tone mapping, perceptual
+  gamut mapping, lanczos) took 39 ms per new frame on average (54 ms
+  peak), over the 41.7 ms a frame lasts, plus 6-7 ms per redraw.
+- **Tried, one at a time (mpv's console, cumulative):**
+  - `hdr-compute-peak=no`: no visible change.
+  - `interpolation=no`: slightly better, still choppy.
+  - `apply-profile fast`: much better (about 20% short of SDR); fresh
+    frames 28-44 ms depending on the scene, still over budget.
+  - `video-sync=audio`, `gamut-mapping-mode=clip`: a few % each.
+  - **`vo=gpu`** (the older renderer): the fix. From a clean start:
+    `vo=gpu` alone still choppy (its redraws cost a full conversion, ~20
+    ms); + `video-sync=audio` ~80%; + `apply-profile fast` ~93% (fresh
+    24.7 ms avg, 31 ms peak); then `video-sync=display-resample` +
+    `interpolation` "extremely close" to SDR (fresh 27.5 ms, blended
+    13.7 ms; 5 dropped, 1 delayed since mpv started). gamut clip and
+    compute-peak off made no visible difference on top.
+- **What the app does (app/hdr_lowspec.py):** Settings > Playback > HDR >
+  "On an SDR screen": Best quality (default, unchanged) or Low spec. With
+  Low spec, an HDR video whose screen stays SDR gets `vo=gpu` + the fast
+  profile while /play still has it paused; the playback mode's own timing
+  (display-resample + interpolation) stays, and the watcher falls back to
+  `video-sync=audio` when frames keep coming late: late frames in 5 of
+  the last 8 polls (~16 s) and 15+ in total. The first 15 s, pauses, and
+  5 s after an unpause or a seek don't count (the user: unpausing can
+  hitch once, then plays smoothly). mpv is restarted before the next file. Dolby Vision profile 5 / 10 (no HDR10 base) keeps
+  gpu-next: vo=gpu doesn't reshape and shows those green/purple.
+- **Not explained yet:** highlights flashed inverted for a frame or two,
+  once, while many options were stacked; it didn't come back in the
+  one-at-a-time runs.

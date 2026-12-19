@@ -704,3 +704,31 @@ def test_anime_endpoint_rows_and_filters(tmdb_app):
     assert any(p.get("first_air_date.gte") for p in tv), "new shows"
     assert any(p.get("sort_by") == "vote_average.desc" and p.get("vote_count.gte") == "300"
                for p in tv), "top rated, with enough votes"
+
+
+def test_anime_endpoint_survives_one_failed_row(tmp_path: Path):
+    """Review 2026-12-10 §2: one failed discover call (here the two Top
+    Rated ones, HTTP 503) empties only its own row, not the whole tab."""
+    db_path = tmp_path / "anime_fail.db"
+    init_db(db_path)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("sort_by") == "vote_average.desc":
+            return httpx.Response(503, json={"status_message": "Service unavailable"})
+        if str(request.url.path).endswith("/discover/movie"):
+            return httpx.Response(200, json={"results": [{"id": 372058, "title": "Your Name."}]})
+        return httpx.Response(200, json={"results": [{"id": 209867, "name": "Frieren: Beyond Journey's End"}]})
+
+    http_client = httpx.AsyncClient(
+        base_url="https://api.themoviedb.org/3", transport=httpx.MockTransport(handler))
+    app = FastAPI()
+    app.state.tmdb_client = TmdbClient(token=MOCK_TOKEN, db_path=db_path, client=http_client)
+    app.include_router(tmdb_router)
+    with TestClient(app) as tc:
+        resp = tc.get("/tmdb/anime")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["top"] == {"movie": [], "tv": []}
+    assert data["airing"] == [{"id": 209867, "name": "Frieren: Beyond Journey's End"}]
+    assert data["popular"]["movie"] == [{"id": 372058, "title": "Your Name."}]
+    assert data["new"]["tv"] == [{"id": 209867, "name": "Frieren: Beyond Journey's End"}]

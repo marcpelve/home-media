@@ -4,7 +4,9 @@ POST /trakt/auth           -> start a device login, returns user_code + verifica
 GET  /trakt/auth           -> poll the pending flow (pending|authorized|expired|none)
 GET  /trakt/status         -> auth state + last import info
 POST /trakt/import         -> one-time import of the Trakt watch history (P-M5)
-GET  /trakt/recommendations -> read-only recommendations (kept)
+
+Home's recommendations come from TMDB since v0.4.3 (app.recommendations):
+Trakt's only knew the history from before sync moved to Drive.
 """
 
 from __future__ import annotations
@@ -83,40 +85,3 @@ async def trakt_import(request: Request) -> dict:
     if not client.is_authenticated():
         raise HTTPException(status_code=401, detail="not authenticated")
     return await import_from_trakt(client, _db_path(request))
-
-
-@router.get("/recommendations")
-async def recommendations(request: Request) -> dict:
-    """Personalized picks from Trakt, normalized to {id, title, type, poster_path}.
-
-    The TMDB id (ids.tmdb) is what the rest of the app keys on; items without
-    one are dropped. poster_path is resolved via the cached TMDB title lookup so
-    the frontend can serve posters through the /tmdb/poster proxy.
-    """
-    import asyncio as _aio
-
-    trakt = _client(request)
-    tmdb = request.app.state.tmdb_client
-    data = await trakt.get_recommendations()
-
-    def _norm(items: list, key: str, type_: str) -> list:
-        out = []
-        for it in items:
-            inner = it.get(key) or {}
-            tmdb_id = (inner.get("ids") or {}).get("tmdb")
-            if tmdb_id:
-                out.append({"id": tmdb_id, "title": inner.get("title"), "type": type_})
-        return out
-
-    movies = _norm(data.get("movie", []), "movie", "movie")
-    shows = _norm(data.get("show", []), "show", "tv")
-
-    async def _poster(it: dict) -> None:
-        try:
-            details = await tmdb.title_typed(it["id"], it["type"])
-            it["poster_path"] = details.get("poster_path")
-        except Exception:
-            it["poster_path"] = None
-
-    await _aio.gather(*[_poster(it) for it in movies + shows])
-    return {"movie": movies, "show": shows}

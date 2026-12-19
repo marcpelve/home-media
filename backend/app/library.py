@@ -25,29 +25,42 @@ def _year_from_meta(meta: dict) -> int | None:
     return None
 
 
+def _cached_details(conn, tmdb_id: int, media_type: str | None) -> dict | None:
+    """A title's TMDB details from tmdb_cache, whatever their age, with
+    "_type" added. Both types are tried when media_type is unknown (movie
+    first); with media_type only that type's payload counts (movie and tv
+    ids collide).
+
+    TmdbClient caches details under "movie/{id}" and "tv/{id}"
+    (_details_with_imdb). The offline lookup used to read
+    "tv/{id}?append_to=external_ids", which nothing writes, so a show with
+    no titles row got no name or poster; both lookups share this now."""
+    types = [media_type] if media_type in ("movie", "tv") else ["movie", "tv"]
+    for t in types:
+        try:
+            row = conn.execute("SELECT payload FROM tmdb_cache WHERE path = ?",
+                               (f"{t}/{tmdb_id}",)).fetchone()
+            if row is None:
+                continue
+            data = json.loads(row[0])
+        except (sqlite3.Error, ValueError, TypeError):
+            continue
+        if isinstance(data, dict):
+            data["_type"] = t
+            return data
+    return None
+
+
 def _cached_title_meta(db_path: str, tmdb_id: int,
                        media_type: str | None = None) -> dict | None:
     """Best-effort: read title details from tmdb_cache, ignoring TTL.
 
     Used only when no durable titles row exists, so a stale-but-present
-    payload is better than nothing while offline. With media_type only that
-    type's payload counts (movie and tv ids collide).
+    payload is better than nothing while offline.
     """
-    paths = [f"movie/{tmdb_id}", f"tv/{tmdb_id}?append_to=external_ids"]
-    if media_type in ("movie", "tv"):
-        paths = [p for p in paths if p.startswith(media_type)]
     conn = sqlite3.connect(db_path)
-    conn.row_factory = sqlite3.Row
     try:
-        for path in paths:
-            row = conn.execute(
-                "SELECT payload FROM tmdb_cache WHERE path = ?", (path,)
-            ).fetchone()
-            if row is not None:
-                data = json.loads(row["payload"])
-                data["_type"] = "movie" if path.startswith("movie") else "tv"
-                return data
-        return None
+        return _cached_details(conn, tmdb_id, media_type)
     finally:
         conn.close()
 
@@ -108,12 +121,8 @@ def _cached_is_anime(conn, tmdb_id: int, media_type: str | None) -> bool:
     """seasons.is_anime on the cached TMDB details, whatever their age."""
     if media_type not in ("movie", "tv"):
         return False
-    try:
-        row = conn.execute("SELECT payload FROM tmdb_cache WHERE path = ?",
-                           (f"{media_type}/{tmdb_id}",)).fetchone()
-        return bool(row) and seasons.is_anime(json.loads(row[0]))
-    except (sqlite3.Error, ValueError, TypeError):
-        return False
+    details = _cached_details(conn, tmdb_id, media_type)
+    return details is not None and seasons.is_anime(details)
 
 
 def build_library(db_path: str) -> dict:

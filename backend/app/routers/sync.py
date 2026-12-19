@@ -15,7 +15,8 @@ import sqlite3
 from fastapi import APIRouter, Request
 
 from app.drive_auth import DRIVE_AUTH_ERROR_KEY, effective_backend, make_cloud_backend
-from app.sync import BUSY, leave_sync, pending_push_count, run_full_sync
+from app.sync import (BUSY, leave_sync, pending_push_count, read_counts,
+                      run_full_sync)
 
 router = APIRouter(prefix="/sync", tags=["sync"])
 log = logging.getLogger("app.sync")
@@ -76,8 +77,9 @@ async def sync(request: Request, reason: str | None = None) -> dict:
     # Logged so a quit sync can be checked afterwards: the access log is
     # off, and the app is gone by the time anyone looks.
     (log.warning if result.get("error") else log.info)(
-        "sync (%s): pushed=%s pulled=%s error=%s",
+        "sync (%s): pushed=%s pulled=%s error=%s%s",
         label, result.get("pushed"), result.get("pulled"), result.get("error"),
+        read_counts(result),
     )
     return result
 

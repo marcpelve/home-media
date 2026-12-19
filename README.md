@@ -30,8 +30,24 @@ Settings -> Trakt can also sign in from inside the app); the `client_id`
 comes from `backend/.env` (`TRAKT_CLIENT_ID`). Re-run the command any time you
 need to sign in again.
 
-Not using Trakt? Hover the yellow Trakt dot in the top bar and choose
-**Don't use Trakt** to hide it. Settings -> Trakt brings it back.
+Not using Trakt? Nothing to do: since 0.4.3 there's no Trakt dot in the top
+bar, and Home's recommendations don't use Trakt (below).
+
+## Recommendations
+
+The last two rows on Home are built from what you've watched here (synced
+between your PCs), using TMDB's "people who liked this also liked" lists:
+
+- **Recommended for You** mixes the recommendations for your last 10 or so
+  titles; a title several of them point to comes first.
+- **Because You Watched <title>** (the very last row) is for the title you
+  watched most recently. It skips what the row above already shows, unless
+  that would leave it almost empty.
+
+Neither shows anything you've already watched or removed from Continue
+Watching. They follow the All / Movies / TV / Anime tabs like every other
+row, and the Anime tab has them at the bottom too. TMDB's lists are cached
+for a day.
 
 ## Continue Watching and marking watched
 

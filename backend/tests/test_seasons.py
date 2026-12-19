@@ -317,3 +317,27 @@ def test_library_titles_say_whether_they_are_anime(tmp_path):
     conn.close()
     got = {t["tmdb_id"]: t["anime"] for t in build_library(str(db))["titles"]}
     assert got == {207347: True, 79744: False}
+
+
+def test_library_show_without_a_titles_row_uses_the_cached_details(tmp_path):
+    """Review 2026-12-10 §5: the offline lookup read a cache key nothing
+    writes ("tv/{id}?append_to=external_ids"), so a downloaded show with no
+    titles row lost its name and poster. TmdbClient caches show details
+    under "tv/{id}" (Blue Box's real details here)."""
+    from app.library import build_library
+
+    db = tmp_path / "l.db"
+    init_db(db)
+    d, _ = show("blue_box")
+    f = tmp_path / "bb.mkv"
+    f.write_bytes(b"x")
+    conn = sqlite3.connect(db)
+    conn.execute("INSERT INTO downloads (title_id, type, season, episode, hash, file_path, "
+                 "status, progress) VALUES (207347, 'tv', 1, 1, 'h', ?, 'done', 1)", (str(f),))
+    conn.execute("INSERT INTO tmdb_cache (path, payload, created_at, ttl_seconds) "
+                 "VALUES ('tv/207347', ?, 0, 1)", (json.dumps(d),))
+    conn.commit()
+    conn.close()
+    [t] = build_library(str(db))["titles"]
+    assert t["title"] == d["name"]
+    assert t["anime"] is True

@@ -27,7 +27,7 @@ import time
 from dataclasses import dataclass
 from typing import Callable
 
-from app import watch
+from app import hdr_lowspec, watch
 from app.mpv import MpvClient, MpvError
 from app.sync import push_key_for
 
@@ -91,6 +91,11 @@ class PlaybackWatcher:
         self._rewatch = False
         self._subs_checked = True
         self._hdr_tries = 0
+        # Low spec HDR (app/hdr_lowspec.py): whether the setting is on, and
+        # once it applies to this file, the late-frame watch that falls
+        # back to video-sync=audio.
+        self._low_spec = False
+        self._fallback = None
 
     @staticmethod
     def _blank_state() -> dict:
@@ -110,7 +115,8 @@ class PlaybackWatcher:
             return dict(self._state)
 
     def start(self, session: PlaybackSession, hdr_checked: bool = False,
-              slang: list[str] | None = None, display: str | None = None) -> None:
+              slang: list[str] | None = None, display: str | None = None,
+              low_spec: bool = False, low_spec_applied: bool = False) -> None:
         """Begin watching *session*; ends (and saves) any running one first.
 
         Call it after the new file has been handed to mpv: the previous
@@ -122,6 +128,9 @@ class PlaybackWatcher:
         Signs & Songs" choice once the file plays (_check_subs).
         display: the monitor mpv plays on (display.app_monitor), for the
         HDR check; mpv's display-names is the fallback.
+        low_spec: the "Low spec" HDR setting is on (the watcher's own HDR
+        check applies it when /play couldn't decide); low_spec_applied:
+        /play already applied it, so the late-frame watch starts now.
         """
         self.end(save=True)
         with self._lock:
@@ -135,6 +144,8 @@ class PlaybackWatcher:
             self._started_at = time.monotonic()
             self._hdr_checked = hdr_checked
             self._hdr_tries = 0
+            self._low_spec = low_spec
+            self._fallback = hdr_lowspec.FallbackWatch() if low_spec_applied else None
             self._slang = list(slang or [])
             self._display = display
             self._rewatch = self._was_watched(session)
@@ -211,6 +222,7 @@ class PlaybackWatcher:
                              error="Couldn't play this file")
             return
         self._check_hdr()
+        self._check_late_frames(st)
         self._check_subs()
         paused = bool(st.get("pause"))
         if paused and not self._paused:
@@ -263,9 +275,28 @@ class PlaybackWatcher:
             log.info("hdr: mpv reported no transfer for this video (video-params keys: %s)",
                      sorted(params)[:20] if isinstance(params, dict) else params)
         try:
-            self._hdr.video_loaded(transfer, display)
+            switched = self._hdr.video_loaded(transfer, display)
         except Exception as e:  # never let HDR break progress tracking
             log.warning("hdr check failed: %s", e)
+            return
+        # /play couldn't decide before the start: low spec now, mid-film
+        # (a moment of black), rather than a whole film that stutters.
+        if self._low_spec and hdr_lowspec.maybe_apply(
+                self._client, self._hdr, transfer, display, switched):
+            self._fallback = hdr_lowspec.FallbackWatch()
+
+    def _check_late_frames(self, st: dict) -> None:
+        """Low spec only: fall back to video-sync=audio for the rest of the
+        file once frames keep coming late (hdr_lowspec.FallbackWatch, which
+        ignores pauses, seeks and the start). Two property reads per poll,
+        and only while low spec is on."""
+        fb = self._fallback
+        if fb is None or fb.done:
+            return
+        late = hdr_lowspec.late_frames(self._client)
+        if late is not None and fb.update(late, paused=bool(st.get("pause")),
+                                          time_pos=st.get("time_pos")):
+            hdr_lowspec.fall_back(self._client, fb.summary())
 
     def _was_watched(self, session: PlaybackSession) -> bool:
         try:

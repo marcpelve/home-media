@@ -934,6 +934,16 @@ Full design: PLAN.md. This file tracks multi-session progress.
   url downloads, 206). GitHub has main and gh-pages. privacy.html now says
   the app can see only the files it created. Wrap-up: sandbox branches
   removed. New backlog: docs/review-2026-12-10-v0.4.2.md.
+- (2026-12-10) HTPC updated to 0.4.2 and Drive reconnected; the dev PC's
+  next launch pulled 121 rows from it (backend.log 22:37), so progress
+  syncs both ways again.
+- (2026-12-10) v0.4.3 round 1 (branch v0.4.3/round-1, docs/plan-v0.4.3.md,
+  PLAN.md S20): recommendations from TMDB (Recommended for You and Because
+  You Watched X, the last two rows on Home), Trakt import-only (no dot),
+  review 2026-12-10 §1 (quit budget), §2 (Anime tab survives one failed
+  call), §5 (Library offline lookup), the sync reads only changed Drive docs,
+  and a Host check. 617 backend tests, 15 browser tests. Not yet tested on
+  the dev PC.
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 
@@ -1159,6 +1169,11 @@ Resolved since the prior handoff:
   (gh-pages), with no contact email.
 - (2026-12-10) Drive asks only for drive.file (the user: "narrow the access
   if the experience doesn't change"). The OAuth client must not change.
+- (2026-12-10) Recommendations move from Trakt to TMDB, built from the local
+  watch history: Trakt stopped receiving history when sync moved to Drive.
+  Two rows at the bottom of Home, "Recommended for You" then "Because You
+  Watched X" last (the user's choice of both). Trakt stays for the one-time
+  import only.
 
 ## Already tried / didn't work
 - Delegating P0a to opencode: it wrote all files and passed 3 tests, but wedged

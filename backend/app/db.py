@@ -137,6 +137,20 @@ CREATE TABLE IF NOT EXISTS season_layout (
     PRIMARY KEY (title_id, type)
 );
 
+-- The version (file id + modifiedTime) and data timestamp of each remote
+-- doc this PC last read and merged, per storage location (v0.4.3). A doc
+-- whose version is unchanged isn't downloaded again (sync._pull); the
+-- stored data_ts stands in for it when deciding whether to push. A
+-- different location (a new HomeMedia folder) has no rows, so everything
+-- is read once.
+CREATE TABLE IF NOT EXISTS remote_seen (
+    scope    TEXT NOT NULL,
+    key      TEXT NOT NULL,
+    version  TEXT NOT NULL,
+    data_ts  TEXT NOT NULL,
+    PRIMARY KEY (scope, key)
+);
+
 CREATE TABLE IF NOT EXISTS tmdb_cache (
     path         TEXT PRIMARY KEY,
     payload      TEXT NOT NULL,

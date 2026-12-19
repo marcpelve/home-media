@@ -317,13 +317,15 @@ def effective_backend(settings: dict) -> str:
 
 
 def make_cloud_backend(
-    db_path: str, client: httpx.Client | None = None
+    db_path: str, client: httpx.Client | None = None,
+    timeout: httpx.Timeout | None = None,
 ) -> StorageBackend | None:
     """Build a StorageBackend with a VALID access token.
 
     WHY per-use: a cached access token expires after ~1h, so every sync
     operation goes through this factory to get a fresh (or refreshed) token.
     Returns None when Drive is not connected or configuration is incomplete.
+    *timeout* goes to create_backend (a short one while the app closes).
     """
     settings: dict = {}
     conn = sqlite3.connect(db_path)
@@ -373,6 +375,6 @@ def make_cloud_backend(
             )
 
     try:
-        return create_backend(eff)
+        return create_backend(eff, timeout)
     except (ValueError, KeyError):
         return None

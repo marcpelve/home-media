@@ -33,6 +33,9 @@ TTL_HOME = 86_400
 TTL_ANIME_AIRING = 6 * 3600
 ANIME_TOP_MIN_VOTES = 300
 TTL_GENRES = 30 * 86_400
+# A title's TMDB recommendations ("people who liked this also liked"):
+# they shift slowly, and Home asks for up to 10 titles' worth each load.
+TTL_RECOMMENDATIONS = 86_400
 TTL_DETAILS = 7 * 86_400
 TTL_REVIEWS = 86_400
 TTL_POSTER = 180 * 86_400
@@ -399,15 +402,32 @@ class TmdbClient:
                    "primary_release_date.lte": today_s}),
             tv({"sort_by": "vote_average.desc", "vote_count.gte": ANIME_TOP_MIN_VOTES}),
             movie({"sort_by": "vote_average.desc", "vote_count.gte": ANIME_TOP_MIN_VOTES}),
+            # Each call fails on its own: one slow or failed request leaves
+            # its row empty instead of failing the whole tab (review
+            # 2026-12-10 §2). _fetch has already logged the failure.
+            return_exceptions=True,
         )
         airing, pop_tv, pop_movie, new_tv, new_movie, top_tv, top_movie = (
-            r.get("results", []) for r in results)
+            [] if isinstance(r, BaseException) else r.get("results", [])
+            for r in results)
         return {
             "airing": airing,
             "popular": {"movie": pop_movie, "tv": pop_tv},
             "new": {"movie": new_movie, "tv": new_tv},
             "top": {"movie": top_movie, "tv": top_tv},
         }
+
+    async def recommendations(self, tmdb_id: int, media_type: str) -> list[dict]:
+        """TMDB's recommendations for one title (page 1), typed: movie and
+        tv ids collide. Each result gets media_type, so the frontend's
+        normalizer types it (TMDB usually sends it, but not always)."""
+        prefix = "tv" if media_type == "tv" else "movie"
+        data = await self._fetch(f"{prefix}/{tmdb_id}/recommendations", TTL_RECOMMENDATIONS)
+        out = []
+        for it in data.get("results", []) or []:
+            if isinstance(it, dict) and it.get("id"):
+                out.append({**it, "media_type": it.get("media_type") or prefix})
+        return out
 
     async def genres(self) -> dict:
         """Genre lists for movie + tv."""

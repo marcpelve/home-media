@@ -239,10 +239,21 @@ v0.4.2 (PRs #37, #38; tested on the dev PC 2026-12-10):
       reconnecting reuses the HomeMedia folder
 - [x] Drive reads: 15 s timeout, one retry
 
+## v0.4.3 (planned 2026-12-10; docs/plan-v0.4.3.md, PLAN.md S20)
+
+Round 1 (branch v0.4.3/round-1; not yet tested on the dev PC):
+- [-] Recommended for You and Because You Watched X from TMDB, the last
+      two rows on Home (and on the Anime tab)
+- [-] Trakt import-only: no top-bar dot, no Trakt recommendations
+- [-] Review 2026-12-10 §1: quitting has its own short Drive budget
+- [-] Sync reads only the Drive docs that changed
+- [-] Review 2026-12-10 §2: one failed TMDB call no longer empties the
+      Anime tab
+- [-] Review 2026-12-10 §5: Library offline lookup for shows
+- [-] Host check (DNS rebinding)
+
 ## Next
-- [ ] 0.4.x: docs/review-2026-12-10-v0.4.2.md, in its suggested order
-- [ ] HTPC: update to 0.4.2, then Reconnect Drive (its sign-in was
-      cancelled when the app's access was removed on 2026-12-10)
+- [x] HTPC on 0.4.2 and reconnected (2026-12-10)
 - [ ] 0.5.0: play next and skip intro (mpv Lua buttons, auto-play on with a
       10 s countdown, "Still watching?" after 2 episodes, HDR kept between
       HDR files)
@@ -260,8 +271,8 @@ v0.4.2 (PRs #37, #38; tested on the dev PC 2026-12-10):
       (mpv.py). v0.3.0 added the mpv command lock (round 1), the likely
       cause; recheck and close if it doesn't come back
 - [x] Check the sync fix (PR #32) on the dev PC (2026-12-10)
-- [ ] Progress synced from the dev PC shows on the HTPC (after its
-      0.4.2 update and Reconnect)
+- [x] Progress syncs between the dev PC and the HTPC again (2026-12-10:
+      the dev PC pulled 121 rows from the HTPC)
 - [ ] Older review items (docs/review-*.md), e.g. the port
       check trusting anything on :8790, Drive PATCH instead of delete +
       create, reading every remote doc every 5 minutes

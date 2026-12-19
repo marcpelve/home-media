@@ -69,6 +69,15 @@ async def anime(request: Request):
     return await get_tmdb_client(request).anime()
 
 
+@router.get("/recommendations")
+async def recommendations(request: Request):
+    """Home's "Recommended for You" and "Because You Watched" rows, from
+    TMDB's recommendations for the titles watched here (app.recommendations)."""
+    _ensure_configured(request)
+    from app import recommendations as recs
+    return await recs.build(request.app.state.db_path, get_tmdb_client(request))
+
+
 @router.get("/categories")
 async def categories(request: Request):
     _ensure_configured(request)

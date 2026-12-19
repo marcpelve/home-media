@@ -13,6 +13,7 @@ import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+import httpx
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -21,7 +22,9 @@ from app.config import load_config
 from app.db import init_db
 from app.drive_auth import make_cloud_backend
 from app import memtrace
-from app.sync import BUSY, ProgressPusher, run_full_sync, startup_pull
+from app.sync import (BUSY, SHUTDOWN_FLUSH_BUDGET_S, SHUTDOWN_HTTP_TIMEOUT_S,
+                      ProgressPusher, read_counts, run_full_sync,
+                      startup_pull)
 from app.tmdb import TmdbClient
 from app.torbox import TorboxClient
 from app.downloads import DownloadManager
@@ -64,8 +67,9 @@ def _log_loop_sync(result: dict) -> None:
         # Sync now or a quit sync is running; the next tick catches up.
         log.debug("cloud sync tick skipped: %s", BUSY)
     elif error:
-        log.warning("sync (loop): pushed=%s pulled=%s error=%s",
-                    result.get("pushed", 0), result.get("pulled", 0), error)
+        log.warning("sync (loop): pushed=%s pulled=%s error=%s%s",
+                    result.get("pushed", 0), result.get("pulled", 0), error,
+                    read_counts(result))
 
 
 async def _cloud_sync_loop(app: FastAPI) -> None:
@@ -188,6 +192,9 @@ async def lifespan(app: FastAPI):
         _config.db_path,
         lambda: make_cloud_backend(_config.db_path),
         delay_s=30.0,
+        # Closing the app: short Drive timeouts, no retry (sync.leave_sync).
+        make_quick_backend=lambda t: make_cloud_backend(
+            _config.db_path, timeout=httpx.Timeout(t)),
     )
     # Startup pull, in the background (see _startup_sync): the Drive sign-in
     # and reading the remote docs no longer hold up the first request.
@@ -211,8 +218,14 @@ async def lifespan(app: FastAPI):
         # Save the playing title first (its push joins the pending ones),
         # then flush pending pushes before cancelling tasks so no progress
         # is lost. end() reads mpv over the pipe, so off the event loop.
+        stop_start = time.monotonic()
         await asyncio.to_thread(app.state.watcher.end, True)
-        await app.state.pusher.flush()
+        # The shell kills the backend 5 s after asking it to stop, so this
+        # flush has a budget: a write cut off between Drive's delete and
+        # create would leave the title without a doc.
+        await app.state.pusher.flush(
+            budget_s=SHUTDOWN_FLUSH_BUDGET_S - (time.monotonic() - stop_start),
+            timeout_s=SHUTDOWN_HTTP_TIMEOUT_S)
         cloud_task.cancel()
         startup_task.cancel()
         if memtrace_task:
@@ -268,6 +281,35 @@ async def reject_foreign_origins(request: Request, call_next):
         # this way and this line is the only clue.
         log.warning("refused %s %s from origin %s", request.method, request.url.path, origin)
         return JSONResponse({"detail": "origin not allowed"}, status_code=403)
+    return await call_next(request)
+
+
+# The Host the request was sent to, checked before anything else. The origin
+# check above can't stop DNS rebinding: a page on evil.example whose DNS
+# name is switched to 127.0.0.1 makes SAME-origin requests, which carry no
+# Origin header on a GET, so it could read watch history or settings
+# status. Such a request still names evil.example in its Host header, and
+# everything that legitimately talks to the backend (the webview, the
+# shell's /shutdown, the Drive OAuth redirect, scripts) uses 127.0.0.1 or
+# localhost. Tests add "testserver", TestClient's default host.
+ALLOWED_HOSTS = {"127.0.0.1", "localhost", "[::1]"}
+
+
+def _host_name(host_header: str) -> str:
+    """The Host header without its port, lowercased ("[::1]:8790" -> "[::1]")."""
+    host = host_header.strip().lower()
+    if host.startswith("["):
+        return host.split("]", 1)[0] + "]"
+    return host.rsplit(":", 1)[0] if ":" in host else host
+
+
+# Registered last, so it runs first (outermost).
+@app.middleware("http")
+async def reject_foreign_hosts(request: Request, call_next):
+    host = request.headers.get("host", "")
+    if _host_name(host) not in ALLOWED_HOSTS:
+        log.warning("refused %s %s for host %r", request.method, request.url.path, host)
+        return JSONResponse({"detail": "host not allowed"}, status_code=400)
     return await call_next(request)
 
 

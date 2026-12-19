@@ -41,7 +41,7 @@ class _FakePusher:
         self.unsynced = set(left)
         self.flushed = 0
 
-    async def flush(self):
+    async def flush(self, **kw):
         self.flushed += 1
         return self._pushed
 

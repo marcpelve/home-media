@@ -12,3 +12,11 @@ import pytest
 def _no_real_hdr_switching(monkeypatch):
     import app.main
     monkeypatch.setattr(app.main, "default_api", lambda: None)
+
+
+@pytest.fixture(autouse=True)
+def _testclient_host(monkeypatch):
+    """TestClient sends Host: testserver; the app only accepts local hosts
+    (main.reject_foreign_hosts). test_host_check.py removes it again."""
+    import app.main
+    monkeypatch.setattr(app.main, "ALLOWED_HOSTS", app.main.ALLOWED_HOSTS | {"testserver"})

@@ -357,7 +357,8 @@ As built: routes are grouped by router without an /api prefix - /tmdb,
 `type` (movie|tv), as a query parameter or a body field. It's optional for
 older clients; when it's missing, title_identity.resolve_type infers it.
 PUT /settings accepts `playback_mode`, validated against PLAYBACK_MODES in
-mpv.py, and `trakt_dot_dismissed` ("1" or ""). Added in v0.2.4-v0.2.5:
+mpv.py, and `trakt_dot_dismissed` ("1" or ""; removed in v0.4.3 with the
+dot). Added in v0.2.4-v0.2.5:
 - POST /sources/resolve takes optional `season`/`episode` (picks the file
   from a pack) and returns `file_name` and a readable `error`.
 - POST /watch/complete takes `episodes` (a list, for one season) as well as
@@ -414,7 +415,8 @@ The original sketch:
   detail page's mark buttons and every menu item say Mark or Unmark for the
   current selection.
 - The Trakt dot in the top bar can be dismissed ("Don't use Trakt");
-  Settings -> Trakt brings it back.
+  Settings -> Trakt brings it back. (v0.4.3: the dot is gone; Trakt is
+  import-only, S20.)
 
 Styling: dark Netflix-like theme, Tailwind, poster rows with hover scale,
 keyboard + mouse nav. (As built: hand-written CSS, no Tailwind; plus a
@@ -931,3 +933,47 @@ v0.4.2 (PRs #37-#39; design and record: docs/plan-v0.4.2.md), as built:
     the Branding page's authorized domain is `marcpelve.github.io`, and
     Data Access lists only `drive.file`.
 - **Next:** 0.5.0 play next / skip intro; 0.6.0 refactor and CI (S18).
+
+## 20. v0.4.3 (planned 2026-12-10; docs/plan-v0.4.3.md)
+
+As built on branch v0.4.3/round-1:
+- **Recommendations from TMDB** (`app/recommendations.py`,
+  `GET /tmdb/recommendations` -> `{for_you: [...], because: {seed: {id,
+  type, title}, items: [...]} | null}`):
+  - Seeds: the last `FOR_YOU_SEEDS` (10) titles watched, one per (id,
+    type), by `completed_at`, else `updated_at` (rows with no progress and
+    not completed don't count).
+  - `TmdbClient.recommendations(id, type)`: TMDB
+    `/{type}/{id}/recommendations`, cached `TTL_RECOMMENDATIONS` (1 day),
+    items with `media_type`.
+  - For You: merged, ranked by how many seeds recommend a title, then
+    average position, then popularity (`FOR_YOU_MAX` 20). Empty with only
+    one seed.
+  - Because You Watched: the latest seed's picks minus For You's, unless
+    fewer than `BECAUSE_MIN_ITEMS` (4) would remain.
+  - Both skip titles with any watch_progress row or in continue_hidden. One
+    seed's failed lookup drops only its picks.
+  - Frontend: the two rows are appended last on Home and on the Anime tab
+    (`opts.recs`), filtered by `filterByCat`; anime comes from `normTmdb`.
+- **Trakt is import-only:** `GET /trakt/recommendations`,
+  `TraktClient.get_recommendations`, the top-bar dot, its dismiss button and
+  the `trakt_dot_dismissed` setting are gone. Sign-in and Import stay.
+- **Anime tab:** `TmdbClient.anime()` lets each discover call fail on its
+  own (that row comes back empty, logged).
+- **Quit budget:** `DriveBackend(timeout=, get_tries=)`;
+  `create_backend` / `make_cloud_backend` take `timeout` (no retry).
+  `ProgressPusher.flush(budget_s, timeout_s)`. Leaving the app:
+  `LEAVE_SYNC_BUDGET_S` 13 s in all, `QUIT_HTTP_TIMEOUT_S` 3 s per request;
+  the lifespan flush: `SHUTDOWN_FLUSH_BUDGET_S` 4 s, 1.5 s per request.
+  `write_title(deadline=)` raises `WriteSkipped` before the delete when less
+  than two request timeouts are left; skipped titles stay unsynced.
+- **Only changed docs are read:** `DriveBackend.list_versions()` ->
+  `{key: "fileId@modifiedTime"}`; table `remote_seen(scope, key, version,
+  data_ts)` with `scope = "drive:<root folder id>"` (rows of other scopes
+  are dropped). `_pull` skips a doc whose version was already merged; its
+  stored data_ts stands in for the push check. A version is recorded only
+  after a merge without error. Sync log lines add ", N read, M unchanged".
+- **Host check:** `main.reject_foreign_hosts` answers only Host
+  127.0.0.1, localhost or [::1] (400 otherwise, logged); `ALLOWED_HOSTS`.
+- **Library:** `library._cached_details` reads `movie/{id}` / `tv/{id}`
+  for both the offline lookup and the anime flag.
