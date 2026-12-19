@@ -124,8 +124,11 @@ def playback_mode(db_path: str) -> str:
     return mode if mode in PLAYBACK_MODES else DEFAULT_MODE
 
 
-def view(db_path: str) -> dict:
-    """Return the current settings as a flat dict for the frontend."""
+def view(db_path: str, pusher=None) -> dict:
+    """Return the current settings as a flat dict for the frontend.
+
+    *pusher* (app.state.pusher, when there is one) makes the pending count
+    leave out titles it has already pushed."""
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     rows = conn.execute("SELECT key, value FROM settings").fetchall()
@@ -173,12 +176,12 @@ def view(db_path: str) -> dict:
         "languages": [{"code": c, "name": n} for c, n in LANGUAGES],
         "sync": {
             "last_sync": last_sync,
-            "pending_count": pending_push_count(db_path),
+            "pending_count": pending_push_count(db_path, pusher),
         },
     }
 
 
-def update(db_path: str, updates: dict) -> dict:
+def update(db_path: str, updates: dict, pusher=None) -> dict:
     """Apply whitelisted settings; return the refreshed view.
 
     Raises ValueError for an invalid storage_backend value.
@@ -201,17 +204,18 @@ def update(db_path: str, updates: dict) -> dict:
     for key, value in updates.items():
         if key in _WHITELIST:
             _set_setting(db_path, key, str(value))
-    return view(db_path)
+    return view(db_path, pusher)
 
 
 @router.get("")
 async def get_settings(request: Request) -> dict:
-    return view(_db_path(request))
+    return view(_db_path(request), getattr(request.app.state, "pusher", None))
 
 
 @router.put("")
 async def put_settings(request: Request, body: dict) -> dict:
     try:
-        return update(_db_path(request), body)
+        return update(_db_path(request), body,
+                      getattr(request.app.state, "pusher", None))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
