@@ -16,11 +16,13 @@ import sqlite3
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timezone
 from typing import Callable
 
 from app.storage import StorageBackend, build_doc, make_key, parse_key
 from app.title_identity import TYPES, resolve_type
 from app.trakt import TraktClient
+from app.watch import _device_id
 
 log = logging.getLogger("app.sync")
 
@@ -657,19 +659,52 @@ def record_sync_status(db_path, pending_count: int, last_error: str | None) -> N
         conn.close()
 
 
-def pending_push_count(db_path) -> int:
-    """Count watch_progress rows newer than the recorded last_push_at."""
+def _utc_now_sqlite() -> str:
+    """Now in UTC, in the SQLite form updated_at uses ('2026-12-18 20:03:02')."""
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+# SQL twin of normalize_ts: pulled rows keep the other PC's updated_at
+# verbatim, which can be the doc form ('...T...Z'), and a plain string compare
+# of 'T' against ' ' counts a same-day doc-form row as newer.
+_NORM_SQL = "replace(replace(updated_at, 'T', ' '), 'Z', '')"
+
+
+def pending_push_count(db_path, pusher: "ProgressPusher | None" = None) -> int:
+    """How many titles have changes on this PC that Drive doesn't have yet.
+
+    It used to count every watch_progress row newer than the last full sync,
+    so rows the startup pull brought in from the other PC, and titles the
+    30 s pusher or the close sync had already pushed, all showed as pending
+    until the next full sync. Now a title counts when:
+    - the pusher is waiting to push it, or its last push failed; or
+    - it has a row from this device newer than the last full sync that the
+      pusher hasn't pushed since (a change from before this launch, say a
+      crash before the close sync, or one made without scheduling a push).
+    """
+    keys: set[str] = set()
+    pushed_at: dict[str, str] = {}
+    if pusher is not None:
+        keys |= pusher.pending | pusher.unsynced
+        pushed_at = pusher.pushed_at
     conn = _conn(db_path)
     try:
         row = conn.execute("SELECT last_push_at FROM sync_status").fetchone()
-        last_push = (row[0] if row else None) or ""
-        n = conn.execute(
-            "SELECT COUNT(*) FROM watch_progress WHERE updated_at > ?",
-            (last_push,),
-        ).fetchone()[0]
-        return n
+        last_push = normalize_ts((row[0] if row else None) or "")
+        rows = conn.execute(
+            f"SELECT title_id, type, MAX({_NORM_SQL}) AS ts FROM watch_progress "
+            f"WHERE device = ? AND {_NORM_SQL} > ? GROUP BY title_id, type",
+            (_device_id(conn), last_push),
+        ).fetchall()
     finally:
         conn.close()
+    for r in rows:
+        # A legacy row with no type can't be matched to a push: it stays
+        # pending until the next full sync, which records a new last_push_at.
+        key = make_key(r["type"], r["title_id"]) if r["type"] else f"?:{r['title_id']}"
+        if pushed_at.get(key, "") < r["ts"]:
+            keys.add(key)
+    return len(keys)
 
 
 def sync_all_cloud(backend, db_path) -> dict:
@@ -872,6 +907,10 @@ class ProgressPusher:
         # Keys whose push failed or was skipped (Drive not connected): flush
         # retries them, so closing the app pushes everything changed here.
         self._unsynced: set[str] = set()
+        # key -> when its last successful push started (UTC, SQLite form).
+        # pending_push_count uses it so a title pushed since the last full
+        # sync doesn't count as pending.
+        self._pushed_at: dict[str, str] = {}
         self._inflight: set[asyncio.Task] = set()
 
     def schedule(self, key: str) -> None:
@@ -924,6 +963,10 @@ class ProgressPusher:
             return 0
 
         def one(key: str) -> bool:
+            # Stamped before the doc is built: a change made during the push
+            # is newer than the stamp, so it still counts as pending (and its
+            # own schedule() pushes it again).
+            started = _utc_now_sqlite()
             try:
                 written = push_title(backend, self._db_path, key)
             except Exception as e:
@@ -931,6 +974,8 @@ class ProgressPusher:
                 self._unsynced.add(key)
                 return False
             self._unsynced.discard(key)
+            if written:
+                self._pushed_at[key] = started
             return written
 
         if len(keys) == 1:
@@ -945,6 +990,10 @@ class ProgressPusher:
     @property
     def unsynced(self) -> set[str]:
         return set(self._unsynced)
+
+    @property
+    def pushed_at(self) -> dict[str, str]:
+        return dict(self._pushed_at)
 
     async def flush(self) -> int:
         """Cancel timers and push all pending keys now, plus any whose

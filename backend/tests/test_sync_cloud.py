@@ -514,9 +514,14 @@ def test_record_and_pending(tmp_path):
     conn.commit()
     conn.close()
 
-    # Only the row newer than last_push_at counts as pending.
+    # Only a row from this PC newer than last_push_at counts as pending
+    # (rows from the other PC are covered in test_sync_pending.py).
+    conn = _conn(db)
+    conn.execute("INSERT INTO settings (key, value) VALUES ('device_id', 'dev-pc')")
+    conn.commit()
+    conn.close()
     _add_watch(db, 603, "2026-01-03 00:00:00", season=1, episode=2,
-               position_ms=2000)
+               position_ms=2000, device="dev-pc")
     assert pending_push_count(db) == 1
 
 

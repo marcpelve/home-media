@@ -3672,6 +3672,15 @@ async function doTraktSync() {
 }
 
 /* Settings: sync panel (device, drive connect/creds, sync now) */
+// sync_status times are UTC in SQLite form ("2026-12-15 09:30:27"); shown
+// raw they read as local time, hours off. Unparseable values are shown as is.
+function fmtSyncTime(s) {
+  const d = new Date(String(s).replace(" ", "T") + "Z");
+  if (isNaN(d.getTime())) return String(s);
+  return d.toLocaleString(undefined, { year: "numeric", month: "short", day: "numeric",
+    hour: "numeric", minute: "2-digit" });
+}
+
 async function loadSyncStatus() {
   const panel = document.getElementById("sync-panel");
   if (!panel) return;
@@ -3731,8 +3740,10 @@ async function loadSyncStatus() {
     '<button class="btn" id="sync-now">Sync now</button>' +
     '<p class="trakt-msg muted" id="sync-now-msg"></p>';
   if (lastSync) {
-    let lastLine = "Last sync: " + (lastSync.last_sync_at ? esc(lastSync.last_sync_at) : "");
-    if (lastSync.last_push_at) lastLine += " &mdash; pushed: " + esc(lastSync.last_push_at);
+    let lastLine = "Last sync: " + (lastSync.last_sync_at ? esc(fmtSyncTime(lastSync.last_sync_at)) : "");
+    // A full sync stamps both with the same time; only a differing push time adds anything.
+    if (lastSync.last_push_at && lastSync.last_push_at !== lastSync.last_sync_at)
+      lastLine += " &mdash; pushed: " + esc(fmtSyncTime(lastSync.last_push_at));
     if (lastSync.last_error) lastLine += " &mdash; error: " + esc(lastSync.last_error);
     html += '<p class="muted">' + lastLine + '</p>';
   }
@@ -3850,20 +3861,32 @@ async function loadSyncStatus() {
   const syncBtn = document.getElementById("sync-now");
   if (syncBtn) syncBtn.addEventListener("click", async () => {
     const msg = document.getElementById("sync-now-msg");
+    // Read before disabling: a disabled button loses focus.
+    const hadFocus = document.activeElement === syncBtn;
     syncBtn.disabled = true;
     if (msg) msg.textContent = "Syncing\u2026";
+    let text;
     try {
       const res = await api("/sync", { method: "POST" });
       if (res.error) {
-        if (msg) msg.textContent = res.error;
+        text = res.error;
       } else {
-        if (msg) msg.textContent = "Synced: " + (res.pushed || 0) + " pushed, " + (res.pulled || 0) + " pulled";
+        text = "Synced: " + (res.pushed || 0) + " pushed, " + (res.pulled || 0) + " pulled";
         if (res.pulled) progressChanged();
       }
     } catch (e) {
-      if (msg) msg.textContent = "Sync failed: " + e.message;
+      text = "Sync failed: " + e.message;
     }
-    syncBtn.disabled = false;
+    // Re-render so "Last sync" and "pending" show this sync, not the values
+    // from when the panel opened. That replaces the button and the message,
+    // so the result is written into the new message and focus goes back to
+    // the new button (Settings moves real focus; it would otherwise drop).
+    await loadSyncStatus();
+    const newMsg = document.getElementById("sync-now-msg");
+    if (newMsg) newMsg.textContent = text;
+    const newBtn = document.getElementById("sync-now");
+    if (newBtn && hadFocus) newBtn.focus();
+    else if (newBtn === syncBtn) syncBtn.disabled = false;
   });
 }
 
