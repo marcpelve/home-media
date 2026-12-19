@@ -95,7 +95,8 @@ def status(request: Request) -> dict:
         # Effective backend (auto-selected when no explicit setting), so the
         # status reflects what is actually in use.
         "storage_backend": effective_backend(settings),
-        "pending_count": pending_push_count(_db_path(request)),
+        "pending_count": pending_push_count(
+            _db_path(request), getattr(request.app.state, "pusher", None)),
         "last_sync": (
             {
                 "last_sync_at": row["last_sync_at"],
