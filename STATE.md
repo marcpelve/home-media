@@ -944,6 +944,24 @@ Full design: PLAN.md. This file tracks multi-session progress.
   call), §5 (Library offline lookup), the sync reads only changed Drive docs,
   and a Host check. 617 backend tests, 15 browser tests. Not yet tested on
   the dev PC.
+- (2026-12-19) Sync panel (PR #41, merged to main, then merged into
+  v0.4.3/round-1): "pending" counts titles with changes on this PC that
+  Drive doesn't have (the pusher's queue and failures, plus this device's
+  rows newer than the last full sync that the pusher hasn't pushed), not
+  every row newer than the last sync; Sync now re-renders the panel; sync
+  times in local time. Tested on the dev PC.
+- (2026-12-19) Round 1 tested on the dev PC: logs clean, changed-only sync
+  ("0 read, 156 unchanged"), quitting mid-play reaches the HTPC. Fixes from
+  testing on the branch: Because You Watched is one row per tab (an anime
+  watched last left Movies and TV with none), and Low spec HDR
+  (app/hdr_lowspec.py, Settings > Playback > HDR > "On an SDR screen"):
+  vo=gpu + the fast profile for an HDR video on a screen that stays SDR,
+  found with the user's tests in mpv's console on the HTPC (gpu-next took
+  39 ms per frame on its 4K30 TV; docs/playback-smoothness.md). Falls back
+  to video-sync=audio only when frames keep coming late. 666 backend tests,
+  16 browser tests. PR #42.
+- (2026-12-19) Release prep v0.4.3 (branch release/v0.4.3): version bumped
+  in the five files. The user tests Low spec with the release itself.
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 
