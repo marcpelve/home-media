@@ -9,7 +9,10 @@ What it checks:
   out, and a row left empty by a tab isn't drawn.
 - No Trakt dot in the top bar, even when Trakt isn't signed in: Trakt is
   only the optional history import now.
-- With `because: null` (nothing watched yet), only what there is is drawn.
+- "Because You Watched" follows the tab: each tab draws its own row (the
+  title last watched in that tab), and a tab with none draws no Because
+  row. Only one is ever drawn.
+- With `because: {}` (nothing watched yet), only what there is is drawn.
 
 The items are shaped as GET /tmdb/recommendations returns them: TMDB list
 results (real titles, with their genre_ids / original_language /
@@ -54,10 +57,21 @@ NINE_ONE_ONE = tv(75219, "9-1-1", [18, 80])
 CHICAGO_PD = tv(58841, "Chicago P.D.", [80, 18])
 FRIEREN = tv(209867, "Frieren: Beyond Journey's End", [16, 10759, 10765], "ja", "JP")
 
+ROOKIE = {"id": 79744, "type": "tv", "title": "The Rookie"}
+YOUR_NAME = {"id": 372058, "type": "movie", "title": "Your Name."}
+INCEPTION = {"id": 27205, "type": "movie", "title": "Inception"}
 RECS = {
     "for_you": [BETTER_CALL_SAUL, DEMON_SLAYER, WEATHERING, DUNE2],
-    "because": {"seed": {"id": 79744, "type": "tv", "title": "The Rookie"},
-                "items": [NINE_ONE_ONE, CHICAGO_PD, FRIEREN]},
+    # One row per tab, as the backend builds them: each from the title last
+    # watched in that tab, its picks kept to the tab. No anime show watched,
+    # so Anime > Shows has none.
+    "because": {
+        "all": {"seed": ROOKIE, "items": [NINE_ONE_ONE, CHICAGO_PD, FRIEREN]},
+        "tv": {"seed": ROOKIE, "items": [NINE_ONE_ONE, CHICAGO_PD]},
+        "movie": {"seed": INCEPTION, "items": [DUNE2]},
+        "anime": {"seed": YOUR_NAME, "items": [FRIEREN, WEATHERING]},
+        "anime:movie": {"seed": YOUR_NAME, "items": [WEATHERING]},
+    },
 }
 POPULAR = {"movie": [movie(27205, "Inception", [28, 878, 12])],
            "tv": [tv(1396, "Breaking Bad", [18, 80])]}
@@ -157,34 +171,45 @@ def main():
         check("no Trakt dot (Trakt not signed in)", not any("Trakt" in d for d in dots), dots)
         check("no status call to Trakt", "/trakt/status" not in fake.calls)
 
+        def because_rows():
+            return [t for t, _ in rows(page) if t.startswith("Because")]
+
         click_tab(page, "main", "TV")
-        check("TV: no anime in the last two rows",
+        check("TV: the last show's row, no anime",
               last_two(page) == [["Recommended for You", ["tv:60059"]],
                                  ["Because You Watched The Rookie", ["tv:75219", "tv:58841"]]],
               last_two(page))
 
         click_tab(page, "main", "Movies")
-        r = rows(page)
-        check("Movies: an empty Because You Watched isn't drawn; For You is last",
-              r[-1] == ["Recommended for You", ["movie:693134"]]
-              and not any(t.startswith("Because") for t, _ in r), r)
+        check("Movies: the last movie's row (not the show watched last)",
+              last_two(page) == [["Recommended for You", ["movie:693134"]],
+                                 ["Because You Watched Inception", ["movie:693134"]]],
+              last_two(page))
+        check("Movies: one Because row", because_rows() == ["Because You Watched Inception"],
+              because_rows())
 
         click_tab(page, "main", "Anime")
         page.wait_for_selector("#app .row h2:text-is('Popular Anime')", timeout=5000)
         r = rows(page)
-        check("Anime: the recommendation rows are last, anime only",
+        check("Anime: the recommendation rows are last, from the last anime",
               r[-2:] == [["Recommended for You", ["tv:85937", "movie:568160"]],
-                         ["Because You Watched The Rookie", ["tv:209867"]]], r)
+                         ["Because You Watched Your Name.", ["tv:209867", "movie:568160"]]], r)
+        check("Anime: one Because row", because_rows() == ["Because You Watched Your Name."],
+              because_rows())
         click_tab(page, "sub", "Movies")
         r = rows(page)
-        check("Anime > Movies: only the anime movie",
-              r[-1] == ["Recommended for You", ["movie:568160"]]
-              and not any(t.startswith("Because") for t, _ in r), r)
+        check("Anime > Movies: the anime movie's row",
+              r[-2:] == [["Recommended for You", ["movie:568160"]],
+                         ["Because You Watched Your Name.", ["movie:568160"]]], r)
+        click_tab(page, "sub", "Shows")
+        r = rows(page)
+        check("Anime > Shows: no anime show watched, no Because row",
+              not because_rows() and r[-1][0] == "Recommended for You", r)
 
         # Nothing watched yet: no Because row; an empty For You isn't drawn.
         click_tab(page, "sub", "All")
         click_tab(page, "main", "All")
-        fake.recs = {"for_you": [], "because": None}
+        fake.recs = {"for_you": [], "because": {}}
         open_home(page)
         r = rows(page)
         check("nothing watched: no recommendation rows", [t for t, _ in r] == ["Popular"], r)

@@ -823,18 +823,28 @@ function continueItems(watch) {
 // recommendations for what was watched here. "Because You Watched" is the
 // very last row. Items are TMDB list results, so normTmdb types them and
 // tags anime; opts.recs marks them for the Anime tab.
+// There's one "Because You Watched" per tab (recs.because[tabKey], from the
+// title last watched in that tab); opts.because says which, and
+// renderHomeRows draws only the open tab's.
 function recommendationRows(recs) {
   const items = (list) => (list || [])
     .filter((it) => it.media_type === "movie" || it.media_type === "tv")
     .map((it) => normTmdb(it, it.media_type))
     .filter((it) => it.poster_path);
   const out = [["Recommended for You", items(recs.for_you), { recs: true }]];
-  const b = recs.because;
-  if (b && b.seed) {
+  for (const [cat, b] of Object.entries(recs.because || {})) {
+    if (!b || !b.seed) continue;
     const name = b.seed.title ? "Because You Watched " + b.seed.title : "Because You Watched";
-    out.push([name, items(b.items), { recs: true }]);
+    out.push([name, items(b.items), { recs: true, because: cat }]);
   }
   return out;
+}
+
+// The recs.because key for a tab: "movie", "tv", "all", "anime", or
+// "anime:tv" / "anime:movie" under Anime's Shows / Movies.
+function recsTabKey(category, sub) {
+  if (category === "anime") return sub && sub !== "all" ? "anime:" + sub : "anime";
+  return category || "all";
 }
 
 function buildHomeRows(watch, popular, trending, latest, recs) {
@@ -920,7 +930,9 @@ function renderHomeRows(rows, category, allRejected, sub) {
   }
 
   let rendered = 0;
+  const recsKey = recsTabKey(category, sub);
   for (const [title, items, opts] of shown) {
+    if (opts && opts.because && opts.because !== recsKey) continue;
     const row = makeRow(title, filterByCat(items, category, sub), opts);
     if (row) { app.appendChild(row); rendered++; }
   }
