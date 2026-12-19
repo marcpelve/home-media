@@ -41,8 +41,11 @@ between your PCs), using TMDB's "people who liked this also liked" lists:
 - **Recommended for You** mixes the recommendations for your last 10 or so
   titles; a title several of them point to comes first.
 - **Because You Watched <title>** (the very last row) is for the title you
-  watched most recently. It skips what the row above already shows, unless
-  that would leave it almost empty.
+  watched most recently **in the tab you're on**: the last movie on Movies,
+  the last show on TV, the last anime on Anime (and the last anime show or
+  movie under Shows / Movies), the last of anything on All. A tab where you
+  haven't watched anything yet has no Because row. It skips what the row
+  above already shows, unless that would leave it almost empty.
 
 Neither shows anything you've already watched or removed from Continue
 Watching. They follow the All / Movies / TV / Anime tabs like every other
@@ -136,6 +139,13 @@ and secret once under "Drive credentials"). After that:
   stops mpv and pushes what changed on this PC, in about 3 seconds. It asks
   first only while a download is running. If Drive doesn't answer, the app
   closes anyway, and the next sync from this PC sends what was left.
+- **The panel:** **pending** is how many titles have changes on this PC
+  that Drive doesn't have yet (progress pulled from your other PC doesn't
+  count). **Sync now** updates it and **Last sync** straight away; times are
+  your local time.
+- **Every 5 minutes** the app syncs in the background. Since 0.4.3 it
+  downloads only the titles that changed on Drive since its last look
+  (backend.log: `..., 0 read, 156 unchanged`).
 - **What the app can see:** since 0.4.2 it asks Google only for the files
   it created itself (the `drive.file` permission), which is the HomeMedia
   folder and its files. It can't see anything else in your Drive.
@@ -170,6 +180,18 @@ window is on) to HDR before the film
 starts (the screen goes black for a couple of seconds while "Starting the
 player…" shows), and back when you stop. If you turned Windows HDR on
 yourself, it's left alone.
+
+**HDR on an SDR screen** (Settings -> Playback -> HDR -> On an SDR screen):
+when the screen stays in SDR (switching off, or a display without HDR), the
+player converts HDR to SDR itself. **Best quality** (the default) uses
+mpv's best converter. **Low spec** uses a lighter one, for a PC where HDR
+videos stutter and SDR ones don't (on the HTPC's 4K30 TV it brought a frame
+from 39 ms to about 27 ms, inside the 41.7 ms a frame lasts). It switches
+before the film starts (a moment of black), and if frames still keep
+coming late, it switches that film to a simpler frame timing. Colours are
+a little less accurate. Dolby Vision files with no HDR10 layer (profile 5)
+always use Best quality: the lighter converter shows them green or purple.
+The setting is per PC.
 
 **Now Playing** closes by itself when the episode ends. Your position is
 saved every 10 seconds while something plays, wherever you are in the app.

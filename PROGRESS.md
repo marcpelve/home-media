@@ -3,7 +3,7 @@
 Lightweight native Windows media app to replace Kodi.
 Design: PLAN.md  ·  Detailed log: STATE.md  ·  Latest handoff: HANDOFF.md  ·  This file: phase checklist.
 
-**All build phases done. Current release: v0.4.2 (2026-12-10, built by CI). Next: the backlog in docs/review-2026-12-10-v0.4.2.md (its "Suggested order"), then 0.5.0 (play next, skip intro) and 0.6.0 (refactor, tests in CI).**
+**All build phases done. Current release: v0.4.3 (2026-12-19, built by CI). Next: test Low spec on the HTPC with the release, then the backlog in docs/review-2026-12-19-v0.4.3.md (its "Suggested order"), then 0.5.0 (play next, skip intro) and 0.6.0 (refactor, tests in CI).**
 
 ## Phases
 
@@ -64,6 +64,11 @@ Design: PLAN.md  ·  Detailed log: STATE.md  ·  Latest handoff: HANDOFF.md  · 
       Shows / Movies under it); Drive asks only for the files the app
       created (drive.file), and Drive reads allow 15 s with one retry
       (PRs #37-#39)
+- [x] v0.4.3 (2026-12-19) - recommendations from TMDB (Because You Watched
+      per tab), Trakt import-only; Low spec HDR for HDR on an SDR screen;
+      the sync downloads only changed docs; quitting has its own Drive
+      budget; the Drive panel's pending count and Sync now refresh; the
+      Anime tab survives one failed call; Host check (PRs #41-#43)
 
 ## Cloud-storage sync (PLAN.md S16) - complete
 
@@ -239,18 +244,27 @@ v0.4.2 (PRs #37, #38; tested on the dev PC 2026-12-10):
       reconnecting reuses the HomeMedia folder
 - [x] Drive reads: 15 s timeout, one retry
 
-## v0.4.3 (planned 2026-12-10; docs/plan-v0.4.3.md, PLAN.md S20)
+## v0.4.3 (planned 2026-12-10, released 2026-12-19; docs/plan-v0.4.3.md, PLAN.md S20)
 
-Round 1 (branch v0.4.3/round-1; not yet tested on the dev PC):
-- [-] Recommended for You and Because You Watched X from TMDB, the last
+Round 1 (PR #42; tested on the dev PC 2026-12-19, Low spec only in mpv's
+console on the HTPC):
+- [x] Recommended for You and Because You Watched X from TMDB, the last
       two rows on Home (and on the Anime tab)
-- [-] Trakt import-only: no top-bar dot, no Trakt recommendations
-- [-] Review 2026-12-10 §1: quitting has its own short Drive budget
-- [-] Sync reads only the Drive docs that changed
-- [-] Review 2026-12-10 §2: one failed TMDB call no longer empties the
+- [x] From testing: Because You Watched per tab (the last title of that kind)
+- [x] Trakt import-only: no top-bar dot, no Trakt recommendations
+- [x] Review 2026-12-10 §1: quitting has its own short Drive budget
+- [x] Sync reads only the Drive docs that changed
+- [x] Review 2026-12-10 §2: one failed TMDB call no longer empties the
       Anime tab
-- [-] Review 2026-12-10 §5: Library offline lookup for shows
-- [-] Host check (DNS rebinding)
+- [x] Review 2026-12-10 §5: Library offline lookup for shows
+- [x] Host check (DNS rebinding)
+- [x] From testing: Low spec HDR (Settings > Playback > HDR > On an SDR
+      screen) with the late-frame fallback
+- [-] Low spec in the app on the HTPC (review 2026-12-19 §3): tested with
+      the release
+
+Also in the release: the Drive panel's pending count and Sync now refresh
+(PR #41, tested on the dev PC 2026-12-19).
 
 ## Next
 - [x] HTPC on 0.4.2 and reconnected (2026-12-10)
@@ -275,7 +289,9 @@ Round 1 (branch v0.4.3/round-1; not yet tested on the dev PC):
       the dev PC pulled 121 rows from the HTPC)
 - [ ] Older review items (docs/review-*.md), e.g. the port
       check trusting anything on :8790, Drive PATCH instead of delete +
-      create, reading every remote doc every 5 minutes
+      create (reading every remote doc every 5 minutes: done in 0.4.3)
+- [ ] Review 2026-12-19: For You per tab (§1), record our own pushes'
+      Drive version (§2)
 
 ## Legend
 

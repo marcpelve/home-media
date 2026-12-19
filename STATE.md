@@ -962,6 +962,12 @@ Full design: PLAN.md. This file tracks multi-session progress.
   16 browser tests. PR #42.
 - (2026-12-19) Release prep v0.4.3 (branch release/v0.4.3): version bumped
   in the five files. The user tests Low spec with the release itself.
+- (2026-12-19) v0.4.3 released by CI (tag on 9c3e8f2, PRs #42 and #43):
+  published, workflow green, setup .exe + .sig, .nsis.zip + .sig,
+  latest.json (0.4.3, signed, url downloads, 206). GitHub has main and
+  gh-pages. Wrap-up: sandbox branches removed; nothing created on the PCs.
+  New backlog: docs/review-2026-12-19-v0.4.3.md (For You per tab; our own
+  pushes re-read once; Low spec's first real run on the HTPC).
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 
@@ -1192,6 +1198,18 @@ Resolved since the prior handoff:
   Two rows at the bottom of Home, "Recommended for You" then "Because You
   Watched X" last (the user's choice of both). Trakt stays for the one-time
   import only.
+- (2026-12-19) "Because You Watched" is per tab (the user, round 1 testing:
+  "in movies, the last movie. In tv shows, the last tv show, and then
+  anime").
+- (2026-12-19) Low spec HDR is a setting, off by default, not automatic: the
+  dev PC keeps gpu-next; the user turns it on per PC ("a low spec mode for
+  hdr on an sdr screen", keeping the existing behaviour as the other
+  option). It keeps display-resample + interpolation (smooth at the HTPC's
+  30 Hz) and falls back to video-sync=audio only for sustained late
+  frames; the user pointed out that the renderer switch, unpausing and
+  seeking each hitch once.
+- (2026-12-19) The user tests v0.4.3's Low spec with the release itself
+  rather than a branch build.
 
 ## Already tried / didn't work
 - Delegating P0a to opencode: it wrote all files and passed 3 tests, but wedged
@@ -1274,6 +1292,17 @@ Resolved since the prior handoff:
   placeholder links don't pass.
 - (2026-12-10) httpx's default 5 s timeout for Drive reads: a sync lost 4
   titles to ReadTimeout. Now 15 s and one retry.
+- (2026-12-19) HDR on the HTPC's SDR screen (4K30 TV, gpu-next): tried in
+  mpv's console, one at a time: hdr-compute-peak=no (no change),
+  interpolation=no (slightly better), apply-profile fast (much better, still
+  short), video-sync=audio and gamut-mapping-mode=clip (a few % each).
+  gpu-next's conversion stayed at 28-44 ms a frame. vo=gpu was the fix,
+  but only with the fast profile, and video-sync=audio or the cheap redraws
+  the fast profile allows (vo=gpu alone: ~20 ms per redraw). Details:
+  docs/playback-smoothness.md.
+- (2026-12-19) Commits with marc.pelve@gmail.com: GitHub refuses the push
+  (GH007, the account's email is private). Use
+  8886099+marcpelve@users.noreply.github.com.
 
 ## Blockers / notes
 - Tauri CLI installed (npm -g @tauri-apps/cli, v2.12.4) and on PATH.
