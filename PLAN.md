@@ -936,10 +936,11 @@ v0.4.2 (PRs #37-#39; design and record: docs/plan-v0.4.2.md), as built:
 
 ## 20. v0.4.3 (planned 2026-12-10; docs/plan-v0.4.3.md)
 
-As built on branch v0.4.3/round-1:
+As built (released 2026-12-19, tag v0.4.3 on 9c3e8f2; PRs #41-#43):
 - **Recommendations from TMDB** (`app/recommendations.py`,
-  `GET /tmdb/recommendations` -> `{for_you: [...], because: {seed: {id,
-  type, title}, items: [...]} | null}`):
+  `GET /tmdb/recommendations` -> `{for_you: [...], because: {cat: {seed:
+  {id, type, title}, items: [...]}}}`, `because` empty when nothing's been
+  watched):
   - Seeds: the last `FOR_YOU_SEEDS` (10) titles watched, one per (id,
     type), by `completed_at`, else `updated_at` (rows with no progress and
     not completed don't count).
@@ -949,8 +950,15 @@ As built on branch v0.4.3/round-1:
   - For You: merged, ranked by how many seeds recommend a title, then
     average position, then popularity (`FOR_YOU_MAX` 20). Empty with only
     one seed.
-  - Because You Watched: the latest seed's picks minus For You's, unless
-    fewer than `BECAUSE_MIN_ITEMS` (4) would remain.
+  - Because You Watched, one per tab (`CATS`: all, movie, tv, anime,
+    anime:tv, anime:movie): the seed is the newest title that shows under
+    that tab (`cats_of`; anime from the cached TMDB details, a title with
+    none looked up once). Its picks are kept to the tab (`in_cat`,
+    `rec_is_anime` on TMDB's genre_ids / language), minus that tab's For
+    You picks, unless fewer than `BECAUSE_MIN_ITEMS` (4) would remain. The
+    frontend draws only the open tab's (`recsTabKey`, `opts.because`).
+    Round 1 testing: one row from the very last title left Movies and TV
+    empty after an anime. For You is still one list (review 2026-12-19 §1).
   - Both skip titles with any watch_progress row or in continue_hidden. One
     seed's failed lookup drops only its picks.
   - Frontend: the two rows are appended last on Home and on the Anime tab
@@ -977,3 +985,29 @@ As built on branch v0.4.3/round-1:
   127.0.0.1, localhost or [::1] (400 otherwise, logged); `ALLOWED_HOSTS`.
 - **Library:** `library._cached_details` reads `movie/{id}` / `tv/{id}`
   for both the offline lookup and the anime flag.
+- **Pending count** (#41): `pending_push_count(db_path, pusher)` counts
+  titles: the pusher's queue (`pending`) and failures (`unsynced`), plus
+  titles with a watch row from this device (`watch._device_id`) newer than
+  the last full sync that the pusher hasn't pushed since
+  (`ProgressPusher.pushed_at`, stamped when a push starts). Timestamps are
+  compared normalized (pulled rows keep the doc form). Sync now re-renders
+  the panel; times shown in local time.
+- **Low spec HDR** (`app/hdr_lowspec.py`, setting `hdr_sdr_mode`:
+  `quality` default / `low_spec`, Settings > Playback > HDR > "On an SDR
+  screen"):
+  - /play loads the file paused when HDR switching could apply **or** low
+    spec is on. After `HdrSwitcher.video_loaded`, `maybe_apply` checks:
+    PQ/HLG video, not switched, `HdrSwitcher.output_hdr` not True (Windows
+    HDR off or unknown), Dolby Vision profile (`current-tracks/video/
+    dolby-vision-profile`) not 5 or 10. Then `set vo gpu` and
+    `apply-profile fast`; the playback mode's own timing stays.
+  - If /play got no video params in time, the watcher's `_check_hdr`
+    applies it mid-film.
+  - `MpvClient.mark_needs_fresh_start`: the next `ensure_running` restarts
+    mpv, so the next file gets the launch options again.
+  - `FallbackWatch` (watcher poll, 2 s): `frame-drop-count` +
+    `vo-delayed-frame-count`; falls back to `video-sync=audio` once late
+    frames show in `BAD_POLLS` (5) of the last `WINDOW_POLLS` (8) polls
+    and total `MIN_LATE` (15)+. The first `GRACE_S` (15 s), pauses, and
+    `SETTLE_S` (5 s) after an unpause or a seek don't count.
+  - Measurements: docs/playback-smoothness.md, "HDR on an SDR screen".

@@ -10,11 +10,12 @@ mpv playback, watch tracking with a local SQLite source of truth synced
 across machines via Google Drive (Trakt is a one-time history import).
 
 Full design: PLAN.md. Detailed log: STATE.md. Latest handoff: HANDOFF.md.
-v0.4.2 is released (the Anime tab, Drive narrowed to drive.file; PLAN.md
-S19, docs/plan-v0.4.2.md). docs/plan-v0.4.0.md records what 0.5.0 and
-0.6.0 will be.
-Improvement backlog: docs/review-2026-12-10-v0.4.2.md first (review of
-v0.4.1 and v0.4.2), then docs/review-2026-12-09-v0.4.0.md, then
+v0.4.3 is released (TMDB recommendations, Low spec HDR, changed-only
+sync; PLAN.md S20, docs/plan-v0.4.3.md). docs/plan-v0.4.0.md records what
+0.5.0 and 0.6.0 will be.
+Improvement backlog: docs/review-2026-12-19-v0.4.3.md first (review of
+v0.4.3), then docs/review-2026-12-10-v0.4.2.md, then
+docs/review-2026-12-09-v0.4.0.md, then
 docs/review-2026-12-08-v0.3.0.md, then
 docs/review-2026-12-07-v0.2.6.md, then
 docs/review-2026-12-05-v0.2.5.md (v0.2.4-v0.2.5),
@@ -119,7 +120,9 @@ Playback design and the Kodi comparison: docs/playback-smoothness.md.
    (desktop/tests/) for UI changes and run it before handing over a build.
    smoke_quit.py shows the cheap kind: fake the backend with page.route and
    stub `window.__TAURI_INTERNALS__.invoke`, so no backend is needed.
-6. Commits are under the user's name (Marc Pelve), with no AI co-author or
+6. Commits are under the user's name (Marc Pelve) with the GitHub no-reply
+   address `8886099+marcpelve@users.noreply.github.com` (GitHub refuses a
+   push with the private gmail address, GH007), with no AI co-author or
    session lines. PRs opened through Claude's GitHub access get a "Generated
    by Claude Code" footer appended; the user deletes it in the browser.
 7. Fixes from one test round ship together as one PR (a release branch):
@@ -219,7 +222,13 @@ Playback design and the Kodi comparison: docs/playback-smoothness.md.
   writes are never retried.
 - Anime = Animation (genre 16) + Japanese (original language ja or origin
   country JP), in one place per side: `seasons.is_anime` (backend) and
-  `tmdbIsAnime` (main.js). Tabs filter with `filterByCat`.
+  `tmdbIsAnime` (main.js). Tabs filter with `filterByCat`. A row built from
+  "the last thing watched" must pick per tab (`recommendations.CATS`,
+  `recsTabKey`): filtering one list by tab left tabs empty.
+- Low spec HDR (app/hdr_lowspec.py) changes mpv options at runtime (`vo`,
+  the fast profile). Anything that does must call
+  `MpvClient.mark_needs_fresh_start`, or the next file inherits them. Read
+  docs/playback-smoothness.md ("HDR on an SDR screen") before changing it.
 - Test data comes from real data: an invented season name once made a
   test pass that the real page failed. scripts/anime_survey.py's output
   (on the dev PC, %LOCALAPPDATA%\HomeMedia\logs\anime_survey.json) has
