@@ -142,7 +142,7 @@ def about(browser, app_build, health):
     page.route(FRONTEND, index)
     page.route("http://127.0.0.1:8790/**", route)
     page.goto(FRONTEND)
-    page.wait_for_function("typeof loadUpdatesStatus === 'function'")
+    page.wait_for_function("typeof boot === 'function'")
     page.evaluate("""async () => {
       const d = document.createElement("div"); d.id = "updates-panel";
       document.body.replaceChildren(d); await loadUpdatesStatus(); }""")

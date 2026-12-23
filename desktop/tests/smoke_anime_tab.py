@@ -151,7 +151,7 @@ def click_tab(page, level, label):
 def open_page(page):
     page.goto(FRONTEND)
     page.wait_for_selector("#power")
-    page.wait_for_function("typeof navPush === 'function'")
+    page.wait_for_function("typeof boot === 'function'")
 
 
 def main():

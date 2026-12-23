@@ -268,7 +268,8 @@ Picked by the user from a list of improvements:
   the episode watched. Skip intro only when its times are known (chapters;
   AniSkip for anime, to be probed).
 - **0.6.0, refactor and workflow:** tests in GitHub Actions, main.js split
-  into files by area, other code and workflow cleanups.
+  into files by area, other code and workflow cleanups. *(Update 2026-12-23:
+  done in 0.4.5. 0.6.0 is now UI/UX improvements.)*
 
 ## C. Other improvements (candidates; the user picks)
 - Review 2026-12-08 §6 (S): quitting gives up before the backend stops

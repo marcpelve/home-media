@@ -164,8 +164,8 @@ def open_page(browser, backend):
     backend.install(page)
     page.goto(FRONTEND)
     page.wait_for_selector("#power")
-    # #power is in index.html; main.js may not have run yet (a loaded PC).
-    page.wait_for_function("typeof navPush === 'function'")
+    # #power is in index.html; main.js (the last file) may not have run yet (a loaded PC).
+    page.wait_for_function("typeof boot === 'function'")
     return page
 
 

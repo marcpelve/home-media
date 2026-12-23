@@ -148,7 +148,7 @@ def click_tab(page, level, label):
 def open_home(page):
     page.goto(FRONTEND)
     page.wait_for_selector("#power")
-    page.wait_for_function("typeof navPush === 'function'")
+    page.wait_for_function("typeof boot === 'function'")
     page.wait_for_selector("#app .row .card", timeout=5000)
     page.wait_for_timeout(300)
 

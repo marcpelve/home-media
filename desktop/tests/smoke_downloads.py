@@ -83,7 +83,7 @@ def new_page(browser, calls):
 
     page.route("http://127.0.0.1:8790/**", route)
     page.goto(FRONTEND)
-    page.wait_for_function("typeof navPush === 'function'")
+    page.wait_for_function("typeof boot === 'function'")
     # Wait for boot() to render Home: navigating before that lets boot's
     # renderHome replace the screen the test opened (a rare timeout).
     page.wait_for_selector("#app .cat-tabs")

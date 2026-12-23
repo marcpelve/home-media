@@ -2,11 +2,11 @@
 // picker, episode grid, Play / Sources / mark-watched controls).
 //
 // Split out of main.js (v0.4.0, review 2026-12-08 §7) when anime seasons
-// reworked this page. Loaded by index.html BEFORE main.js as a classic
-// script: it shares the page's global scope, so it uses main.js helpers
+// reworked this page. Loaded by index.html BEFORE the other files, as a
+// classic script: it shares the page's global scope, so it uses their helpers
 // (api, el, startPlayback, the watched-state functions, ...) freely, but
-// only inside functions: main.js hasn't run yet when this file loads, so no
-// top-level code here may touch its bindings.
+// only inside functions: they haven't run yet when this file loads, so no
+// top-level code here may touch their bindings.
 
 async function openDetail(id, type, season, episode, autoplay, pick) {
   try {

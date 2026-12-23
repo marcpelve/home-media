@@ -981,6 +981,14 @@ Full design: PLAN.md. This file tracks multi-session progress.
   tests.
 - (2026-12-23) Release prep v0.4.4 (branch release/v0.4.4): version bumped
   in the five files.
+- (2026-12-23) v0.4.4 released by CI (tag on c4f6b31, PRs #46 and #47):
+  published, workflow green, assets and latest.json checked (0.4.4, signed,
+  url downloads, 206).
+- (2026-12-23) 0.4.5, the refactor planned for 0.6.0: tests on GitHub for
+  every push (PR #48), build version in About and backend.log (PR #49), and
+  main.js split into 16 files by area, cut in place (branch
+  v0.4.5/split-main). Tested on the dev PC: every screen, menus, playback,
+  quitting. 721 backend tests, 17 browser tests.
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 
@@ -1223,6 +1231,10 @@ Resolved since the prior handoff:
   seeking each hitch once.
 - (2026-12-19) The user tests v0.4.3's Low spec with the release itself
   rather than a branch build.
+- (2026-12-23) The refactor and tests in GitHub Actions moved from 0.6.0
+  into 0.4.5, ahead of 0.5.0, so play next is built with tests on every
+  push. 0.6.0 is repurposed for UI/UX improvements; the user gives the
+  details later. This replaces the 0.6.0 entry of 2026-12-09.
 
 ## Already tried / didn't work
 - Delegating P0a to opencode: it wrote all files and passed 3 tests, but wedged
