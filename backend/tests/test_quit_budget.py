@@ -119,13 +119,13 @@ def _add_titles(db, ids) -> None:
 
 
 def test_leaving_on_a_slow_drive_stays_within_the_budget(tmp_path, monkeypatch):
-    """24 changed titles on a Drive that takes 0.3 s per request: leaving
+    """96 changed titles on a Drive that takes 0.3 s per request: leaving
     returns about when the budget runs out instead of pushing them all,
     the rest stay unsynced for the next full sync, and every title still
     has its doc on Drive (no delete without its create)."""
     db = tmp_path / "d.db"
     init_db(db)
-    ids = list(range(1001, 1025))
+    ids = list(range(1001, 1097))
     _add_titles(db, ids)
     drv = InMemoryDrive()
     fast = _backend(drv.handler)
@@ -152,8 +152,10 @@ def test_leaving_on_a_slow_drive_stays_within_the_budget(tmp_path, monkeypatch):
 
     result, elapsed, unsynced = asyncio.run(run())
     assert made == [0.2]
-    # Without the budget all 24 are pushed, 8 at a time: about 4 s here.
-    assert elapsed < 3.0
+    # About 2 s; all 96, which is what happens without the budget, take over
+    # 14 s. The limit is far from both: GitHub's machines can stall for
+    # seconds.
+    assert elapsed < 8.0
     assert unsynced, "some titles should be left for the next sync"
     assert result["pushed"] + len(unsynced) == len(ids)
     assert result["error"] == f"{len(unsynced)} title(s) not pushed"
@@ -215,7 +217,7 @@ def test_leaving_doesnt_wait_past_the_budget_for_a_running_push(tmp_path, monkey
     drv = InMemoryDrive()
 
     def stuck(request):
-        release.wait(10)
+        release.wait(30)
         return drv.handler(request)
 
     monkeypatch.setattr(sync, "LEAVE_SYNC_BUDGET_S", 0.5)
@@ -233,4 +235,4 @@ def test_leaving_doesnt_wait_past_the_budget_for_a_running_push(tmp_path, monkey
         return result, elapsed
 
     result, elapsed = asyncio.run(run())
-    assert elapsed < 2.0
+    assert elapsed < 10

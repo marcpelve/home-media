@@ -279,8 +279,8 @@ def test_uncached_title_asks_tmdb_from_the_worker_thread(real_lookup):
 def test_a_slow_tmdb_does_not_hold_up_playback(real_lookup, monkeypatch):
     client, fake = real_lookup
     monkeypatch.setattr(play_router, "_LOOKUP_TIMEOUT_S", 0.2)
-    app.state.tmdb_client = _AsyncTmdb("de", delay=5)
+    app.state.tmdb_client = _AsyncTmdb("de", delay=30)
     start = time.monotonic()
     _play(client, title_id=13, type="movie")
-    assert time.monotonic() - start < 2
+    assert time.monotonic() - start < 10
     assert _prefs(fake) == [("prefs", "en", "en")]

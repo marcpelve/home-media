@@ -227,14 +227,14 @@ def test_a_slow_nyaa_is_cut_off_at_the_budget(monkeypatch):
     monkeypatch.setattr(A, "NYAA_BUDGET_S", 0.3)
 
     async def slow(request):
-        await asyncio.sleep(5)
+        await asyncio.sleep(30)
         return httpx.Response(200, content=RSS)
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(slow))
     t = _time.monotonic()
     out = asyncio.run(A.search(["Ao no Hako"], {"display": (2, 1), "absolute": 26, "tmdb": (1, 26)},
                                _parse_capabilities, client))
-    assert out == [] and _time.monotonic() - t < 3
+    assert out == [] and _time.monotonic() - t < 10
 
 
 def test_a_pack_listing_its_episodes_only_matches_those():

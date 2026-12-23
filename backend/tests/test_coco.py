@@ -623,6 +623,7 @@ def test_scrape_stops_waiting_for_a_slow_provider(monkeypatch):
     """A list waits for its slowest provider; after SCRAPE_BUDGET_S the scrape
     keeps what came in (the measured case: one provider took 7 s for
     nothing on every title)."""
+    import threading
     import time
     import app.coco_driver as cd
 
@@ -630,16 +631,20 @@ def test_scrape_stops_waiting_for_a_slow_provider(monkeypatch):
         def sources(self, data, host):
             return [{"hash": "fast1", "quality": "1080p", "seeders": 50, "name": "Fast"}]
 
+    release = threading.Event()
+
     class Slow:
         def sources(self, data, host):
-            time.sleep(2)
+            release.wait(30)
             return [{"hash": "slow1", "quality": "1080p", "seeders": 99, "name": "Slow"}]
 
     monkeypatch.setattr(cd, "SCRAPE_BUDGET_S", 0.3)
     monkeypatch.setattr(cd, "_provider_list", lambda: [("fast", Fast), ("slow", Slow)])
     t = time.monotonic()
     out = cd.scrape(cd.build_movie_data("M", "2020", "tt1"))
-    assert time.monotonic() - t < 1.5
+    elapsed = time.monotonic() - t
+    release.set()
+    assert elapsed < 10
     assert [s["hash"] for s in out] == ["fast1"]
 
 
