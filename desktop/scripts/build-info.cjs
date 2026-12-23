@@ -29,6 +29,14 @@ function branchOf(cwd) {
   return names.find((n) => n !== "main") || names[0] || "";
 }
 
+// Uncommitted changes to tracked files. By content, not `git status`: every
+// Tauri build rewrites src-tauri/gen/schemas with LF line endings, which
+// status lists as modified on Windows. gen/ is left out altogether, since the
+// build itself writes it.
+function hasChanges(cwd) {
+  return git(cwd, "diff", "--numstat", "HEAD", "--", ":/", ":(top,exclude)desktop/src-tauri/gen") !== "";
+}
+
 // root: the desktop/ folder.
 function buildInfo(root, env = process.env, now = new Date()) {
   const conf = JSON.parse(fs.readFileSync(path.join(root, "src-tauri", "tauri.conf.json"), "utf8"));
@@ -40,7 +48,7 @@ function buildInfo(root, env = process.env, now = new Date()) {
     branch: release ? "" : branchOf(root),
     commit: git(root, "rev-parse", "--short=7", "HEAD"),
     // Uncommitted changes: the commit alone doesn't say what was built.
-    changed: git(root, "status", "--porcelain", "--untracked-files=no") !== "",
+    changed: hasChanges(root),
     built: now.toISOString(),
   };
 }

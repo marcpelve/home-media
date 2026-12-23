@@ -3517,33 +3517,37 @@ function buildDate(iso, withTime) {
   return d.toLocaleString("en-US", opts);
 }
 
-// "Release, built Dec 23, 2026 (d41c7e2)", or for a test build
-// "v0.4.5/round-1 at b0b98a3, built Dec 23, 2026, 1:57 AM".
-function buildLine(b) {
-  const commit = (b.commit || "unknown commit") + (b.changed ? " with uncommitted changes" : "");
-  if (b.kind === "release") return "Release, built " + buildDate(b.built, false) + " (" + commit + ")";
-  return (b.branch ? b.branch + " at " : "") + commit + ", built " + buildDate(b.built, true);
+// One line each: branch and commit, uncommitted changes, date. A release has
+// no branch, and mentions changes only if there are any.
+function buildLines(b) {
+  const release = b.kind === "release";
+  const commit = b.commit || "unknown commit";
+  const from = release ? "Release at " + commit : (b.branch ? b.branch + " at " : "") + commit;
+  const changes = b.changed ? "Has uncommitted changes" : release ? "" : "No uncommitted changes";
+  return [from, changes, buildDate(b.built, !release)].filter(Boolean);
 }
 
 // The app reuses a backend that's already running and doesn't stop it on
-// closing, so an older one can stay behind. "" when both are from one build.
+// closing, so an older one can stay behind. [] when both are from one build.
 function backendBuildWarning(app, backend) {
-  if (!app || (backend && backend.commit === app.commit && backend.built === app.built)) return "";
+  if (!app || (backend && backend.commit === app.commit && backend.built === app.built)) return [];
   const which = backend
-    ? "The backend is from another build: " + buildLine(backend) + "."
-    : "The backend isn't from this build: it was run from source or is older than 0.4.5.";
-  return which + " Close Home Media, end home-media.exe in Task Manager, then open the app again.";
+    ? "The backend is from another build: " + (backend.commit || "unknown commit") + ", " +
+      buildDate(backend.built, true)
+    : "The backend isn't from this build: it was run from source or is older than 0.4.5";
+  return ["\u26a0 " + which,
+    "To fix it, close Home Media, end home-media.exe in Task Manager, then open the app again."];
 }
 
 async function showBackendBuild(panel, build) {
   if (!build) return;
   let health;
   try { health = await api("/health"); } catch (e) { return; }
-  const text = backendBuildWarning(build, health.build);
-  const line = panel.querySelector("#upd-backend");
-  if (!text || !line) return;
-  line.textContent = "\u26a0 " + text;
-  line.style.display = "";
+  const lines = backendBuildWarning(build, health.build);
+  const box = panel.querySelector("#upd-backend");
+  if (!lines.length || !box) return;
+  box.innerHTML = lines.map(esc).join("<br>");
+  box.style.display = "";
 }
 
 /* Settings > About: the version and build, and app updates (Tauri updater via
@@ -3563,7 +3567,7 @@ async function loadUpdatesStatus() {
   panel.innerHTML =
     '<h2>Home Media ' + (current ? esc(current) : "(unknown version)") +
       (kind ? ' <span class="muted build-kind">\u00b7 ' + kind + '</span>' : '') + '</h2>' +
-    (build ? '<p class="muted" id="upd-build">' + esc(buildLine(build)) + '</p>' : '') +
+    (build ? '<p class="muted" id="upd-build">' + buildLines(build).map(esc).join("<br>") + '</p>' : '') +
     '<p id="upd-backend" style="display:none"></p>' +
     '<button class="btn" id="upd-check">Check for updates</button>' +
     '<p class="muted" id="upd-status"></p>' +

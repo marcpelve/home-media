@@ -85,6 +85,28 @@ def stamping():
         check("built from a tag: a release, no branch",
               (got["kind"], got["branch"]) == ("release", ""), got)
 
+        # A Tauri build on Windows rewrites its schemas with LF: git status
+        # lists them, but nothing changed (the user's first test build).
+        gen = desk / "src-tauri" / "gen" / "schemas"
+        gen.mkdir(parents=True)
+        other = desk / "src-tauri" / "other.json"
+        for f in (gen / "windows-schema.json", other):
+            f.write_bytes(b"{\n}\n")
+        git("add", "-A")
+        git("commit", "-q", "-m", "two")
+        git("config", "core.autocrlf", "true")
+        for f in (gen / "windows-schema.json", other):
+            f.unlink()
+        git("checkout", "--", ".")
+        crlf = other.read_bytes() == b"{\r\n}\r\n"
+        for f in (gen / "windows-schema.json", other):
+            f.write_bytes(b"{\n}\n")
+        check("line endings only: git status lists them",
+              crlf and "other.json" in git("status", "--porcelain"), git("status", "--porcelain"))
+        check("line endings only: not a change", build()["changed"] is False)
+        (gen / "windows-schema.json").write_bytes(b"{1}\n")
+        check("a generated schema isn't a change", build()["changed"] is False)
+
         (desk / "src" / "detail.js").write_text("// edited\n")
         check("uncommitted changes are noted", build()["changed"] is True)
 
@@ -139,17 +161,18 @@ def main():
 
         h, line, warn, err = about(browser, RELEASE, {"build": RELEASE})
         check("release: heading", h == "Home Media 0.4.4", h)
-        check("release: line", line == "Release, built Dec 23, 2026 (d41c7e2)", line)
+        check("release: lines", line == "Release at d41c7e2\nDec 23, 2026", line)
         check("release: no warning", warn is None and not err, (warn, err))
 
         h, line, warn, err = about(browser, TEST, {"build": TEST})
         check("test build: heading", h == "Home Media 0.4.4 \u00b7 Test build", h)
-        check("test build: line, in local time",
-              line.replace("\u202f", " ") == "v0.4.5/round-1 at b0b98a3, built Dec 23, 2026, 1:57 AM", line)
+        check("test build: branch and commit, changes, local time",
+              line.replace("\u202f", " ") == "v0.4.5/round-1 at b0b98a3\nNo uncommitted changes\n"
+                                             "Dec 23, 2026, 1:57 AM", line)
         check("test build: no warning", warn is None and not err, (warn, err))
 
         _, line, _, _ = about(browser, dict(TEST, changed=True), {"build": None})
-        check("uncommitted changes shown", "b0b98a3 with uncommitted changes," in line, line)
+        check("uncommitted changes shown", line.split("\n")[1] == "Has uncommitted changes", line)
 
         _, _, warn, _ = about(browser, TEST, {"build": OLDER})
         check("another backend: warned, with its build",
