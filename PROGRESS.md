@@ -3,7 +3,7 @@
 Lightweight native Windows media app to replace Kodi.
 Design: PLAN.md  ·  Detailed log: STATE.md  ·  Latest handoff: HANDOFF.md  ·  This file: phase checklist.
 
-**All build phases done. Current release: v0.4.3 (2026-12-19, built by CI). Next: test Low spec on the HTPC with the release, then the backlog in docs/review-2026-12-19-v0.4.3.md (its "Suggested order"), then 0.5.0 (play next, skip intro) and 0.6.0 (refactor, tests in CI).**
+**All build phases done. Current release: v0.4.3 (2026-12-19, built by CI). Next: test Low spec on the HTPC with the release, then the backlog in docs/review-2026-12-19-v0.4.3.md (its "Suggested order"), then 0.5.0 (play next, skip intro) and 0.6.0 (UI/UX improvements; its refactor and tests in CI went into 0.4.5).**
 
 ## Phases
 
@@ -271,7 +271,11 @@ Also in the release: the Drive panel's pending count and Sync now refresh
 - [ ] 0.5.0: play next and skip intro (mpv Lua buttons, auto-play on with a
       10 s countdown, "Still watching?" after 2 episodes, HDR kept between
       HDR files)
-- [ ] 0.6.0: tests in GitHub Actions, main.js split, workflow cleanups
+- [x] 0.4.5, moved up from 0.6.0 (2026-12-23): tests in GitHub Actions
+      (PR #48), build version in Settings > About (PR #49), main.js split
+      by area. Tested on the dev PC; not released yet
+- [ ] 0.6.0: UI/UX improvements (details to come from the user; the
+      refactor planned for it went into 0.4.5)
 
 ## Open
 

@@ -83,8 +83,9 @@ Version 0.4.3 in the five files. Merged right after #42.
   watching?" after 2 episodes, the Next button at the credits chapter or
   90%, prefetch at 85%, HDR kept between HDR files, skip intro only when
   the times are known (chapters, or AniSkip for anime).
-- **0.6.0, refactor and workflow:** tests in GitHub Actions, main.js split
-  by area, and other cleanups.
+- **0.6.0, UI/UX improvements:** details to come from the user. It used to
+  be the refactor release; that work (tests in GitHub Actions, main.js split
+  by area) moved up into 0.4.5 (the user, 2026-12-23).
 - **Not planned:** more anime sources; preferring the same release group;
   season-pack downloads; refresh-rate switching; external subtitles.
 

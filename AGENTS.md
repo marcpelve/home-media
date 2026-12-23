@@ -12,7 +12,8 @@ across machines via Google Drive (Trakt is a one-time history import).
 Full design: PLAN.md. Detailed log: STATE.md. Latest handoff: HANDOFF.md.
 v0.4.3 is released (TMDB recommendations, Low spec HDR, changed-only
 sync; PLAN.md S20, docs/plan-v0.4.3.md). docs/plan-v0.4.0.md records what
-0.5.0 and 0.6.0 will be.
+0.5.0 will be. The refactor it planned for 0.6.0 was done in 0.4.5; 0.6.0
+is now UI/UX improvements (details to come from the user).
 Improvement backlog: docs/review-2026-12-19-v0.4.3.md first (review of
 v0.4.3), then docs/review-2026-12-10-v0.4.2.md, then
 docs/review-2026-12-09-v0.4.0.md, then
