@@ -984,6 +984,15 @@ As built (released 2026-12-19, tag v0.4.3 on 9c3e8f2; PRs #41-#43):
   after a merge without error, or after our own push (`sync._write_doc`,
   v0.4.4: `write_title` returns the new version from the upload's answer),
   so a push isn't downloaded again. Sync log lines add ", N read, M unchanged".
+- **Pushes don't lose the other PC's changes** (v0.4.4, `sync._write_doc`):
+  when Drive's version of the title isn't the one this PC last merged, the
+  push merges it first and builds the doc again. `write_title(replaces=)`
+  deletes only the files whose content is in the new doc: the listed ones
+  that were merged, and the last one this PC wrote (Drive's listing can lag).
+- **More than one doc for a title** (found on the user's Drive 2026-12-23):
+  `_list_subfolder` keeps every copy, a version covers all of them,
+  `read_copies` reads them all, and the full sync merges them and writes one
+  doc back (`duplicates()`, logged).
 - **Host check:** `main.reject_foreign_hosts` answers only Host
   127.0.0.1, localhost or [::1] (400 otherwise, logged); `ALLOWED_HOSTS`.
 - **Library:** `library._cached_details` reads `movie/{id}` / `tv/{id}`

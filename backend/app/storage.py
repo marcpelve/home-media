@@ -125,6 +125,20 @@ class StorageBackend(abc.ABC):
         then sync reads every doc."""
         return None
 
+    def title_version(self, key: str) -> str | None:
+        """list_versions()[key], or None when there is no doc (or the
+        backend doesn't track versions)."""
+        return None
+
+    def duplicates(self) -> set[str]:
+        """Keys stored more than once (only possible on Drive)."""
+        return set()
+
+    def read_copies(self, key: str, *, missing_ok: bool = False) -> list[dict]:
+        """Every stored copy of *key*'s doc, oldest first; [] when absent."""
+        doc = self.read_title(key)
+        return [] if doc is None else [doc]
+
     @abc.abstractmethod
     def list_titles(self) -> list[str]:
         """Return all stored keys."""
@@ -317,7 +331,10 @@ class DriveBackend(StorageBackend):
         return "movies" if t_type == "movie" else "shows"
 
     def _list_subfolder(self, subfolder_id: str) -> dict[str, dict]:
-        """The subfolder's files as ``{name: {"id", "name"}}``, cached.
+        """The subfolder's files as ``{name: [{"id", "name",
+        "modifiedTime"}, ...]}``, oldest first, cached. Nearly always one
+        file per name; Drive allows several, and a write whose listing
+        didn't show the newest file yet leaves two (2026-12-23).
 
         One listing request per subfolder per backend instance: every
         per-title operation resolves its file from this map instead of a
@@ -331,7 +348,7 @@ class DriveBackend(StorageBackend):
             cached = self._files_cache.get(subfolder_id)
             if cached is not None:
                 return cached
-            files: dict[str, dict] = {}
+            files: dict[str, list[dict]] = {}
             page_token: str | None = None
             while True:
                 q = (f"'{subfolder_id}' in parents and "
@@ -345,18 +362,25 @@ class DriveBackend(StorageBackend):
                 resp = self._get("/files", params=params)
                 data = resp.json()
                 for f in data.get("files", []):
-                    files[f["name"]] = {"id": f["id"], "name": f["name"],
-                                        "modifiedTime": f.get("modifiedTime")}
+                    files.setdefault(f["name"], []).append(
+                        {"id": f["id"], "name": f["name"],
+                         "modifiedTime": f.get("modifiedTime")})
                 page_token = data.get("nextPageToken")
                 if not page_token:
                     break
+            for copies in files.values():
+                copies.sort(key=lambda f: (f["modifiedTime"] or "", f["id"]))
             self._files_cache[subfolder_id] = files
             return files
 
-    def _find_file(self, subfolder_id: str, stem: str) -> dict | None:
+    def _find_files(self, subfolder_id: str, stem: str) -> list[dict]:
         # Resolve from the cached folder listing (one request per subfolder
         # per instance) instead of a per-call Drive search.
-        return self._list_subfolder(subfolder_id).get(stem + ".json")
+        return self._list_subfolder(subfolder_id).get(stem + ".json", [])
+
+    def _files_of(self, key: str) -> list[dict]:
+        t_type, tmdb_id = parse_key(key)
+        return self._find_files(self._subfolder(self._subdir_for(t_type)), str(tmdb_id))
 
     # -- StorageBackend -------------------------------------------------------
 
@@ -366,8 +390,8 @@ class DriveBackend(StorageBackend):
             fid = self._subfolder(subdir)
             # Reuse the cached listing: no extra requests beyond the one
             # _list_subfolder issues per subfolder.
-            for f in self._list_subfolder(fid).values():
-                stem = f["name"].rsplit(".", 1)[0]
+            for name in self._list_subfolder(fid):
+                stem = name.rsplit(".", 1)[0]
                 try:
                     keys.append(make_key(t_type, int(stem)))
                 except ValueError:
@@ -375,8 +399,13 @@ class DriveBackend(StorageBackend):
         return keys
 
     @staticmethod
-    def _version(f: dict) -> str:
-        return f"{f['id']}@{f.get('modifiedTime') or ''}"
+    def _version(copies: list[dict]) -> str:
+        """One "id@modifiedTime" per copy."""
+        return ",".join(f"{f['id']}@{f.get('modifiedTime') or ''}" for f in copies)
+
+    @staticmethod
+    def _version_ids(version: str | None) -> list[str]:
+        return [v.split("@", 1)[0] for v in version.split(",")] if version else []
 
     def list_versions(self) -> dict[str, str] | None:
         """From the cached listing (no extra request after list_titles).
@@ -386,26 +415,58 @@ class DriveBackend(StorageBackend):
         out: dict[str, str] = {}
         for subdir, t_type in (("movies", "movie"), ("shows", "tv")):
             fid = self._subfolder(subdir)
-            for f in self._list_subfolder(fid).values():
-                stem = f["name"].rsplit(".", 1)[0]
+            for name, copies in self._list_subfolder(fid).items():
+                stem = name.rsplit(".", 1)[0]
                 try:
                     key = make_key(t_type, int(stem))
                 except ValueError:
                     continue
-                out[key] = self._version(f)
+                out[key] = self._version(copies)
         return out
 
+    def title_version(self, key: str) -> str | None:
+        return self._version(self._files_of(key)) or None
+
+    def duplicates(self) -> set[str]:
+        return {k for k, v in (self.list_versions() or {}).items()
+                if len(self._version_ids(v)) > 1}
+
     def read_title(self, key: str) -> dict | None:
-        t_type, tmdb_id = parse_key(key)
-        fid = self._subfolder(self._subdir_for(t_type))
-        found = self._find_file(fid, str(tmdb_id))
-        if found is None:
+        """The newest copy."""
+        copies = self._files_of(key)
+        if not copies:
             return None
-        resp = self._get(f"/files/{found['id']}", params={"alt": "media"})
+        return self._read_file(copies[-1]["id"])
+
+    def _read_file(self, file_id: str) -> dict:
+        resp = self._get(f"/files/{file_id}", params={"alt": "media"})
         return json.loads(resp.content)
 
+    def read_copies(self, key: str, *, missing_ok: bool = False) -> list[dict]:
+        """A copy that isn't valid JSON is left out while another one is
+        fine; ValueError when none is. *missing_ok* leaves out a copy that's
+        gone (404) since the listing."""
+        docs: list[dict] = []
+        corrupt: ValueError | None = None
+        for f in self._files_of(key):
+            try:
+                docs.append(self._read_file(f["id"]))
+            except ValueError as e:
+                corrupt = e
+            except RuntimeError as e:
+                if not (missing_ok and "404" in str(e)):
+                    raise
+        if corrupt is not None and not docs:
+            raise corrupt
+        return docs
+
     def write_title(self, key: str, data: dict, *,
-                    deadline: float | None = None) -> str | None:
+                    deadline: float | None = None,
+                    replaces: tuple[str | None, ...] | None = None) -> str | None:
+        """*replaces*: the versions whose content is in *data*. Only those
+        files are deleted, listed or not: a file this PC wrote moments ago
+        can be missing from Drive's listing, and one the other PC just wrote
+        must stay (the next sync merges the two). None: every listed copy."""
         t_type, tmdb_id = parse_key(key)
         fid = self._subfolder(self._subdir_for(t_type))
         name = f"{tmdb_id}.json"
@@ -417,19 +478,25 @@ class DriveBackend(StorageBackend):
         # push vs manual sync) could otherwise delete the id we resolved,
         # 404 on ours, and leave two same-name files behind.
         with _writer_lock(key):
-            found = self._find_file(fid, str(tmdb_id))
+            if replaces is None:
+                old_ids = [f["id"] for f in self._find_files(fid, str(tmdb_id))]
+            else:
+                old_ids = list(dict.fromkeys(
+                    i for v in replaces for i in self._version_ids(v)))
             # Checked after the lookups (a slow one only fails the write)
             # and before the delete: past this point, stopping leaves the
             # title without a doc.
+            # Each delete after the first needs room as well.
+            reserve_s = self._write_reserve_s * (1 + max(0, len(old_ids) - 1) / 2)
             if (deadline is not None
-                    and time.monotonic() + self._write_reserve_s > deadline):
+                    and time.monotonic() + reserve_s > deadline):
                 raise WriteSkipped(f"{key}: too close to the deadline")
             # Invalidate the cached listing BEFORE mutating: replace-on-
             # update (delete + create) changes the file id, so a stale
             # entry would 404 on the next read; and if the create fails,
             # a re-list self-heals.
             self._files_cache.pop(fid, None)
-            if found is not None:
+            for old_id in old_ids:
                 # Update = replace. In-place content updates (PUT
                 # /files/{id}) are unroutable on this network (HTML 404),
                 # and the sync pushes every local title each run, so
@@ -437,7 +504,7 @@ class DriveBackend(StorageBackend):
                 # self-healing. Lookup is name-based, so the id swap is
                 # invisible.
                 try:
-                    self._delete_file(found["id"])
+                    self._delete_file(old_id)
                 except RuntimeError as e:
                     # 404 = the old version is already gone (a concurrent
                     # writer, or an out-of-band delete, removed it) —
@@ -448,7 +515,7 @@ class DriveBackend(StorageBackend):
             created = self._resumable_create(meta, content)
         # Without both, the version can't match the listing's.
         if created.get("id") and created.get("modifiedTime"):
-            return self._version(created)
+            return self._version([created])
         return None
 
     def _delete_file(self, fid: str) -> None:
@@ -486,15 +553,14 @@ class DriveBackend(StorageBackend):
     def delete_title(self, key: str) -> None:
         t_type, tmdb_id = parse_key(key)
         fid = self._subfolder(self._subdir_for(t_type))
-        found = self._find_file(fid, str(tmdb_id))
-        if found is None:
+        copies = self._find_files(fid, str(tmdb_id))
+        if not copies:
             return
         # Invalidate the cached listing before deleting: a concurrent read
         # must re-list and see the file gone, not the stale id.
         self._files_cache.pop(fid, None)
-        resp = self.client.delete(f"/files/{found['id']}",
-                                  headers=self._headers())
-        self._check(resp)
+        for f in copies:
+            self._delete_file(f["id"])
 
 
 # ---------------------------------------------------------------------------

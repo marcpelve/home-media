@@ -368,18 +368,30 @@ def push_title(backend, db_path, key: str,
 
 def _write_doc(backend, db_path, key: str, doc: dict,
                deadline: float | None = None) -> None:
-    """Write *doc* (built from this PC's data) and record its new version as
-    seen, so the next sync doesn't download our own push (v0.4.4).
+    """Write *doc* (built from this PC's data), without losing what the
+    other PC wrote (v0.4.4).
 
-    Safe because everything in *doc* came from the local DB: reading it back
-    could change nothing here. The other PC's next write has a new version,
-    so it's still read. Recording is best effort: without it the doc is read
-    once more."""
-    if deadline is None:
-        version = backend.write_title(key, doc)
-    else:
-        version = backend.write_title(key, doc, deadline=deadline)
+    A write replaces the whole doc, so when Drive holds a version this PC
+    hasn't merged, it's merged first and the doc built again. Before, an
+    episode the HTPC had just pushed was gone from Drive once the dev PC
+    pushed the same show. A failed read fails the push, which is retried.
+
+    The new version is recorded as seen, so the next sync doesn't download
+    our own push. Safe because everything in *doc* came from the local DB:
+    reading it back could change nothing here. The other PC's next write has
+    a new version, so it's still read. Recording is best effort: without it
+    the doc is read once more."""
+    kwargs: dict = {} if deadline is None else {"deadline": deadline}
     scope = getattr(backend, "seen_scope", None)
+    if scope:
+        version = backend.title_version(key)
+        seen = _seen_version(db_path, scope, key)
+        if version != seen and _merge_remote(backend, db_path, scope, key, version):
+            doc = build_local_doc(db_path, key) or doc
+        # Both are in doc now. *seen* too: a file we wrote seconds ago may
+        # not be listed yet, and leaving it makes two docs for one title.
+        kwargs["replaces"] = (version, seen)
+    version = backend.write_title(key, doc, **kwargs)
     if not version or not scope:
         return
     try:
@@ -457,6 +469,44 @@ def _record_seen(conn: sqlite3.Connection, scope: str, key: str,
         (scope, key, version, data_ts))
 
 
+def _seen_version(db_path, scope: str, key: str) -> str | None:
+    conn = _conn(db_path)
+    try:
+        row = conn.execute("SELECT version FROM remote_seen WHERE scope = ? AND key = ?",
+                           (scope, key)).fetchone()
+        return row["version"] if row else None
+    except sqlite3.OperationalError:  # no table yet: nothing was read
+        return None
+    finally:
+        conn.close()
+
+
+def _merge_remote(backend, db_path, scope: str, key: str,
+                  version: str | None) -> int:
+    """Read and merge every copy of *key*'s doc; returns how many. A corrupt
+    doc counts as none (the push that follows heals it), and so does a file
+    that's gone since the listing."""
+    if version is None:
+        return 0
+    try:
+        docs = backend.read_copies(key, missing_ok=True)
+    except ValueError:
+        return 0
+    if not docs:
+        return 0
+    conn = _conn(db_path)
+    try:
+        for doc in docs:
+            _merge_doc(conn, doc)
+        # Not recorded as seen here: the write that follows replaces it.
+        conn.commit()
+    finally:
+        conn.close()
+    log.info("push %s: merged %d newer cop%s from Drive first",
+             key, len(docs), "y" if len(docs) == 1 else "ies")
+    return len(docs)
+
+
 def _pull(backend, db_path) -> tuple[int, list[str], dict[str, dict], set[str],
                                      dict[str, str]]:
     """pull(), plus the keys whose doc couldn't be read (a network error or
@@ -495,13 +545,18 @@ def _pull(backend, db_path) -> tuple[int, list[str], dict[str, dict], set[str],
         else:
             to_read.append(key)
     remote_docs: dict[str, dict] = {}
+    remote_copies: dict[str, list[dict]] = {}
     errors: list[str] = []
     unread: set[str] = set()
     with ThreadPoolExecutor(max_workers=8) as pool:
-        futures = {key: pool.submit(backend.read_title, key) for key in to_read}
+        # Every copy, when a title has more than one: each can hold progress
+        # the others don't.
+        read = getattr(backend, "read_copies", None) or (
+            lambda key: [d for d in [backend.read_title(key)] if d is not None])
+        futures = {key: pool.submit(read, key) for key in to_read}
         for key, fut in futures.items():
             try:
-                doc = fut.result()
+                copies = fut.result()
             except ValueError as e:
                 # A corrupt doc (bad JSON): pushing ours over it heals it.
                 errors.append(f"{key}: {type(e).__name__}: {e}")
@@ -510,21 +565,24 @@ def _pull(backend, db_path) -> tuple[int, list[str], dict[str, dict], set[str],
                 errors.append(f"{key}: {type(e).__name__}: {e}")
                 unread.add(key)
                 continue
-            if doc is not None:
-                remote_docs[key] = doc
+            if copies:
+                remote_copies[key] = copies
+                remote_docs[key] = copies[-1]
 
     conn = _conn(db_path)
     rows_changed = 0
     try:
-        for key, doc in remote_docs.items():
+        for key, copies in remote_copies.items():
             try:
-                rows_changed += _merge_doc(conn, doc)
+                for doc in copies:
+                    rows_changed += _merge_doc(conn, doc)
             except Exception as e:
                 errors.append(f"{key}: {type(e).__name__}: {e}")
                 continue
             version = versions.get(key) if versions is not None else None
             if version and scope:
-                _record_seen(conn, scope, key, version, doc_data_ts(doc))
+                _record_seen(conn, scope, key, version,
+                             max(doc_data_ts(doc) for doc in copies))
         conn.commit()
     finally:
         conn.close()
@@ -842,6 +900,11 @@ def sync_all_cloud(backend, db_path) -> dict:
     finally:
         conn.close()
 
+    duplicates = backend.duplicates() if hasattr(backend, "duplicates") else set()
+    if duplicates:
+        log.info("sync: more than one doc on Drive for %s; merging them",
+                 ", ".join(sorted(duplicates)))
+
     # Select what to push: build each local doc once and compare its data ts
     # against the remote's. Missing remote -> push (self-heal).
     to_push: list[tuple[str, dict]] = []
@@ -859,6 +922,8 @@ def sync_all_cloud(backend, db_path) -> dict:
             remote_ts = skipped[key]  # unchanged since we read it
         else:
             remote_ts = None  # missing on Drive (or corrupt): self-heal
+        if key in duplicates:
+            remote_ts = None  # one write puts everything back in one doc
         if remote_ts is None or doc_data_ts(local_doc) > remote_ts:
             to_push.append((key, local_doc))
 

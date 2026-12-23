@@ -44,6 +44,7 @@ class InMemoryDrive:
         self.post_count = 0
         self.put_count = 0
         self.requests: list[tuple[str, str]] = []  # (method, raw path)
+        self.unlisted: set[str] = set()  # files the listing doesn't show yet
         # The root must contain both type subfolders.
         for fid, name in ((FOLDER_MOVIES, "movies"), (FOLDER_SHOWS, "shows")):
             self.files[fid] = {"name": name, "mimeType": FOLDER_MIME,
@@ -114,7 +115,7 @@ class InMemoryDrive:
             files = [{"id": fid, "name": f["name"],
                       **({"modifiedTime": f["modifiedTime"]} if want_mtime else {})}
                      for fid, f in self.files.items()
-                     if f["parent"] == parent
+                     if f["parent"] == parent and fid not in self.unlisted
                      and f["mimeType"] == "application/json"]
             return httpx.Response(200, json={"files": files})
 
