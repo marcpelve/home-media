@@ -41,9 +41,10 @@ class TestKodiStub:
         from app.coco.kodi_stub import install
         install()
         xbmc = sys.modules["xbmc"]
-        start = time.monotonic()
+        # Not monotonic(): on Windows it ticks every 16 ms and can read 0 here.
+        start = time.perf_counter()
         xbmc.sleep(10)
-        elapsed = time.monotonic() - start
+        elapsed = time.perf_counter() - start
         assert elapsed >= 0.005
 
     def test_xbmc_log_no_error(self):
