@@ -83,7 +83,8 @@ Playback design and the Kodi comparison: docs/playback-smoothness.md.
   must bundle the same mpv as CI: download the pinned build named in
   release.yml, check its sha256, extract mpv.exe, set MPV_SOURCE to it.
   On the HTPC, install with "Do not uninstall", and install the official
-  setup by hand after the release (same version: the updater won't).
+  setup by hand after the release (same version: the updater won't). Files
+  and logs go over SSH: "Testing on the HTPC" below.
 - desktop.exe REUSES anything already on 127.0.0.1:8790. "Works on the dev
   PC" proves nothing about the bundled backend unless the dev uvicorn was
   stopped first. Check shell.log: "started backend pid ..." vs "reusing".
@@ -127,6 +128,29 @@ Playback design and the Kodi comparison: docs/playback-smoothness.md.
    by Claude Code" footer appended; the user deletes it in the browser.
 7. Fixes from one test round ship together as one PR (a release branch):
    separate fix branches all add STATE.md entries and conflict on merge.
+
+## Testing on the HTPC
+The HTPC is reachable with `ssh htpc` (Windows, commands run in cmd; wrap
+PowerShell as `powershell -Command "..."`). Its test folder is
+AppData\Local\hm-test, relative to the user folder where SSH starts.
+Don't create folders anywhere else.
+
+App logs on the HTPC: AppData\Local\HomeMedia\logs
+
+1. Copy any needed files with `scp <file> htpc:AppData/Local/hm-test/`.
+2. Write the manual steps to steps.html (numbered, large text, copy button
+   on each command) and copy it to htpc:AppData/Local/hm-test/steps.html.
+3. Note the HTPC's current time, then STOP and wait for me to do the test.
+   Don't launch the app over SSH; its window won't show on the TV.
+   Never judge picture quality or smoothness yourself; ask me what I saw.
+4. When I say done, copy the logs to .\logs\. Don't read whole log files.
+   Search them for errors, warnings and the time window of the test, then
+   read only those sections alongside what I reported.
+5. Once the logs are copied back, delete everything you put in hm-test
+   except steps.html.
+
+Ask before installing, deleting or changing settings on the HTPC, except
+for the hm-test cleanup in step 5.
 
 ## Releasing and wrapping up
 1. Bump the version in five files: desktop/package.json,

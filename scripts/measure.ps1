@@ -14,6 +14,8 @@ from there, so other apps' WebView2 or mpv processes don't count.
 
 How to use (on the PC being measured, with Home Media already open):
   powershell -ExecutionPolicy Bypass -File .\measure.ps1 -Label idle
+On the HTPC, copy it over and collect the results as AGENTS.md, "Testing on
+the HTPC" describes.
 Run it once per scenario, 60 s each, and keep doing the same thing during the
 run:
   idle         Home screen open, don't touch anything
