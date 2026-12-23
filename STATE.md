@@ -968,6 +968,19 @@ Full design: PLAN.md. This file tracks multi-session progress.
   gh-pages. Wrap-up: sandbox branches removed; nothing created on the PCs.
   New backlog: docs/review-2026-12-19-v0.4.3.md (For You per tab; our own
   pushes re-read once; Low spec's first real run on the HTPC).
+- (2026-12-23) HTPC testing moved to `ssh htpc` (PR #45). Low spec works on
+  the HTPC: Dexter: Original Sin S1E3 and The Odyssey, both Dolby Vision
+  profile 8, no fallback; the SDR Odyssey after the HDR one played with the
+  normal settings (mpv had been closed in between).
+- (2026-12-23) 0.4.4 round 1 (PR #46), tested on the dev PC: Recommended for
+  You per tab; Dolby Vision-only releases last with Low spec on an SDR
+  screen (Severance S1E1 was the test); our own pushes aren't read again (27
+  uploads, none re-read); two docs for one title on Drive are merged (the
+  user's Drive had two 1368337.json, and the dev PC read the older one); a
+  push merges the other PC's newer doc first. 713 backend tests, 16 browser
+  tests.
+- (2026-12-23) Release prep v0.4.4 (branch release/v0.4.4): version bumped
+  in the five files.
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 
