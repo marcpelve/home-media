@@ -1,0 +1,179 @@
+"""The build version in Settings > About (v0.4.5).
+
+Two parts: scripts/build.cjs stamps the app and the staged backend (run with
+node on a copy of desktop/ in a throwaway git repo), and About shows it, with
+a warning when the backend comes from another build.
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from html import unescape
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright
+
+FRONTEND = os.environ.get("HM_FRONTEND", "http://127.0.0.1:5199/index.html")
+DESKTOP = Path(__file__).resolve().parents[1]
+STUB = """
+window.__TAURI_INTERNALS__ = {
+  invoke: (cmd) => Promise.resolve(cmd === "app_get_version" ? "0.4.4" : null),
+};
+"""
+TEST = {"version": "0.4.4", "kind": "test", "branch": "v0.4.5/round-1", "commit": "b0b98a3",
+        "changed": False, "built": "2026-12-23T06:57:04.000Z"}
+RELEASE = dict(TEST, kind="release", branch="", commit="d41c7e2")
+OLDER = dict(TEST, commit="6b6a083", built="2026-12-23T06:20:00.000Z")
+results = []
+
+
+def check(name, ok, detail=""):
+    results.append((name, bool(ok), detail))
+    print(("PASS " if ok else "FAIL ") + name + (f"  [{detail}]" if detail else ""))
+
+
+# --- the build script ---------------------------------------------------------
+
+def stamping():
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        repo = Path(tmp) / "repo"
+        desk = repo / "desktop"
+        shutil.copytree(DESKTOP / "src", desk / "src")
+        shutil.copytree(DESKTOP / "scripts", desk / "scripts")
+        (desk / "src-tauri").mkdir()
+        (desk / "src-tauri" / "tauri.conf.json").write_text('{"version": "9.8.7"}')
+        (desk / "package.json").write_text('{"type": "module"}')
+        (repo / ".gitignore").write_text("dist/\nresources/\n")
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "GITHUB_"))}
+
+        def git(*args):
+            return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=repo,
+                                  env=env, check=True, capture_output=True, text=True).stdout.strip()
+
+        def build(**extra):
+            subprocess.run(["node", "scripts/build.cjs"], cwd=desk, env=dict(env, **extra),
+                           check=True, capture_output=True, text=True)
+            html = (desk / "dist" / "index.html").read_text(encoding="utf-8")
+            tag = re.search(r'<meta name="hm-build" content="([^"]*)" />', html)
+            return json.loads(unescape(tag.group(1))) if tag else None
+
+        git("init", "-q", "-b", "main")
+        git("add", "-A")
+        git("commit", "-q", "-m", "one")
+        sha = git("rev-parse", "--short=7", "HEAD")
+
+        got = build()
+        check("no staged backend: the app is still stamped",
+              got and (got["version"], got["kind"], got["branch"], got["commit"], got["changed"])
+              == ("9.8.7", "test", "main", sha, False), got)
+
+        # As build-test.bat leaves it: detached at origin/<branch>, with main there too.
+        git("update-ref", "refs/remotes/origin/main", "HEAD")
+        git("update-ref", "refs/remotes/origin/v0.4.5/round-1", "HEAD")
+        git("checkout", "-q", "--detach", "HEAD")
+        staged = desk / "src-tauri" / "resources" / "home-media"
+        staged.mkdir(parents=True)
+        got = build()
+        check("a detached checkout finds its branch", got["branch"] == "v0.4.5/round-1", got)
+        check("the staged backend has the same stamp",
+              json.loads((staged / "build.json").read_text()) == got)
+
+        got = build(GITHUB_REF_TYPE="tag")
+        check("built from a tag: a release, no branch",
+              (got["kind"], got["branch"]) == ("release", ""), got)
+
+        (desk / "src" / "detail.js").write_text("// edited\n")
+        check("uncommitted changes are noted", build()["changed"] is True)
+
+
+# --- Settings > About ---------------------------------------------------------
+
+def about(browser, app_build, health):
+    """(heading, build line, backend warning, its page errors)"""
+    page = browser.new_page(viewport={"width": 1920, "height": 1080}, timezone_id="America/New_York")
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.add_init_script(STUB)
+
+    def index(r):
+        body = (DESKTOP / "src" / "index.html").read_text(encoding="utf-8")
+        if app_build is not None:
+            attr = json.dumps(app_build).replace("&", "&amp;").replace('"', "&quot;").replace("<", "&lt;")
+            body = body.replace("</head>", f'<meta name="hm-build" content="{attr}" /></head>')
+        r.fulfill(body=body, content_type="text/html")
+
+    def route(r):
+        path = r.request.url.split("8790", 1)[1].split("?")[0]
+        if path == "/health":
+            return r.fulfill(json=health)
+        if path in ("/tmdb/status", "/sources/status"):
+            return r.fulfill(json={"configured": True})
+        if path in ("/tmdb/popular", "/tmdb/latest"):
+            return r.fulfill(json={"movie": [], "tv": []})
+        if path in ("/watch", "/library"):
+            return r.fulfill(json={"items": []})
+        return r.fulfill(json={})
+
+    page.route(FRONTEND, index)
+    page.route("http://127.0.0.1:8790/**", route)
+    page.goto(FRONTEND)
+    page.wait_for_function("typeof loadUpdatesStatus === 'function'")
+    page.evaluate("""async () => {
+      const d = document.createElement("div"); d.id = "updates-panel";
+      document.body.replaceChildren(d); await loadUpdatesStatus(); }""")
+    line = page.query_selector("#upd-build")
+    warn = page.query_selector("#upd-backend")
+    out = (page.inner_text("#updates-panel h2"), line.inner_text() if line else None,
+           warn.inner_text() if warn.is_visible() else None, errors)
+    page.close()
+    return out
+
+
+def main():
+    stamping()
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+
+        h, line, warn, err = about(browser, RELEASE, {"build": RELEASE})
+        check("release: heading", h == "Home Media 0.4.4", h)
+        check("release: line", line == "Release, built Dec 23, 2026 (d41c7e2)", line)
+        check("release: no warning", warn is None and not err, (warn, err))
+
+        h, line, warn, err = about(browser, TEST, {"build": TEST})
+        check("test build: heading", h == "Home Media 0.4.4 \u00b7 Test build", h)
+        check("test build: line, in local time",
+              line.replace("\u202f", " ") == "v0.4.5/round-1 at b0b98a3, built Dec 23, 2026, 1:57 AM", line)
+        check("test build: no warning", warn is None and not err, (warn, err))
+
+        _, line, _, _ = about(browser, dict(TEST, changed=True), {"build": None})
+        check("uncommitted changes shown", "b0b98a3 with uncommitted changes," in line, line)
+
+        _, _, warn, _ = about(browser, TEST, {"build": OLDER})
+        check("another backend: warned, with its build",
+              warn and "from another build" in warn and "6b6a083" in warn and "1:20" in warn, warn)
+        check("the advice works for a reused backend", warn and "Task Manager" in warn, warn)
+
+        _, _, warn, _ = about(browser, dict(TEST, built="2026-12-23T09:00:00.000Z"), {"build": TEST})
+        check("same commit, built again: still another build", warn, warn)
+
+        _, _, warn, _ = about(browser, TEST, {"status": "ok"})
+        check("a backend without a stamp: warned", warn and "older than 0.4.5" in warn, warn)
+
+        h, line, warn, err = about(browser, None, {"build": TEST})
+        check("from source: Development build, no line or warning",
+              h.endswith("Development build") and line is None and warn is None and not err, (h, line, warn, err))
+
+        nasty = dict(TEST, branch="<img src=x onerror=boom()>&\"'")
+        _, line, _, err = about(browser, nasty, {"build": nasty})
+        check("a branch name is shown as text", line.startswith("<img src=x") and not err, (line, err))
+        browser.close()
+    failed = [r for r in results if not r[1]]
+    print(f"{len(results) - len(failed)}/{len(results)} passed")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

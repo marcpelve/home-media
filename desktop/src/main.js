@@ -3501,7 +3501,53 @@ function renderPlaybackPanel(current) {
   }));
 }
 
-/* Settings: app updates (Tauri updater via GitHub Releases). */
+/* What this build was made from, stamped into index.html by
+   scripts/build-info.cjs; null when run from source. */
+function appBuild() {
+  const meta = document.querySelector('meta[name="hm-build"]');
+  try { return (meta && JSON.parse(meta.content)) || null; }
+  catch (e) { return null; }
+}
+
+function buildDate(iso, withTime) {
+  const d = new Date(iso);
+  if (isNaN(d)) return "at an unknown time";
+  const opts = { month: "short", day: "numeric", year: "numeric" };
+  if (withTime) Object.assign(opts, { hour: "numeric", minute: "2-digit" });
+  return d.toLocaleString("en-US", opts);
+}
+
+// "Release, built Dec 23, 2026 (d41c7e2)", or for a test build
+// "v0.4.5/round-1 at b0b98a3, built Dec 23, 2026, 1:57 AM".
+function buildLine(b) {
+  const commit = (b.commit || "unknown commit") + (b.changed ? " with uncommitted changes" : "");
+  if (b.kind === "release") return "Release, built " + buildDate(b.built, false) + " (" + commit + ")";
+  return (b.branch ? b.branch + " at " : "") + commit + ", built " + buildDate(b.built, true);
+}
+
+// The app reuses a backend that's already running and doesn't stop it on
+// closing, so an older one can stay behind. "" when both are from one build.
+function backendBuildWarning(app, backend) {
+  if (!app || (backend && backend.commit === app.commit && backend.built === app.built)) return "";
+  const which = backend
+    ? "The backend is from another build: " + buildLine(backend) + "."
+    : "The backend isn't from this build: it was run from source or is older than 0.4.5.";
+  return which + " Close Home Media, end home-media.exe in Task Manager, then open the app again.";
+}
+
+async function showBackendBuild(panel, build) {
+  if (!build) return;
+  let health;
+  try { health = await api("/health"); } catch (e) { return; }
+  const text = backendBuildWarning(build, health.build);
+  const line = panel.querySelector("#upd-backend");
+  if (!text || !line) return;
+  line.textContent = "\u26a0 " + text;
+  line.style.display = "";
+}
+
+/* Settings > About: the version and build, and app updates (Tauri updater via
+   GitHub Releases). */
 async function loadUpdatesStatus() {
   const panel = document.getElementById("updates-panel");
   if (!panel) return;
@@ -3512,13 +3558,18 @@ async function loadUpdatesStatus() {
   }
   let current = "";
   try { current = await tauriInvoke("app_get_version"); } catch (e) { current = ""; }
+  const build = appBuild();
+  const kind = !build ? "Development build" : build.kind === "release" ? "" : "Test build";
   panel.innerHTML =
-    '<h2>Updates</h2>' +
-    '<p class="muted">Current version: ' + (current ? esc(current) : "unknown") + '</p>' +
+    '<h2>Home Media ' + (current ? esc(current) : "(unknown version)") +
+      (kind ? ' <span class="muted build-kind">\u00b7 ' + kind + '</span>' : '') + '</h2>' +
+    (build ? '<p class="muted" id="upd-build">' + esc(buildLine(build)) + '</p>' : '') +
+    '<p id="upd-backend" style="display:none"></p>' +
     '<button class="btn" id="upd-check">Check for updates</button>' +
     '<p class="muted" id="upd-status"></p>' +
     '<button class="btn" id="upd-install" style="display:none">Install update &amp; restart</button>';
   panel.querySelector("#upd-check").addEventListener("click", () => checkForUpdate(panel));
+  await showBackendBuild(panel, build);
 }
 
 async function checkForUpdate(panel) {

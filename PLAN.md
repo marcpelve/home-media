@@ -710,6 +710,13 @@ responsive on low-end hardware (the HTPC). Every item is judged against that.
   2026".
 - Progress tracking moves to the backend; the watched threshold stays 90%
   (modern film credits are ~5% of runtime, TV credits shorter).
+- Build stamp (v0.4.5): `desktop/scripts/build-info.cjs`, run by `npm run
+  build` in every build, writes version, release/test, branch, commit and
+  time into dist/index.html (`<meta name="hm-build">`) and next to the staged
+  home-media.exe (`build.json`). The backend reads it once at start
+  (`app/build_info.py`), logs it and returns it from `/health`; About shows
+  the app's and warns when the two differ (the app reuses a running backend
+  and never stops one it didn't start).
 - Settings: five categories (Playback, Language, Accounts, Storage, About),
   a rail + pane, only the open category loads. Settings stay per PC (no Drive
   sync of settings in 0.3.0).
