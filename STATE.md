@@ -1002,6 +1002,15 @@ Full design: PLAN.md. This file tracks multi-session progress.
   carry the Google client from the DRIVE_CLIENT_ID / DRIVE_CLIENT_SECRET
   repository secrets (app/drive_client.py), and the sign-in uses PKCE. A client
   already saved on a PC is still the one used.
+- (2026-12-23) 0.4.5 fixes and Drive sign-in merged (PR #51), tested on the
+  dev PC: Play, browsing then Sync now (0 pushed), seasons, Library, and a
+  fresh install (own LOCALAPPDATA) that connected with the built-in client,
+  found the existing folder and pulled all 186 titles. 771 backend tests, 18
+  browser test files. Later: a new install without a TMDB key logs one
+  "LocalProtocolError" warning per title; harmless.
+- (2026-12-23) Release prep v0.4.5 (branch release/v0.4.5): version bumped
+  in the five files. Needs the DRIVE_CLIENT_ID and DRIVE_CLIENT_SECRET
+  repository secrets before the tag.
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 
