@@ -294,7 +294,12 @@ def local_poster_path(db_path: str, tmdb_id: int,
 
 
 def upsert_title(db_path: str, tmdb_id: int, meta: dict) -> int:
-    """Persist durable title metadata. Returns the local titles.id."""
+    """Persist durable title metadata. Returns the local titles.id.
+
+    updated_at moves only when something changed: it decides what sync
+    pushes, and this runs for every title whose card gets the focus. It used
+    to be stamped each time, so scrolling through Home uploaded those titles
+    to Drive (review 2026-12-23)."""
     # _type is our authoritative media type ("movie"/"tv", set by the client);
     # TMDB's own "type" field is the TV content type ("Scripted", "Animated",
     # ...) and would fail the CHECK constraint if used.
@@ -307,7 +312,8 @@ def upsert_title(db_path: str, tmdb_id: int, meta: dict) -> int:
         # rows, so a lookup of one never touches the other.
         type_ = resolve_type(conn, tmdb_id, hint)
         row = conn.execute(
-            "SELECT id FROM titles WHERE tmdb_id=? AND type=?", (tmdb_id, type_)
+            "SELECT id, title, year, poster_path, backdrop_path, overview "
+            "FROM titles WHERE tmdb_id=? AND type=?", (tmdb_id, type_)
         ).fetchone()
         if row is None:
             # INSERT-only device stamping: a fresh title is this machine's;
@@ -336,21 +342,17 @@ def upsert_title(db_path: str, tmdb_id: int, meta: dict) -> int:
             assert new_id is not None
             conn.commit()
             return new_id
-        conn.execute(
-            "UPDATE titles SET "
-            " title=COALESCE(?,title), year=COALESCE(?,year), "
-            " poster_path=COALESCE(?,poster_path), backdrop_path=COALESCE(?,backdrop_path), "
-            " overview=COALESCE(?,overview), updated_at=datetime('now') WHERE id=?",
-            (
-                title,
-                year,
-                meta.get("poster_path"),
-                meta.get("backdrop_path"),
-                meta.get("overview"),
-                row["id"],
-            ),
-        )
-        conn.commit()
+        new = {"title": title, "year": year, "poster_path": meta.get("poster_path"),
+               "backdrop_path": meta.get("backdrop_path"), "overview": meta.get("overview")}
+        # A field TMDB left out keeps what's stored.
+        changed = {k: v for k, v in new.items() if v is not None and v != row[k]}
+        if changed:
+            conn.execute(
+                f"UPDATE titles SET {', '.join(f'{k}=?' for k in changed)}, "
+                "updated_at=datetime('now') WHERE id=?",
+                (*changed.values(), row["id"]),
+            )
+            conn.commit()
         return row["id"]
     finally:
         conn.close()

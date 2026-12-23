@@ -14,11 +14,12 @@ import asyncio
 import sqlite3
 from pathlib import Path
 
+import httpx
 import pytest
 
 from app import torbox as torbox_mod
 from app.db import init_db
-from app.torbox import TorboxClient
+from app.torbox import TorboxClient, TorboxError
 
 HASH = "aabbccddeeff00112233445566778899aabbccdd"
 
@@ -98,11 +99,22 @@ def test_expiry_follows_the_clock(tb, monkeypatch):
     assert state["calls"] == 2
 
 
-def test_cached_never_rechecks(tb):
+def test_cached_is_trusted_for_a_week_then_asked_again(tb):
     client, state, db_path = tb
-    _put(db_path, 1, "datetime('now', '-30 days')")
+    _put(db_path, 1, "datetime('now', '-6 days')")
     assert asyncio.run(client.check_cached(HASH)) is True
     assert state["calls"] == 0
+
+
+def test_an_old_cached_answer_is_asked_again(tb):
+    """1,099 of the user's 2,138 cached answers were over two weeks old."""
+    client, state, db_path = tb
+    _put(db_path, 1, "datetime('now', '-8 days')")
+    state["raise"] = RuntimeError("network down")
+    assert asyncio.run(client.check_cached(HASH)) is True  # kept when it can't ask
+    state["raise"] = None
+    assert asyncio.run(client.check_cached(HASH)) is False  # Torbox dropped it
+    assert _row(db_path)[0] == 0
 
 
 def test_legacy_null_checked_at_rechecks(tb):
@@ -187,8 +199,40 @@ def test_a_failed_batch_falls_back_to_one_by_one(tmp_path: Path):
 
     async def fake_get(path, params=None):
         if "," in params["hash"]:
-            raise RuntimeError("batch refused")
+            raise TorboxError("checkcached", 422, None, "bad hash")
         return {params["hash"]: {"name": "x"}} if params["hash"] == a else {}
 
     client._get = fake_get
     assert asyncio.run(client.check_cached_many([a, b])) == {a: True, b: False}
+
+
+@pytest.mark.parametrize("error", [httpx.ReadTimeout("slow"), httpx.ConnectError("down"),
+                                   TorboxError("checkcached", 503, None, None),
+                                   TorboxError("checkcached", 429, "RATE_LIMIT_EXCEEDED", None)])
+def test_torbox_down_costs_one_request_not_one_per_source(tmp_path: Path, error):
+    """It asked for every hash again, one after another, each up to the
+    timeout: 40 sources could hold the list for 20 minutes."""
+    db_path = tmp_path / "down.db"
+    init_db(db_path)
+    client = TorboxClient(api_key="k", db_path=db_path, client=object())
+    known, old = "a" * 40, "b" * 40
+    client._state_upsert(known, 1, 0, None)
+    client._state_upsert(old, 1, 0, None)
+    conn = sqlite3.connect(db_path)
+    conn.execute("UPDATE debrid_state SET checked_at = datetime('now', '-30 days') WHERE hash = ?",
+                 (old,))
+    conn.commit()
+    conn.close()
+    calls = []
+
+    async def fake_get(path, params=None):
+        calls.append(params)
+        raise error
+
+    client._get = fake_get
+    new = [f"{i:040d}" for i in range(250)]
+    flags = asyncio.run(client.check_cached_many([known, old, *new]))
+    assert len(calls) == 1
+    assert flags[known] is True and flags[old] is True
+    assert not any(flags[h] for h in new)
+    assert _row(db_path, new[0]) is None  # nothing stored: asked again next time

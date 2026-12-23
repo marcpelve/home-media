@@ -468,10 +468,18 @@ async function startPlayback(d, btn, seasonSel, episodeSel, opts = {}) {
   await playTopSource(d, btn, seasonSel, episodeSel, prefs, opener);
 }
 
+// The order Play tries sources in, as indexes into the list: the ones Torbox
+// has cached first (best first), since only those can play. The list itself
+// keeps its order. When none is known to be cached (Torbox couldn't be
+// asked), just the list's order.
+function playOrder(sources) {
+  return sources.map((_, i) => i).sort((a, b) => !!sources[b].cached - !!sources[a].cached || a - b);
+}
+
 // One-click Play: find sources (cache, in-flight prefetch, or a scrape) and
-// play the top one, showing the steps in a small status overlay. Escape
-// cancels until the player is starting. On failure: the list with the
-// error, or (fallback "next") the next sources first.
+// play the best one that's cached (playOrder), showing the steps in a small
+// status overlay. Escape cancels until the player is starting. On failure:
+// the list with the error, or (fallback "next") the next sources first.
 // mode "download" (a menu's Download) runs the same steps with
 // pickSourceDownload, and a failure opens the list set to DL.
 async function playTopSource(d, btn, seasonSel, episodeSel, prefs, opener, mode = "play") {
@@ -501,8 +509,10 @@ async function playTopSource(d, btn, seasonSel, episodeSel, prefs, opener, mode 
   }
   const tries = prefs.play_fallback === "next" ? Math.min(MAX_AUTO_TRIES, sources.length) : 1;
   const errors = new Map();
-  for (let i = 0; i < tries; i++) {
-    st.setTry(i > 0 ? `Trying source ${i + 1} of ${tries}\u2026` : "");
+  const order = playOrder(sources);
+  for (let n = 0; n < tries; n++) {
+    const i = order[n];
+    st.setTry(n > 0 ? `Trying source ${n + 1} of ${tries}\u2026` : "");
     const attempt = st.newAttempt();
     const res = mode === "download"
       ? await pickSourceDownload(d, sources[i], season, episode, st.reporter(attempt),

@@ -49,6 +49,9 @@ TTL_AIRING = 12 * 3600
 # A season whose newest episode aired this recently can still get edits
 # (titles, overviews, stills, corrected dates), so it stays on TTL_AIRING.
 AIRING_RECENT_DAYS = 14
+# TMDB unreachable: for this long, whatever is saved is used straight away
+# instead of waiting for each request to time out.
+OFFLINE_RETRY_S = 60.0
 AIRING_STATUSES = frozenset({"Returning Series", "In Production", "Planned", "Pilot"})
 
 
@@ -106,6 +109,7 @@ class TmdbClient:
         self._client = client
         self._owns_client = client is None
         self._locks: dict[str, asyncio.Lock] = {}
+        self._offline_until = 0.0  # time.monotonic()
         # Requests that went to TMDB (cache misses), for timing log lines.
         self.network_fetches = 0
 
@@ -230,6 +234,35 @@ class TmdbClient:
         finally:
             conn.close()
 
+    def _cache_any_age(self, path: str) -> dict | None:
+        """The saved payload, expired or not."""
+        conn = sqlite3.connect(self._db_path)
+        try:
+            row = conn.execute("SELECT payload FROM tmdb_cache WHERE path = ?",
+                               (path,)).fetchone()
+        finally:
+            conn.close()
+        return json.loads(row[0]) if row else None
+
+    def prune_cache(self) -> int:
+        """Delete saved answers nothing reads again; returns how many.
+
+        Searches and the dated lists (their date is in the key) a week after
+        they expire, the rest after 90 days. Titles' own details are kept:
+        the offline library and the Anime tab use them at any age."""
+        now = time.time()
+        conn = sqlite3.connect(self._db_path)
+        try:
+            n = conn.execute(
+                "DELETE FROM tmdb_cache WHERE NOT (path GLOB 'tv/[0-9]*' AND path NOT GLOB 'tv/*/*') "
+                "AND NOT (path GLOB 'movie/[0-9]*' AND path NOT GLOB 'movie/*/*') "
+                "AND created_at + ttl_seconds < CASE WHEN path LIKE '%?%' THEN ? ELSE ? END",
+                (now - 7 * 86_400, now - 90 * 86_400)).rowcount
+            conn.commit()
+        finally:
+            conn.close()
+        return n
+
     def _cache_set(self, path: str, payload: dict, ttl: int) -> None:
         conn = sqlite3.connect(self._db_path)
         try:
@@ -252,6 +285,11 @@ class TmdbClient:
         ttl_for: Callable[[dict], int] | None = None,
     ) -> dict:
         """Fetch a TMDB path with cache + de-duplication.
+
+        When TMDB can't be reached (no connection, a timeout, a 5xx or 429),
+        an expired answer is used rather than failing: without it, every
+        show still airing dropped out of Continue Watching 12 hours after
+        the PC went offline.
 
         ttl_for, if given, picks the TTL from the payload itself (stored on
         write, applied on read alongside the stored one); ttl is the default.
@@ -276,6 +314,11 @@ class TmdbClient:
             if cached is not None:
                 return cached
 
+            if time.monotonic() < self._offline_until:
+                old = self._cache_any_age(cache_key)
+                if old is not None:
+                    return old
+
             client = self._client
             self.network_fetches += 1
             try:
@@ -287,14 +330,24 @@ class TmdbClient:
                 resp.raise_for_status()
             except httpx.HTTPStatusError as e:
                 # 404 is routine (title() probes movie before tv); log only
-                # real failures. Still raise: an expired row is not served
-                # stale (a possible later improvement).
-                if e.response.status_code != 404:
-                    log.warning("TMDB %s failed: HTTP %s", path, e.response.status_code)
+                # real failures.
+                status = e.response.status_code
+                old = self._cache_any_age(cache_key) if status >= 500 or status == 429 else None
+                if status != 404:
+                    log.warning("TMDB %s failed: HTTP %s%s", path, status,
+                                "; using the saved copy" if old is not None else "")
+                if old is not None:
+                    return old
                 raise
             except httpx.HTTPError as e:
-                log.warning("TMDB %s failed: %s", path, type(e).__name__)
+                self._offline_until = time.monotonic() + OFFLINE_RETRY_S
+                old = self._cache_any_age(cache_key)
+                log.warning("TMDB %s failed: %s%s", path, type(e).__name__,
+                            "; using the saved copy" if old is not None else "")
+                if old is not None:
+                    return old
                 raise
+            self._offline_until = 0.0
             data = resp.json()
             self._cache_set(cache_key, data, ttl_for(data) if ttl_for else ttl)
             return data

@@ -13,7 +13,13 @@ function cacheSet(key, val) {
   dataCache.set(key, val);
 }
 
+// Which screen is open, as a number that goes up with every change. A screen
+// that waits for data takes it first and draws only if it's still the same:
+// otherwise a slow answer replaced the screen you had moved on to.
+let viewGen = 0;
+
 function renderView(view, params) {
+  viewGen++;
   if (sourcePrefetchTimer) { clearTimeout(sourcePrefetchTimer); sourcePrefetchTimer = null; }
   if (view !== "detail") abortStalePrefetch(null);
   if (view === "search") return renderSearch(params.query, params.category, params.sub);
@@ -32,7 +38,8 @@ function renderView(view, params) {
   if (view === "nowplaying") {
     // Fall back to the id/type from the navigation so progress still saves
     // (with the right title) even if the detail cache has no entry.
-    const d = cacheGet(detailKey(params.id, params.type)) || { id: params.id, _type: params.type };
+    const key = detailKey(params.id, params.type);
+    const d = cacheGet(key) || localTitles.get(key) || { id: params.id, _type: params.type };
     renderNowPlaying(d, params.source, params.season, params.episode);
     return;
   }
@@ -40,7 +47,7 @@ function renderView(view, params) {
 }
 
 function navPush(view, params) {
-  if (view === "home") { renderHome(params && params.category, params && params.sub); updateBackButton(); return; }
+  if (view === "home") { viewGen++; renderHome(params && params.category, params && params.sub); updateBackButton(); return; }
   // Leaving home: stash the live home DOM so "back" restores it exactly -
   // scroll, active tab, and focused card all preserved, no re-fetch.
   if (history.state && history.state.view === "home") {
@@ -72,6 +79,7 @@ function navBack() {
 function navHome() {
   if (!history.state || history.state.view !== "home") {
     history.pushState({ view: "home", params: {}, scroll: 0 }, "", "");
+    viewGen++;
     renderHome();
   } else {
     window.scrollTo(0, 0);
@@ -82,6 +90,7 @@ function navHome() {
 window.addEventListener("popstate", (e) => {
   const s = e.state;
   if (!s || s.view === "home") {
+    viewGen++;
     showHero();
     heroEl.classList.remove("full");
     document.body.classList.remove("full-hero");

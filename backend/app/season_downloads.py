@@ -160,6 +160,9 @@ class SeasonJobs:
         if not sources:
             return "No sources found."
         errors: list[str] = []
+        # Cached on Torbox first (best first within each): only those can be
+        # downloaded. Unknown for all when Torbox couldn't be asked.
+        sources = sorted(sources, key=lambda s: not s.get("cached"))
         for src in sources[:MAX_TRIES]:
             job["current"] = f"{t.label}: getting the file"
             try:

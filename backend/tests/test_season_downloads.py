@@ -413,3 +413,22 @@ def test_a_download_you_stop_is_not_retried(db, tmp_path, how):
     assert rows == ({1: "failed", 2: "done"} if how == "cancel" else {2: "done"})
     job = listed[0]
     assert (job["status"], job["failed"]) == ("done", []), "and isn't reported as failed"
+
+
+def test_cached_sources_are_tried_first(db, tmp_path):
+    """Only those can be downloaded; three uncached ones on top used to use
+    up the episode's tries."""
+    tried = []
+
+    async def find(s, e):
+        return [{"hash": f"h{i}", "cached": i >= 3} for i in range(5)]
+
+    async def resolve(h, s, e):
+        tried.append(h)
+        return _resolved(h, "Show S01E01.mkv", url="https://cdn/e1.mkv" if h == "h4" else "")
+
+    async def body(mgr, jobs):
+        return jobs.start(TITLE, "Blue Box", "Season 1", [Target(1, 1)], find, resolve)
+
+    _, listed = _run(db, tmp_path, body)
+    assert tried == ["h3", "h4"] and listed[0]["started"] == 1

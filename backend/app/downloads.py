@@ -483,6 +483,17 @@ class DownloadManager:
                 headers["Range"] = f"bytes={offset}-"
             self._db_update(dl_id, status="downloading", file_path=str(dest))
             async with self._client.stream("GET", file_url, headers=headers) as resp:
+                if resp.status_code == 416 and offset > 0:
+                    # Nothing left to send: the file was complete when the
+                    # last try ended (stopped just before it was marked
+                    # done). Any other size isn't this file: start over next
+                    # time instead of failing the same way forever.
+                    size = resp.headers.get("content-range", "").rpartition("/")[2]
+                    if size == str(offset):
+                        self._db_update(dl_id, status="done", progress=1.0,
+                                        completed_at=self._now(), error=None)
+                        return
+                    dest.unlink(missing_ok=True)
                 mode = "wb"
                 if resp.status_code == 206 and offset > 0:
                     mode = "ab"

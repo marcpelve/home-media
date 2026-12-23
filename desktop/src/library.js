@@ -2,6 +2,7 @@
 
 // ---- offline library (works with no internet) ----
 async function renderLibrary(category, sub) {
+  const gen = viewGen;
   stopPlayPoll();
   hideHero();
   if (!category) {
@@ -14,7 +15,9 @@ async function renderLibrary(category, sub) {
   let data;
   try {
     data = await api("/library");
+    if (gen !== viewGen) return;
   } catch (e) {
+    if (gen !== viewGen) return;
     app.appendChild(el("p", "muted", "Could not load library: " + e.message));
     return;
   }
@@ -87,13 +90,16 @@ function makeLibraryCard(t) {
 }
 
 async function openLibraryTitle(id, type) {
+  const gen = viewGen;
   stopPlayPoll();
   hideHero();
   app.innerHTML = "";
   let data;
   try {
     data = await api("/library");
+    if (gen !== viewGen) return;
   } catch (e) {
+    if (gen !== viewGen) return;
     app.appendChild(el("p", "muted", "Could not load library: " + e.message));
     return;
   }
@@ -153,6 +159,9 @@ async function openLibraryTitle(id, type) {
   window.scrollTo(0, 0);
 }
 
+// Titles played from the Library whose details weren't loaded, by detailKey.
+const localTitles = new Map();
+
 async function playLocal(t, ep) {
   try {
     // The download row's season. Files downloaded before seasons were stored
@@ -169,7 +178,10 @@ async function playLocal(t, ep) {
       body: JSON.stringify({ file_path: ep.file_path, start_seconds: start,
                              title_id: t.tmdb_id, type: t.type, season, episode }),
     });
-    cacheSet(detailKey(t.tmdb_id, t.type), { ...t, id: t.tmdb_id, _type: t.type });
+    // For Now Playing's title. Never over the details from TMDB: this has no
+    // seasons, and the show's page then came up without its episodes.
+    const key = detailKey(t.tmdb_id, t.type);
+    if (!cacheGet(key)) localTitles.set(key, { ...t, id: t.tmdb_id, _type: t.type });
     navPush("nowplaying", { id: t.tmdb_id, type: t.type, source: { quality: "Local" }, season, episode });
   } catch (e) {
     alert("Playback failed: " + e.message);
@@ -279,7 +291,10 @@ async function renderDownloads() {
   app.appendChild(wrap);
   await refreshDownloads(activeList, activeEmpty, failedList, failedHeader, seasonList);
   if (dlPollTimer) clearInterval(dlPollTimer);
-  dlPollTimer = setInterval(() => refreshDownloads(activeList, activeEmpty, failedList, failedHeader, seasonList), 3000);
+  dlPollTimer = setInterval(() => {
+    if (!wrap.isConnected) { clearInterval(dlPollTimer); dlPollTimer = null; return; } // left the page
+    refreshDownloads(activeList, activeEmpty, failedList, failedHeader, seasonList);
+  }, 3000);
   window.scrollTo(0, 0);
 }
 

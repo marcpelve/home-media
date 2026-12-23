@@ -139,6 +139,9 @@ async def lifespan(app: FastAPI):
         db_path=_config.db_path,
         poster_dir=_config.poster_dir,
     )
+    pruned = await asyncio.to_thread(app.state.tmdb_client.prune_cache)
+    if pruned:
+        log.info("tmdb cache: removed %d old answers", pruned)
     # Torbox debrid client + download manager, stored for the /sources and
     # /downloads routers.
     app.state.torbox_client = TorboxClient(

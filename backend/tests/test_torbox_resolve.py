@@ -351,8 +351,9 @@ def test_pick_does_not_match_longer_numbers():
 def test_pick_ignores_folder_name():
     files = [f(1, "Show.S08E09.Pack/Show.S08E01.mkv", 999),
              f(2, "Show.S08E09.Pack/Show.S08E02.mkv", 5)]
-    # No file matches E09 by its own name, so the largest video wins.
-    assert pick_file(files, 8, 9)["file_id"] == 1
+    # No file matches E09 by its own name: none, not the largest (v0.4.5).
+    assert pick_file(files, 8, 9) is None
+    assert pick_file(files, 8, 2)["file_id"] == 2
 
 
 def test_pick_largest_video_for_movie():

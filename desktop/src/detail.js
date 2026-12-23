@@ -9,6 +9,7 @@
 // top-level code here may touch their bindings.
 
 async function openDetail(id, type, season, episode, autoplay, pick) {
+  const gen = viewGen;
   try {
     const key = detailKey(id, type);
     let d = cacheGet(key);
@@ -32,8 +33,10 @@ async function openDetail(id, type, season, episode, autoplay, pick) {
         if (wp && wp.episode != null) currentEp = { season: wp.season, episode: wp.episode };
       }
     }
+    if (gen !== viewGen) return; // left before it loaded
     renderDetail(d, currentEp, autoplay, pick);
   } catch (e) {
+    if (gen !== viewGen) return;
     app.appendChild(el("p", "muted", "Could not load details: " + e.message));
   }
 }
@@ -466,7 +469,12 @@ function renderDetail(d, currentEp, autoplay, pick) {
 
     // Fetch a season's episodes and render them as cards (still, title,
     // synopsis). Stills are proxied + disk-cached like posters (offline-safe).
+    // Only the season picked last is drawn: a slower one, picked before it,
+    // put its episodes under the new season's name, and Play then played
+    // that number of the wrong season.
+    let episodesLoad = 0;
     const renderEpisodes = async (season) => {
+      const load = ++episodesLoad;
       grid.innerHTML = "";
       grid.appendChild(el("div", "ep-loading", "Loading episodes..."));
       let eps = [];
@@ -477,6 +485,7 @@ function renderDetail(d, currentEp, autoplay, pick) {
         const tmdbSeasons = [...new Set(eps.map((ep) => ep.s_tmdb))];
         const progs = await Promise.all(tmdbSeasons.map((ts) =>
           api(`/watch/progress/${d.id}/season/${ts}`).catch(() => ({}))));
+        if (load !== episodesLoad) return;
         seasonProgress = {};
         tmdbSeasons.forEach((ts, i) => {
           const prog = progs[i] || {};
@@ -490,6 +499,7 @@ function renderDetail(d, currentEp, autoplay, pick) {
           }
         });
       } catch (e) {
+        if (load !== episodesLoad) return;
         grid.innerHTML = "";
         grid.appendChild(el("div", "muted", "Could not load episodes."));
         return;

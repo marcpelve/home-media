@@ -445,6 +445,7 @@ def test_sync_all_cloud_pushes_when_local_newer(tmp_path):
     db = tmp_path / "d.db"
     init_db(db)
     _add_title(db, 603, "movie", "The Matrix", "2026-01-02 10:00:00")
+    _add_watch(db, 603, "2026-01-01 09:00:00", position_ms=1000)
     be = _RecordingBackend()
     # Seed the remote with a strictly OLDER doc (older title ts, no watch).
     be.docs["movie:603"] = _doc(603, "The Matrix", "2026-01-01T10:00:00Z")
@@ -462,6 +463,7 @@ def test_sync_all_cloud_pushes_when_remote_missing(tmp_path):
     db = tmp_path / "d.db"
     init_db(db)
     _add_title(db, 603, "movie", "The Matrix", "2026-01-01 10:00:00")
+    _add_watch(db, 603, "2026-01-01 09:00:00", position_ms=1000)
     be = _RecordingBackend()  # empty remote: self-heal must push
 
     result = sync_all_cloud(be, db)
@@ -795,6 +797,7 @@ def test_an_unread_title_is_not_pushed_even_when_newer_here(tmp_path):
     db = tmp_path / "d.db"
     init_db(db)
     _add_title(db, 1, "movie", "Film 1", "2026-01-09 10:00:00")
+    _add_watch(db, 1, "2026-01-01 09:00:00", position_ms=1000)
     be = _TimeoutOnBackend({"movie:1": _doc(1, "Film 1", "2026-01-01T10:00:00Z")},
                            fail={"movie:1"})
     result = sync_all_cloud(be, db)
@@ -807,6 +810,7 @@ def test_a_corrupt_remote_doc_is_still_healed(tmp_path):
     db = tmp_path / "d.db"
     init_db(db)
     _add_title(db, 1, "movie", "Film 1", "2026-01-01 10:00:00")
+    _add_watch(db, 1, "2026-01-01 09:00:00", position_ms=1000)
     root = tmp_path / "remote"
     be = LocalFolderBackend(root)
     (root / "movies" / "1.json").write_text("{not json", encoding="utf-8")
@@ -820,6 +824,7 @@ def test_nothing_is_pushed_when_the_listing_fails(tmp_path):
     db = tmp_path / "d.db"
     init_db(db)
     _add_title(db, 1, "movie", "Film 1", "2026-01-01 10:00:00")
+    _add_watch(db, 1, "2026-01-01 09:00:00", position_ms=1000)
 
     class _NoListing(_RecordingBackend):
         def list_titles(self):
@@ -830,3 +835,22 @@ def test_nothing_is_pushed_when_the_listing_fails(tmp_path):
     result = sync_all_cloud(be, db)
     assert "pull: ConnectTimeout" in result["error"]
     assert result["pushed"] == 0 and be.writes == []
+
+
+def test_a_title_that_was_only_looked_at_isnt_pushed(tmp_path):
+    """Moving over a card on Home saves the title for the offline library.
+    Those were pushed too: 124 of the 186 docs on the user's Drive."""
+    db = tmp_path / "d.db"
+    init_db(db)
+    for tid in (1, 2, 3, 4):
+        _add_title(db, tid, "movie", f"Film {tid}", "2026-01-02 10:00:00")
+    _add_title(db, 1, "tv", "Show with film 1's number", "2026-01-02 10:00:00")
+    _add_watch(db, 1, "2026-01-01 09:00:00", position_ms=1000)
+    conn = _conn(db)
+    conn.execute("INSERT INTO continue_hidden VALUES (2, 'movie', '2026-01-02 10:00:00')")
+    conn.execute("INSERT INTO season_layout VALUES (3, 'movie', 'tmdb', '2026-01-02 10:00:00')")
+    conn.commit()
+    conn.close()
+    be = _RecordingBackend()
+    sync_all_cloud(be, db)
+    assert sorted(be.writes) == ["movie:1", "movie:2", "movie:3"]

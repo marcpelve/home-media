@@ -649,9 +649,10 @@ def test_all_past_season_uses_7_days(tmp_path: Path):
     asyncio.run(run())
 
 
-def test_expired_airing_row_offline_raises_and_logs(tmp_path: Path, caplog):
-    """Offline with an expired row: the fetch still raises (no stale serve),
-    and the failure is logged."""
+def test_expired_airing_row_offline_uses_the_saved_copy_and_logs(tmp_path: Path, caplog):
+    """Offline with an expired row: the saved copy is used (until v0.4.5 it
+    raised, and the show dropped out of Continue Watching), and the failure
+    is logged. Something never saved still raises."""
     import asyncio
     import logging
 
@@ -674,8 +675,9 @@ def test_expired_airing_row_offline_raises_and_logs(tmp_path: Path, caplog):
         _age_row(db_path, "tv/504", 13)
         state["online"] = False
         with caplog.at_level(logging.WARNING, logger="app.tmdb"):
+            assert (await client.title_typed(504, "tv"))["id"] == 504
             with pytest.raises(httpx.ConnectError):
-                await client.title_typed(504, "tv")
+                await client.title_typed(505, "tv")
         assert any("tv/504" in r.getMessage() for r in caplog.records)
         await http_client.aclose()
 

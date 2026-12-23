@@ -254,8 +254,8 @@ def test_an_anime_pack_without_the_episode_plays_nothing_rather_than_another():
     assert pick_file(files, 1, 49, {"display": (3, 2), "absolute": 49, "tmdb": (1, 49)}) is None
     # A single-file torrent is still played (its name may not say the episode).
     assert pick_file(files[:1], 1, 49, {"display": (3, 2), "absolute": 49, "tmdb": (1, 49)}) is not None
-    # Non-anime keeps the old fallback (largest file).
-    assert pick_file(files, 3, 2)["name"].endswith("S03E12 - Title.mkv")
+    # Nor for any other show (v0.4.5; it played the largest file).
+    assert pick_file(files, 3, 2) is None
 
 
 def test_subtitle_tags_from_names():

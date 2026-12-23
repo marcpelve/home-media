@@ -52,6 +52,12 @@ _NETWORK_ERROR = "Couldn't reach Torbox. Check your connection."
 # A "not cached" answer is only trusted this long: Torbox caches torrents
 # all the time, so a 0 kept forever hid sources that became instant.
 NOT_CACHED_TTL_H = 6
+# A "cached" one is asked again after a week: Torbox drops torrents nobody
+# uses, and an answer kept forever (until v0.4.5) promised sources that then
+# couldn't play.
+CACHED_TTL_H = 7 * 24
+# The source list waits for this check, so it gets less than the client's 30 s.
+CHECK_TIMEOUT_S = 10.0
 
 
 def _utcnow() -> datetime:
@@ -142,14 +148,64 @@ def _anime_patterns(numbers: dict) -> list[list[re.Pattern]]:
     return tiers
 
 
+# "S01E01E02", "S01E01-E03", "S01E01-02": one file, several episodes.
+_MULTI_EP = re.compile(
+    r"(?<![a-z0-9])s(\d{1,3})[ ._-]?e(\d{1,4})"
+    r"((?:[ ._]?[-&+]?[ ._]?e\d{1,4})+|-\d{1,3}(?![0-9a-z]))", re.I)
+_ANY_SXE = re.compile(r"(?<![a-z0-9])(?:s\d{1,3}[ ._-]?e\d|\d{1,2}x\d{2})", re.I)
+_FOLDER_SEASON = re.compile(r"(?<![a-z0-9])(?:season[ ._-]*|s)(\d{1,2})(?![0-9])", re.I)
+# Numbers in a file name that are never an episode: 1080p, x264, 10bit, a
+# year, 5.1.
+_NOISE = re.compile(r"\d{3,4}[pi]|[xh][ ._]?26[45]|\d+[ ._-]?bit|(?<!\d)(?:19|20)\d\d(?!\d)"
+                    r"|(?<!\d)[257]\.[01](?!\d)", re.I)
+
+
+def _holds_episode(leaf: str, season: int, episode: int) -> bool:
+    """A file with several episodes in its name that has this one."""
+    for m in _MULTI_EP.finditer(leaf):
+        if int(m.group(1)) != season:
+            continue
+        nums = [int(m.group(2)), *(int(n) for n in re.findall(r"\d+", m.group(3)))]
+        # "E01-E03" is a range; an unlikely long one is just its two ends.
+        if 0 < nums[-1] - nums[0] <= 5:
+            nums = range(nums[0], nums[-1] + 1)
+        if episode in nums:
+            return True
+    return False
+
+
+def _pick_by_loose_name(files: list[dict], path, leaf, season: int, episode: int) -> dict | None:
+    """The episode in a pack whose files don't say S01E02: "102", "Episode 2",
+    "Show - 02", "02 - Title". These numbers can mean something else ("24 -
+    101.mkv", "Part 2"), so a style only counts when exactly one file has it."""
+    def folder_season(f):
+        marks = _FOLDER_SEASON.findall(path(f).replace("\\", "/").rpartition("/")[0])
+        return int(marks[-1]) if marks else None
+
+    pool = [f for f in files if not _ANY_SXE.search(leaf(f))]
+    # "Season 1/02.mkv" and "Season 2/02.mkv": only the wanted season's.
+    if any(folder_season(f) is not None for f in pool):
+        pool = [f for f in pool if folder_season(f) == season]
+    names = [(f, _NOISE.sub(" ", leaf(f).rpartition(".")[0])) for f in pool]
+    for pat in (rf"(?<![a-z0-9]){season}{episode:02d}(?![0-9a-z])",
+                rf"(?<![a-z])(?:episode|ep|e|part|pt)[ ._-]*0*{episode}(?![0-9])",
+                rf"(?:^|[ _.\])])-[ _.]*0*{episode}(?=$|[ _.\[(])",
+                rf"^0*{episode}(?=[ ._-]|$)"):
+        hits = [f for f, n in names if re.search(pat, n, re.I)]
+        if len(hits) == 1:
+            return hits[0]
+    return None
+
+
 def pick_file(files: list[dict], season: int | None = None,
               episode: int | None = None, numbers: dict | None = None) -> dict | None:
     """The file to play or download from a torrent's file list.
 
     Only video files count, and samples/extras are skipped. With an episode,
-    a file whose name matches it wins (largest if several); otherwise the
-    largest video file. Falls back to the first file if nothing looks like a
-    video (the old behaviour). numbers (an anime episode's
+    a file whose name matches it wins (largest if several); without one, the
+    largest video file. None when several videos are there and none can be
+    told to be the episode: another one is worse than nothing. Falls back to
+    the first file if nothing looks like a video. numbers (an anime episode's
     seasons.episode_numbers) adds the anime name styles, in order.
     """
     if not files:
@@ -178,11 +234,15 @@ def pick_file(files: list[dict], season: int | None = None,
         matches = [f for f in by_size if any(p.search(leaf(f)) for p in pats)]
         if matches:
             return matches[0]
-    if numbers is not None and len(videos) > 1:
-        # An anime pack without the episode: never play another one. A pack
+    if len(videos) > 1 and (numbers is not None or tiers):
+        # A pack without the episode: never play another one. An anime pack
         # named "Season 3" held episodes 3, 4, 5 and 12 only, and the
         # largest file (S03E05) played for S3E2 (the user, 2026-12-09).
-        return None
+        # Every other show did the same until v0.4.5.
+        if numbers is not None:
+            return None
+        multi = [f for f in by_size if _holds_episode(leaf(f), season, episode)]
+        return multi[0] if multi else _pick_by_loose_name(by_size, name, leaf, season, episode)
     return by_size[0]
 
 
@@ -327,43 +387,45 @@ class TorboxClient:
 
         Raises TorboxError on an HTTP error or `success: false`."""
         client = self._client
-        resp = await client.get(path, params=params, headers=self._auth_headers())
+        kwargs = {"timeout": CHECK_TIMEOUT_S} if path.endswith("/checkcached") else {}
+        resp = await client.get(path, params=params, headers=self._auth_headers(), **kwargs)
         return _raise_for_torbox(path.rsplit("/", 1)[-1], resp).get("data")
 
     # -- public API methods --------------------------------------------------
 
     @staticmethod
-    def _not_cached_is_fresh(checked_at: str | None) -> bool:
-        """Was a "not cached" answer given within NOT_CACHED_TTL_H?
-        checked_at is SQLite's datetime('now'): UTC 'YYYY-MM-DD HH:MM:SS'."""
+    def _is_fresh(row) -> bool:
+        """Is a stored answer recent enough to use (CACHED_TTL_H,
+        NOT_CACHED_TTL_H)? checked_at is SQLite's datetime('now'): UTC
+        'YYYY-MM-DD HH:MM:SS'."""
+        checked_at = row["checked_at"]
         if not checked_at:
             return False
         try:
             when = datetime.strptime(checked_at, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
         except ValueError:
             return False
-        return _utcnow() - when < timedelta(hours=NOT_CACHED_TTL_H)
+        return _utcnow() - when < timedelta(
+            hours=CACHED_TTL_H if row["cached"] else NOT_CACHED_TTL_H)
 
     async def check_cached(self, hash: str) -> bool:
         """Is this hash in the debrid? Short-circuits via debrid_state.
 
-        A stored 1 is trusted; a stored 0 only until it is NOT_CACHED_TTL_H
-        old, then Torbox is asked again. If that re-check fails, the old 0 is
+        A stored answer is trusted until it's too old (_is_fresh), then
+        Torbox is asked again. If that re-check fails, the old answer is
         kept (checked_at untouched, so the next call retries)."""
         row = self._state_get(hash)
-        if row is not None and row["cached"]:
-            return True
-        if row is not None and self._not_cached_is_fresh(row["checked_at"]):
-            return False
+        if row is not None and self._is_fresh(row):
+            return bool(row["cached"])
 
         try:
             data = await self._get("/v1/api/torrents/checkcached", params={"hash": hash})
         except Exception as e:
             if row is None:
                 raise
-            log.warning("torbox: re-check of a not-cached hash failed (%s); keeping 0",
-                        type(e).__name__)
-            return False
+            log.warning("torbox: re-check of a hash failed (%s); keeping %s",
+                        type(e).__name__, row["cached"])
+            return bool(row["cached"])
         cached = bool(data)
         self._state_upsert(hash, 1 if cached else 0, 0, None)
         return cached
@@ -374,17 +436,18 @@ class TorboxClient:
         the cached ones), instead of one request per source: an anime list
         is 30-60 sources, and those requests queued behind each other.
         Known answers short-circuit through debrid_state as in
-        check_cached. If a batch request fails, its hashes are checked one
-        by one, and a hash whose check fails counts as not cached."""
+        check_cached. If Torbox refuses a batch as a bad request, its hashes
+        are checked one by one, and a hash whose check fails counts as not
+        cached. Any other failure (Torbox down, slow, rate limited) would
+        fail for each of them too, up to the timeout every time, so the rest
+        keep what's stored, or count as not cached for this answer."""
         out: dict[str, bool] = {}
         ask: list[str] = []
         for h in dict.fromkeys(hashes):
             row = self._state_get(h)
-            if row is not None and row["cached"]:
-                out[h] = True
-            elif row is not None and self._not_cached_is_fresh(row["checked_at"]):
-                out[h] = False
-            else:
+            if row is not None:
+                out[h] = bool(row["cached"])
+            if row is None or not self._is_fresh(row):
                 ask.append(h)
         for i in range(0, len(ask), CHECK_BATCH):
             chunk = ask[i:i + CHECK_BATCH]
@@ -392,8 +455,14 @@ class TorboxClient:
                 data = await self._get("/v1/api/torrents/checkcached",
                                        params={"hash": ",".join(chunk), "format": "list"})
             except Exception as e:
-                log.warning("torbox: batch cached check of %d failed (%s); one by one",
-                            len(chunk), type(e).__name__)
+                if not (isinstance(e, TorboxError) and e.status in (400, 413, 414, 422)):
+                    log.warning("torbox: cached check of %d failed (%s); using what's known",
+                                len(ask) - i, e if isinstance(e, TorboxError) else type(e).__name__)
+                    for h in ask[i:]:
+                        out.setdefault(h, False)
+                    break
+                log.warning("torbox: batch cached check of %d refused (%s); one by one",
+                            len(chunk), e)
                 for h in chunk:
                     try:
                         out[h] = await self.check_cached(h)
