@@ -158,6 +158,30 @@ def _cap_tier(tags):
     return 2
 
 
+# Name tokens that say a Dolby Vision release also has a normal picture
+# underneath (an HDR10/HLG/SDR base layer), or that it is profile 7/8.
+_DV_BASE_TOKENS = {"hdr", "hdr10", "hdr10p", "hdr10plus", "dvhdr", "dovihdr", "hlg", "sdr",
+                   "hybrid", "p7", "p8", "dvp7", "dvp8"}
+_DV_ONLY_TOKENS = {"p5", "dvp5"}
+
+
+def is_dv_only(source: dict) -> bool:
+    """Whether a release looks like Dolby Vision with no HDR10 layer
+    (profile 5), going by its name: tagged Dolby Vision and nothing says
+    there is a base layer. Discs always have one (profile 7), so a BluRay or
+    remux doesn't count. A guess: streaming rips that only say "DV" are
+    nearly always profile 5, and one that isn't only loses its place."""
+    tags = set(source.get("tags") or [])
+    if "Dolby Vision" not in tags:
+        return False
+    tokens = set(re.split(r"[^a-z0-9]+", (source.get("name") or "").lower()))
+    if tokens & _DV_ONLY_TOKENS:
+        return True
+    if tags & {"HDR", "HDR10", "HLG", "BluRay", "Remux"}:
+        return False
+    return not tokens & (_DV_BASE_TOKENS | {"bluray", "bdremux", "remux"})
+
+
 def _size_gb(size_str) -> float:
     # Cocoscrapers' providers give a number of GB; "1.50 GB" strings too.
     if isinstance(size_str, (int, float)):
@@ -290,12 +314,18 @@ def _audio_tier(tags, want_dub: bool) -> int:
     return 1 if "Dub" in tags else 0
 
 
-def rank_sources(sources: list[dict], want_dub: bool = False) -> list[dict]:
+def rank_sources(sources: list[dict], want_dub: bool = False,
+                 dv_only_last: bool = False) -> list[dict]:
     """Sources best first: quality (4K before 1080p), then for anime
     English subtitles (unless a dub is wanted) and the audio the user wants, then Dolby Vision before HDR before no HDR, then
     seeders, then size. Non-anime sources have no audio tags, so the audio
-    tier never changes their order."""
+    tier never changes their order.
+
+    dv_only_last (hdr_lowspec.dv_only_last): Dolby Vision-only releases go
+    below everything else, 1080p included, since they can't be played
+    smoothly on this PC. They stay in the list."""
     return sorted(sources, key=lambda x: (
+        dv_only_last and is_dv_only(x),
         -_quality_rank(x["quality"]),
         _subs_tier(x.get("tags") or [], want_dub),
         _audio_tier(x.get("tags") or [], want_dub),

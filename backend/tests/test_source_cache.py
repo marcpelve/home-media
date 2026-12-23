@@ -47,11 +47,12 @@ class FakeTorbox:
 
 
 @pytest.fixture
-def env():
+def env(tmp_path):
     from app.routers.sources import router
 
     app = FastAPI()
     app.include_router(router)
+    app.state.db_path = str(tmp_path / "s.db")
     app.state.tmdb_client = FakeTmdb()
     app.state.torbox_client = FakeTorbox()
     scrapes = []

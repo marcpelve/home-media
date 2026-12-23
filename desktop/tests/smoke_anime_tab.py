@@ -105,7 +105,7 @@ class Fake:
         if path == "/tmdb/home":
             return r.fulfill(json={"results": []})
         if path == "/tmdb/recommendations":
-            return r.fulfill(json={"for_you": [], "because": None})
+            return r.fulfill(json={"for_you": {}, "because": {}})
         if path == "/tmdb/search":
             return r.fulfill(json={"movie": [YOUR_NAME, DUNE2], "tv": [SOLO, ARCANE]})
         if path == "/library":

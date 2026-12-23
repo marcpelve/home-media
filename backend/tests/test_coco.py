@@ -505,6 +505,7 @@ def sources_app(tmp_path):
 
     app = FastAPI()
     app.include_router(sources_router)
+    app.state.db_path = str(tmp_path / "s.db")
 
     mock_client = MagicMock()
     mock_client.title = MagicMock()

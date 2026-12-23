@@ -341,6 +341,21 @@ class HdrSwitcher:
                 log.info("hdr: switched %s to HDR", display)
             return ok
 
+    def stays_sdr(self, display: str | None) -> bool:
+        """Whether an HDR video on *display* would be shown in SDR: HDR is
+        off there and we can't, or mustn't, switch it on. True when that
+        can't be read, as hdr_lowspec treats it. Never raises."""
+        if self._api is None or not display:
+            return True
+        try:
+            st = self._api.hdr_state(display)
+        except Exception as e:
+            log.warning("hdr: reading %s failed: %s", display, e)
+            return True
+        if st is None:
+            return True
+        return not (st.enabled or (st.supported and self.enabled()))
+
     def output_hdr(self, display: str | None) -> bool | None:
         """Whether *display* is in HDR now (switched by us, or Windows HDR
         on already); None when that can't be read. For hdr_lowspec, which

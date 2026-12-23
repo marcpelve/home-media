@@ -72,6 +72,19 @@ def main():
         t = list_text(page)
         check("refresh: list shows the show's sources", "tv-79744-1-1" in t, t[:80])
         close_list(page)
+
+        # Saving a setting drops the kept lists: the HDR and language ones
+        # change the order (v0.4.4).
+        before = len(be.source_calls())
+        page.evaluate("() => putSettings({ hdr_sdr_mode: 'low_spec' })")
+        page.wait_for_timeout(200)
+        open_list(page)
+        page.wait_for_timeout(200)
+        after = be.source_calls()[before:]
+        check("setting saved: the list is asked for again", len(after) == 1, str(after))
+        check("setting saved: without a new scrape",
+              after and not after[-1][2].get("refresh"), str(after))
+        close_list(page)
         page.close()
 
         # A response that echoes another key is never shown.

@@ -159,7 +159,7 @@ def test_rows_from_watch_history(tmp_path: Path):
     assert data["because"]["all"]["seed"] == {"id": 372058, "type": "movie",
                                               "title": "Your Name."}
 
-    for_you = _ids(data["for_you"])
+    for_you = _ids(data["for_you"]["all"])
     # Recommended by two seeds: first.
     assert for_you[0] == (60059, "tv")
     # Watched (Breaking Bad, Severance) or hidden (Narcos): left out.
@@ -195,9 +195,9 @@ def test_because_row_skips_what_for_you_shows(tmp_path: Path):
     calls: list[str] = []
     with TestClient(_app(db_path, recs, calls)) as tc:
         data = tc.get("/tmdb/recommendations").json()
-    for_you = set(_ids(data["for_you"]))
+    for_you = set(_ids(data["for_you"]["all"]))
     because = _ids(data["because"]["all"]["items"])
-    assert len(data["for_you"]) == 20
+    assert len(data["for_you"]["all"]) == 20
     assert len(because) >= 4
     assert not (set(because) & for_you)
 
@@ -208,7 +208,7 @@ def test_one_failed_seed_drops_only_its_picks(tmp_path: Path):
     with TestClient(_app(db_path, RECS, calls, fail={"/tv/79744/recommendations"})) as tc:
         resp = tc.get("/tmdb/recommendations")
     assert resp.status_code == 200
-    for_you = _ids(resp.json()["for_you"])
+    for_you = _ids(resp.json()["for_you"]["all"])
     assert (75219, "tv") not in for_you  # The Rookie's pick
     assert (69740, "tv") in for_you       # Breaking Bad's still there
 
@@ -243,7 +243,7 @@ def test_one_title_watched_gives_only_the_because_row(tmp_path: Path):
     conn.close()
     with TestClient(_app(db_path, RECS, [])) as tc:
         data = tc.get("/tmdb/recommendations").json()
-    assert data["for_you"] == []
+    assert data["for_you"] == {}
     assert data["because"]["all"]["seed"]["title"] == "Your Name."
     assert len(data["because"]["all"]["items"]) == 6
 
@@ -253,7 +253,7 @@ def test_nothing_watched_gives_no_rows(tmp_path: Path):
     init_db(db_path)
     calls: list[str] = []
     with TestClient(_app(db_path, RECS, calls)) as tc:
-        assert tc.get("/tmdb/recommendations").json() == {"for_you": [], "because": {}}
+        assert tc.get("/tmdb/recommendations").json() == {"for_you": {}, "because": {}}
     assert calls == []
 
 
@@ -331,3 +331,86 @@ def test_a_failed_details_lookup_counts_the_title_as_not_anime(tmp_path: Path):
         resp = tc.get("/tmdb/recommendations")
     assert resp.status_code == 200
     assert _seed_of(resp.json(), "tv") == (79744, "tv")
+
+
+# ---------------------------------------------------------------------------
+# "Recommended for You" per tab (v0.4.4): with one list for all tabs, 18 of
+# 20 picks were shows and Movies and Anime had one card each.
+# ---------------------------------------------------------------------------
+
+def _watch(db_path: str, titles, cached=True):
+    """Finished titles, (id, type, name, genres, lang, day of November)."""
+    conn = sqlite3.connect(db_path)
+    for tmdb_id, mtype, name, genres, lang, day in titles:
+        at = f"2026-11-{day:02d} 20:00:00"
+        conn.execute("INSERT INTO titles (tmdb_id, type, title) VALUES (?, ?, ?)",
+                     (tmdb_id, mtype, name))
+        conn.execute("INSERT INTO watch_progress (title_id, type, season, episode, position_ms, "
+                     "duration_ms, completed, completed_at, updated_at) VALUES "
+                     "(?, ?, ?, ?, 100, 100, 1, ?, ?)",
+                     (tmdb_id, mtype, *((1, 1) if mtype == "tv" else (None, None)), at, at))
+        if cached:
+            conn.execute("INSERT INTO tmdb_cache (path, payload, created_at, ttl_seconds) "
+                         "VALUES (?, ?, 0, 604800)",
+                         (f"{mtype}/{tmdb_id}", json.dumps(
+                             _details(tmdb_id, name, genres, lang, movie=mtype == "movie"))))
+    conn.commit()
+    conn.close()
+
+
+def test_for_you_is_made_from_each_tabs_own_titles(tmp_path: Path):
+    """Twelve shows watched after two movies: the movies aren't among the
+    last ten titles, and Movies still gets a row from them."""
+    db_path = str(tmp_path / "tabs.db")
+    init_db(db_path)
+    _watch(db_path, [(100 + i, "tv", f"Show {i}", [18], "en", 10 + i) for i in range(12)])
+    _watch(db_path, [(27205, "movie", "Inception", [28, 878], "en", 1),
+                     (157336, "movie", "Interstellar", [12, 878], "en", 2)])
+    recs = {f"/tv/{100 + i}/recommendations": [_tv(500 + i, f"Other show {i}", [18])]
+            for i in range(12)}
+    recs["/movie/27205/recommendations"] = [_movie(155, "The Dark Knight", [18, 28]),
+                                            _movie(329865, "Arrival", [18, 878])]
+    recs["/movie/157336/recommendations"] = [_movie(329865, "Arrival", [18, 878]), WEATHERING]
+    calls: list[str] = []
+    with TestClient(_app(db_path, recs, calls)) as tc:
+        for_you = tc.get("/tmdb/recommendations").json()["for_you"]
+    # Arrival first (both movies recommend it); the anime film isn't a Movies card.
+    assert _ids(for_you["movie"]) == [(329865, "movie"), (155, "movie")]
+    assert len(for_you["tv"]) == 10 and all(t == "tv" for _, t in _ids(for_you["tv"]))
+    # All: the last ten of anything, here all shows.
+    assert _ids(for_you["all"]) == _ids(for_you["tv"])
+    assert not [c for c in for_you if c.startswith("anime")]
+    # The ten newest shows and the two movies, each asked for once.
+    assert len(calls) == len(set(calls)) == 12
+    assert "/tv/100/recommendations" not in calls and "/tv/101/recommendations" not in calls
+
+
+def test_for_you_needs_two_titles_in_the_tab(tmp_path: Path):
+    """One anime watched: the Anime tabs have only the Because row (the same
+    picks); TV, with two shows, has both."""
+    db_path = _db(tmp_path)
+    with TestClient(_app(db_path, RECS, [])) as tc:
+        data = tc.get("/tmdb/recommendations").json()
+    assert set(data["for_you"]) == {"all", "tv"}
+    assert "anime" in data["because"] and "anime:movie" in data["because"]
+    assert (85937, "tv") not in _ids(data["for_you"]["tv"])  # Demon Slayer
+
+
+def test_uncached_details_are_looked_up_a_few_at_a_time(tmp_path: Path, monkeypatch):
+    """A big import with nothing cached: at most MAX_DETAIL_LOOKUPS per
+    request, newest first; the next request gets the rest."""
+    from app import recommendations
+    monkeypatch.setattr(recommendations, "MAX_DETAIL_LOOKUPS", 3)
+    db_path = str(tmp_path / "import.db")
+    init_db(db_path)
+    _watch(db_path, [(100 + i, "tv", f"Show {i}", [18], "en", 1 + i) for i in range(5)],
+           cached=False)
+    details = {f"/tv/{100 + i}": dict(_details(100 + i, f"Show {i}", [18]),
+                                      external_ids={"imdb_id": f"tt{i}"}) for i in range(5)}
+    calls: list[str] = []
+    with TestClient(_app(db_path, {}, calls, details=details)) as tc:
+        assert tc.get("/tmdb/recommendations").status_code == 200
+        first = [c for c in calls if c in details]
+        tc.get("/tmdb/recommendations")
+    assert sorted(first) == ["/tv/102", "/tv/103", "/tv/104"]
+    assert sorted(c for c in calls if c in details) == sorted(details)

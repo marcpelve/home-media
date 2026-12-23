@@ -84,7 +84,7 @@ class Fake:
         if path == "/tmdb/home":
             return r.fulfill(json={"results": []})
         if path == "/tmdb/recommendations":
-            return r.fulfill(json={"for_you": [], "because": None})
+            return r.fulfill(json={"for_you": {}, "because": {}})
         if path == "/downloads":
             return r.fulfill(json={"downloads": []})
         return r.fulfill(json={})

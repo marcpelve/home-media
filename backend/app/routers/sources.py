@@ -18,7 +18,7 @@ import contextlib
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
-from app import anime_sources, seasons
+from app import anime_sources, hdr_lowspec, seasons
 from app.coco_driver import (MIN_QUALITY_RANK, _parse_capabilities, _quality_rank,
                              build_movie_data, build_tv_data, rank_sources, scrape)
 from app.routers.settings import language_settings
@@ -192,9 +192,13 @@ async def get_sources(tmdb_id: int, query: SourceQuery, request: Request):
                 return await asyncio.to_thread(scrape, data)
     results, from_cache, age_s = await _get_source_cache(request).get_or_scrape(
         key, factory, refresh=query.refresh)
-    if numbers is not None:
-        # Per response, so a change to the Language settings applies at once.
-        results = rank_sources(results, _want_dub(request.app.state.db_path))
+    # Ranked per response, not in the cache, so a change to the Language or
+    # HDR settings (or moving the app to another screen) applies at once.
+    db_path = request.app.state.db_path
+    dv_last = await asyncio.to_thread(
+        hdr_lowspec.dv_only_last, db_path, getattr(request.app.state, "hdr", None))
+    if numbers is not None or dv_last:
+        results = rank_sources(results, numbers is not None and _want_dub(db_path), dv_last)
     # Annotate each source with whether it is already cached on the Torbox
     # debrid (cached = instant download): one request for the new hashes;
     # known ones short-circuit through the debrid_state cache. Recomputed on
