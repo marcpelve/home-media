@@ -1,5 +1,5 @@
 // Frontend build (CommonJS: package.json is "type": "module"): copy src/ -> dist/ (the frontendDist Tauri embeds) and
-// stamp a content hash onto the detail.js / main.js / styles.css references in
+// stamp a content hash onto the references to every .js and .css file in
 // index.html. Also stamps the app and the staged backend with what they were
 // built from (build-info.cjs).
 //
@@ -30,7 +30,9 @@ const hashOf = (file) =>
 
 const indexPath = path.join(dist, "index.html");
 let html = fs.readFileSync(indexPath, "utf8");
-for (const file of ["detail.js", "main.js", "styles.css"]) {
+// Every file in src/ must be in index.html: a new one that isn't would only be
+// noticed as a missing function in the app.
+for (const file of fs.readdirSync(dist).filter((f) => /\.(js|css)$/.test(f))) {
   const escaped = file.replace(/\./g, "\\.");
   // "main.js" or "main.js?v=anything", in either quote style.
   const re = new RegExp(`(["'])${escaped}(?:\\?v=[^"']*)?\\1`, "g");

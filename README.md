@@ -289,8 +289,8 @@ running it again picks up where it stopped.
   1. `cd backend && .venv/Scripts/python -m PyInstaller backend.spec --noconfirm --distpath dist`
   2. Copy `backend/dist/home-media` to `desktop/src-tauri/resources/home-media`.
   3. Run `desktop/src-tauri/build-tauri.bat`. It refreshes `desktop/dist`
-     (`npm run build`, which stamps content hashes onto `main.js` and
-     `styles.css` so the webview can't serve a cached old copy), copies
+     (`npm run build`, which stamps content hashes onto the `.js` and
+     `.css` files so the webview can't serve a cached old copy), copies
      `C:\ai\mpv\mpv.exe` next to the backend, and builds.
 - The app window reuses **any** backend already listening on 127.0.0.1:8790.
   To test the bundled backend, stop the dev `uvicorn` first; otherwise you are

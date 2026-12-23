@@ -27,9 +27,15 @@ Playback design and the Kodi comparison: docs/playback-smoothness.md.
 ## Layout
 - backend/    Python FastAPI app (the brain). Entry: backend/app/main.py
 - desktop/    Tauri v2 native shell. Frontend is vanilla JS/CSS/HTML in
-              desktop/src/ (main.js, no framework, no bundler);
+              desktop/src/ (no framework, no bundler), one file per area,
+              each with a line at the top saying what it holds. They are
+              classic scripts sharing one global scope, loaded in
+              index.html's order: core.js first, main.js (key handlers,
+              startup) last. Code that runs while a file loads can only
+              use earlier files; functions can use anything. A new file
+              needs a <script> line, or the build stops.
               `npm run build` (desktop/scripts/build.cjs) copies src/ ->
-              dist/ and stamps content hashes on main.js/styles.css in
+              dist/ and stamps content hashes on the .js/.css files in
               index.html. Rust shell (sidecar spawn/kill, shell.log,
               updater) in desktop/src-tauri/src/lib.rs.
 - scripts/    dev-PC helpers: build-test.bat (build a pushed branch in
@@ -202,22 +208,21 @@ for the hm-test cleanup in step 5.
   returned torrent_id with bypass_cache=true.
 - Continue Watching orders by when something was watched (completed_at), not
   updated_at: a Trakt import stamps updated_at with the import time.
-- A card's Enter is handled in a document capture listener (main.js, context
-  menu section): a tap activates on key release, a 1.4 s hold opens the menu.
+- A card's Enter is handled in a document capture listener (menus.js): a tap activates on key release, a 1.4 s hold opens the menu.
   New card types get a menu by setting `card._ctxMenu`.
 - The frontend has no `window.__TAURI__` (withGlobalTauri is off). Reach the
-  shell only through `tauriInvoke` (main.js) and `#[tauri::command]`s
+  shell only through `tauriInvoke` (core.js) and `#[tauri::command]`s
   registered in lib.rs's `generate_handler!`; app commands need no
   capability. WebView2 ignores `window.close()`: quit through `quit_app`.
 - The shell's `stop_backend` asks the backend to stop (POST /shutdown) and
   kills it only after 5 s, so the lifespan shutdown (final save, pusher
   flush) normally runs. Still, anything that must happen before exit (save,
   sync) goes through the API first, as the power button and the window's X
-  do (`exitAndSync` in main.js): a stuck backend is killed.
+  do (`exitAndSync` in quit.js): a stuck backend is killed.
 - Leaving the app pushes only the titles changed on this PC (`leave_sync`),
   never a full sync: a whole-doc push of a title you didn't touch could
   overwrite newer progress from the other PC.
-- Settings is a registry (`SETTINGS` in main.js): categories, each with
+- Settings is a registry (`SETTINGS` in settings.js): categories, each with
   sections `{id, title, load}`. A new setting is a section there plus a
   loader that looks its panel up by id and does nothing when it's absent.
   Settings moves real DOM focus itself (`settingsKeydown`); `focusables()`
@@ -246,7 +251,7 @@ for the hm-test cleanup in step 5.
   writes are never retried.
 - Anime = Animation (genre 16) + Japanese (original language ja or origin
   country JP), in one place per side: `seasons.is_anime` (backend) and
-  `tmdbIsAnime` (main.js). Tabs filter with `filterByCat`. A row built from
+  `tmdbIsAnime` (home.js). Tabs filter with `filterByCat`. A row built from
   "the last thing watched" must pick per tab (`recommendations.CATS`,
   `recsTabKey`): filtering one list by tab left tabs empty.
 - Low spec HDR (app/hdr_lowspec.py) changes mpv options at runtime (`vo`,

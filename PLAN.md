@@ -92,8 +92,9 @@ disk first (download manager), then step 6 plays the local file.
 
 ## 6. Repository layout
 
-As built: the frontend lives in desktop/ (src/ = index.html, main.js,
-styles.css; src-tauri/ = Rust shell), not frontend/. The backend also has
+As built: the frontend lives in desktop/ (src/ = index.html,
+styles.css and one .js file per area, split out of main.js in v0.4.5;
+src-tauri/ = Rust shell), not frontend/. The backend also has
 storage.py, drive_auth.py, library.py, config.py and routers/. Also
 PROGRESS.md, HANDOFF.md and .github/workflows/release.yml at the root.
 
@@ -832,7 +833,7 @@ v0.3.1 (PRs #25-#26), as built:
 - **Watch status on every card:** `POST /watch/status {titles: [{id,
   type}]}` -> per title `{frac, done}` (movie position; show watched /
   aired regular episodes, plus `watched`, `aired`). `decorateCards` in
-  main.js draws a bar and a check after a row is drawn.
+  watched.js draws a bar and a check after a row is drawn.
 - Providers load once per process; `HM_TRACEMALLOC=1` opt-in memory
   tracing; measure.ps1 records `dl_mb_s`.
 
@@ -877,7 +878,7 @@ v0.4.0 (PRs #29-#33; design and record: docs/plan-v0.4.0.md), as built:
     finished one.
 - **Frontend:**
   - The detail page lives in `desktop/src/detail.js` (a classic script
-    loaded before main.js). `seasonView(d)` hides layouts from the page:
+    loaded before the others). `seasonView(d)` hides layouts from the page:
     the season list shows real seasons (with a subtitle when the name says
     more), and every label shows real numbers.
   - The picker row: Season, Play (names the selected episode), Sources,
@@ -922,7 +923,7 @@ v0.4.2 (PRs #37-#39; design and record: docs/plan-v0.4.2.md), as built:
   - Continue Watching items (`routers/library.py`) and library titles
     (`library._cached_is_anime`, from `tmdb_cache` whatever its age) carry
     `anime` (`seasons.is_anime`).
-  - Frontend (main.js): `CAT_TABS`, `ANIME_SUBS`, `filterByCat(items, cat,
+  - Frontend (home.js): `CAT_TABS`, `ANIME_SUBS`, `filterByCat(items, cat,
     sub)`, `tmdbIsAnime`, `catTabsEl`; tabs remembered in localStorage
     `hm.tabs.home|search|library`; `loadAnimeRows` / `animeHomeRows`.
     Browser test: `smoke_anime_tab.py` (real titles).

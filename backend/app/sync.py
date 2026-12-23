@@ -990,7 +990,7 @@ def startup_pull(backend, db_path, timeout: float = 60.0) -> tuple[int, list[str
         _full_sync_lock.release()
 
 
-# Below the frontend's quit timeout (QUIT_SYNC_TIMEOUT_MS, 15 s in main.js):
+# Below the frontend's quit timeout (QUIT_SYNC_TIMEOUT_MS, 15 s in quit.js):
 # the backend must answer before the frontend gives up, or a quit during a
 # slow loop sync reads as a failure in the log (review 2026-12-08 §6).
 LEAVE_SYNC_WAIT_S = 10.0

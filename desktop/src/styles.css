@@ -1016,7 +1016,7 @@ select.focused { outline: 2px solid #fff; outline-offset: 2px; }
 .ctx-sep { height: 1px; margin: 5px 8px; background: #2a2a35; }
 
 /* Holding Enter on a card: a bar fills across the top of the image; the
-   menu opens when it's full. --hold-ms is set from HOLD_MS in main.js. */
+   menu opens when it's full. --hold-ms is set from HOLD_MS in menus.js. */
 .card.holding .poster-wrap::after,
 .ep-card.holding .poster-wrap::after {
   content: "";

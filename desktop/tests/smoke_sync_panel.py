@@ -84,7 +84,7 @@ def open_accounts(browser, sync_answer, before, after):
     page.route("http://127.0.0.1:8790/**", route)
     page.goto(FRONTEND)
     page.wait_for_selector("#power")
-    page.wait_for_function("typeof navPush === 'function'")
+    page.wait_for_function("typeof boot === 'function'")
     page.wait_for_timeout(300)
     page.keyboard.press("s")
     page.wait_for_selector(".settings .set-rail")
