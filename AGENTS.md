@@ -15,7 +15,8 @@ Google client; PLAN.md S20-S21). docs/plan-v0.4.0.md records what 0.5.0
 will be. The refactor it planned for 0.6.0 was done in 0.4.5; 0.6.0
 is now UI/UX improvements (details to come from the user).
 Improvement backlog: docs/review-2026-12-23-v0.4.5.md first (review of
-v0.4.5), then docs/review-2026-12-19-v0.4.3.md, then docs/review-2026-12-10-v0.4.2.md, then
+v0.4.5), then docs/review-2026-12-19-v0.4.3.md, then
+docs/review-2026-12-10-v0.4.2.md, then
 docs/review-2026-12-09-v0.4.0.md, then
 docs/review-2026-12-08-v0.3.0.md, then
 docs/review-2026-12-07-v0.2.6.md, then
@@ -60,7 +61,11 @@ Playback design and the Kodi comparison: docs/playback-smoothness.md.
               The installed app uses %LOCALAPPDATA%\HomeMedia instead.
 - backend/.env  secrets - gitignored. NEVER commit, NEVER print, NEVER sync.
 - .github/workflows/release.yml  tag `v*.*.*` -> build, bundle pinned mpv,
-              sign, publish.
+              sign, publish. It also builds in the Google client from the
+              DRIVE_CLIENT_* repository secrets (app/drive_client.py).
+- .github/workflows/tests.yml  every push except .md-only ones: backend
+              tests on Windows, browser tests on Linux. A test that measures
+              time needs a wide gap: those machines stall for seconds.
 - gh-pages branch  the website Google's sign-in screen links to
               (https://marcpelve.github.io/home-media/: index.html,
               privacy.html, terms.html). Only those files; keep it. No
