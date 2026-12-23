@@ -34,6 +34,8 @@ _WHITELIST = {
     # the list and "next" tries the next sources (up to 3).
     "play_button",
     "play_fallback",
+    # "1"/"": the next episode plays by itself (v0.5.0, app/play_next.py).
+    "auto_play_next",
     # Languages (item 4): ISO 639-1 codes from LANGUAGES, and "1"/"" for
     # original-language audio on non-English titles.
     "audio_lang",
@@ -60,6 +62,7 @@ LANGUAGE_CODES = {code for code, _ in LANGUAGES}
 DEFAULTS = {
     "play_button": "top",
     "play_fallback": "list",
+    "auto_play_next": "1",
     "audio_lang": "en",
     "sub_lang": "en",
     "prefer_original_audio": "1",
@@ -69,6 +72,7 @@ DEFAULTS = {
 _CHOICES = {
     "play_button": PLAY_BUTTON,
     "play_fallback": PLAY_FALLBACK,
+    "auto_play_next": {"1", ""},
     "audio_lang": LANGUAGE_CODES,
     "sub_lang": LANGUAGE_CODES,
     "prefer_original_audio": {"1", ""},
@@ -119,6 +123,11 @@ def _set_setting(db_path: str, key: str, value: str) -> None:
         conn.commit()
     finally:
         conn.close()
+
+
+def auto_play_next(db_path: str) -> bool:
+    return choice({"auto_play_next": _get_setting(db_path, "auto_play_next")},
+                  "auto_play_next") == "1"
 
 
 def playback_mode(db_path: str) -> str:
@@ -173,6 +182,7 @@ def view(db_path: str, pusher=None) -> dict:
                           else DEFAULT_MODE),
         "play_button": choice(settings, "play_button"),
         "play_fallback": choice(settings, "play_fallback"),
+        "auto_play_next": choice(settings, "auto_play_next") == "1",
         "audio_lang": choice(settings, "audio_lang"),
         "sub_lang": choice(settings, "sub_lang"),
         "prefer_original_audio": choice(settings, "prefer_original_audio") == "1",

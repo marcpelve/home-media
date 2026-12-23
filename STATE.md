@@ -1023,6 +1023,12 @@ Full design: PLAN.md. This file tracks multi-session progress.
   pull read November's leftovers in backend/data/storage and, when slow,
   wrote them into the test's DB. Every test now gets an empty folder and no
   keys (conftest._own_data, test_own_data.py). No app code changed.
+- (2026-12-23) HTPC on 0.4.5: HDR (Low spec) then SDR without closing mpv
+  works (backend.log: `restarting mpv: ... (hdr low spec was on)`; the user:
+  smooth, the switch quick and seamless). The button test passed there too:
+  all three rounds, both buttons sharp, no flicker. Review 2026-12-23 §1 done.
+- (2026-12-23) 0.5.0 play next built (branch v0.5.0/play-next; PLAN.md S22),
+  with review 2026-12-23 §2 and §3 and the tests' own data folder.
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 

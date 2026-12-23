@@ -93,6 +93,10 @@ def season_ttl(season: dict, today: date | None = None) -> int:
 POSTER_SIZES = ["w92", "w154", "w185", "w342", "w500", "w780", "original"]
 
 
+class TmdbNotConfigured(httpx.HTTPError):
+    """No TMDB key. An HTTPError, so callers treat it like being offline."""
+
+
 class TmdbClient:
     """Async TMDB client with cache + per-path lock de-duplication."""
 
@@ -158,6 +162,7 @@ class TmdbClient:
     def set_key(self, key: str) -> None:
         """Store the API token in the settings table (in-app auth)."""
         self._set_setting("tmdb_api_key", key.strip())
+        self._offline_until = 0.0  # ask again now, not in a minute
 
     def get_key(self) -> str | None:
         """The API token stored in the settings table, if any."""
@@ -318,6 +323,15 @@ class TmdbClient:
                 old = self._cache_any_age(cache_key)
                 if old is not None:
                     return old
+
+            if not self.is_configured():
+                # A new PC before the key is entered (Drive can already have
+                # filled Continue Watching). httpx refuses the empty token,
+                # which logged one "failed" per title.
+                old = self._cache_any_age(cache_key)
+                if old is not None:
+                    return old
+                raise TmdbNotConfigured("no TMDB key yet")
 
             client = self._client
             self.network_fetches += 1

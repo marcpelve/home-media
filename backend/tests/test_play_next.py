@@ -1,0 +1,465 @@
+"""Play next (v0.5.0): when the next episode is offered, what each answer
+does, and the hand-over from one episode to the next.
+
+The watcher is the real one, driven one tick at a time like in
+test_playback.py; mpv, the lookup and /play's part are fakes.
+"""
+import asyncio
+import json
+import re
+import threading
+import time
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import mpv as mpv_mod
+from app import play_next as pn
+from app import watch
+from app.db import init_db
+from app.hdr import HdrState, HdrSwitcher
+from app.main import app
+from app.play_next import NextEpisode, PlayNext, Prepared, offer_times
+from app.playback import PlaybackSession, PlaybackWatcher
+
+EP = PlaybackSession(title_id=247718, type="tv", season=2, episode=3)
+NEXT = NextEpisode(247718, 2, 4, "S2 E4")
+LINK = Prepared("https://cdn/e4.mkv", {"quality": "1080p", "size": 3.1, "provider": "x"})
+
+
+# --- When -------------------------------------------------------------------
+
+@pytest.mark.parametrize("chapters,duration,want", [
+    # No chapters, or none that say: a button at 90%, a countdown at the end.
+    ([], 2700, (2430, 2688)),
+    ([{"title": "Chapter 7", "time": 2600}], 2700, (2430, 2688)),
+    ([{"title": "Part 2", "time": 1200}, {"title": "End Credits", "time": 2580}], 2700, (2580, 2580)),
+    ([{"title": "Credits", "time": 2580}], 2700, (2580, 2580)),
+    # An opening's credits, and a word that only contains "ed".
+    ([{"title": "Opening Credits", "time": 60}, {"title": "Wedding", "time": 2000}], 2700, (2430, 2688)),
+    # Anime: a preview after the ending is skipped, a scene isn't.
+    ([{"title": "ED", "time": 1290}, {"title": "Preview", "time": 1380}], 1420, (1290, 1290)),
+    ([{"title": "ED", "time": 1240}, {"title": "Part C", "time": 1330}], 1420, (1240, 1408)),
+    ([{"title": "ED", "time": 1290}, {"title": "End", "time": 1410}], 1420, (1290, 1290)),
+])
+def test_when_to_offer(chapters, duration, want):
+    assert offer_times(chapters, duration) == pytest.approx(want)
+
+
+# --- A whole episode, tick by tick --------------------------------------------
+
+class Mpv:
+    def __init__(self):
+        self.alive, self.state, self.events, self.sent, self.chapters = True, {}, [], [], []
+
+    def is_alive(self):
+        return self.alive
+
+    def read_state(self):
+        ev, self.events = self.events, []
+        return {"time_pos": None, "duration": 2700.0, "pause": False, "idle": False,
+                **self.state, "events": ev}
+
+    def get_property(self, name):
+        return self.chapters if name == "chapter-list" else None
+
+    def command(self, cmd):
+        self.sent.append(cmd)
+        return {}
+
+    def offers(self):
+        return [json.loads(c[2]) for c in self.sent if c[1] == "hm-offer"]
+
+
+class Env:
+    """An episode playing, with the next one found by plan and prepare."""
+
+    def __init__(self, tmp_path, loop, plan=NEXT, prepare=LINK, autoplay=True, hdr=None):
+        self.db = str(tmp_path / "t.db")
+        init_db(self.db)
+        self.mpv, self.played, self.prepares, self.loop = Mpv(), [], 0, loop
+        self.autoplay, self.prepare, self.play_error = autoplay, prepare, None
+
+        async def do_plan(session):
+            return plan
+
+        async def do_prepare(nxt):
+            self.prepares += 1
+            if isinstance(self.prepare, Exception):
+                raise self.prepare
+            if self.prepare is None:
+                await asyncio.sleep(30)
+            return self.prepare
+
+        def play(nxt, prepared, cancelled):
+            if self.play_error:
+                raise self.play_error
+            self.played.append((nxt, prepared))
+            self.w.start(PlaybackSession(nxt.title_id, "tv", nxt.season, nxt.episode))
+
+        self.nxt = PlayNext(self.mpv, loop, do_plan, do_prepare, play, lambda: self.autoplay)
+        self.w = PlaybackWatcher(self.mpv, self.db, poll_s=3600, hdr=hdr, play_next=self.nxt)
+        self.nxt.watcher = self.w
+        self.w.start(EP)
+
+    def tick(self, tp=None, answer=None, settle=True, **state):
+        if tp is not None:
+            state["time_pos"] = tp
+        self.mpv.state = state
+        if answer:
+            self.mpv.events.append({"event": "client-message", "args": [
+                "hm-choice", str(self.mpv.offers()[-1]["id"]), *answer]})
+        with self.w._lock:
+            if self.w._session is not None:
+                self.w._tick(self.w._session)
+        if settle:
+            time.sleep(0.05)  # the loop's thread does the lookups
+
+    def to_the_end(self, tp=2689):
+        self.tick(100)
+        self.tick(2300)  # 85%: getting it ready
+        self.tick(2310)
+        self.tick(tp)
+
+    def wait_played(self, n=1):
+        end = time.monotonic() + 10
+        while len(self.played) < n and time.monotonic() < end:
+            time.sleep(0.02)
+        assert len(self.played) == n
+        time.sleep(0.05)
+
+    def row(self, s=EP):
+        return watch.get_progress(self.db, s.title_id, s.season, s.episode, "tv")
+
+
+@pytest.fixture
+def loop():
+    lp = asyncio.new_event_loop()
+    t = threading.Thread(target=lp.run_forever, daemon=True)
+    t.start()
+    yield lp
+    lp.call_soon_threadsafe(lp.stop)
+    t.join(5)
+
+
+def test_button_then_countdown_then_the_next_episode(tmp_path, loop):
+    env = Env(tmp_path, loop)
+    env.tick(100)
+    env.tick(2000)
+    assert env.prepares == 0
+    env.tick(2300)
+    assert env.prepares == 1 and env.mpv.offers() == []
+    env.tick(2435)
+    button = env.mpv.offers()[-1]
+    assert button["caption"] == "Next: S2 E4" and "seconds" not in button and "dismiss" not in button
+    assert env.w._wait_s() == 0.25  # a press is answered at once
+    env.tick(2500)
+    assert len(env.mpv.offers()) == 1
+    env.tick(2689)
+    last = env.mpv.offers()[-1]
+    assert last["seconds"] == 10 and last["dismiss"] == "Cancel" and env.played == []
+    env.tick(2699, answer=("next", "countdown"))
+    env.wait_played()
+    assert env.played == [(NEXT, LINK)]
+    assert env.row()["completed"] == 1
+    assert env.w.session.episode == 4 and env.nxt.info()["source"] == LINK.source
+    assert env.prepares == 1
+
+
+def test_the_quiet_button_stops_the_quick_polling_once_it_hides(tmp_path, loop, monkeypatch):
+    env = Env(tmp_path, loop)
+    env.to_the_end(2435)
+    assert env.nxt.quick
+    monkeypatch.setattr(pn, "BUTTON_SHOWN_S", -2)
+    env.tick(2460)
+    assert not env.nxt.quick and len(env.mpv.offers()) == 1
+
+
+def test_pressing_next_early_counts_as_watched(tmp_path, loop):
+    """At a credits chapter before 90%, where the position alone wouldn't."""
+    env = Env(tmp_path, loop)
+    env.mpv.chapters = [{"title": "Credits", "time": 2350}]
+    env.tick(100)
+    env.tick(2295)
+    env.tick(2351)
+    assert env.mpv.offers()[-1]["seconds"] == 10
+    env.tick(2353, answer=("next", "key"))
+    env.wait_played()
+    assert env.row()["completed"] == 1 and env.row()["position_ms"] == 2_353_000
+
+
+def test_cancel_lets_the_episode_end_as_before(tmp_path, loop):
+    env = Env(tmp_path, loop)
+    env.to_the_end()
+    env.tick(2690, answer=("dismiss", "key"))
+    env.tick(2695)
+    env.tick(None, idle=True)
+    assert env.played == [] and len(env.mpv.offers()) == 1
+    st = env.w.state()
+    assert st["ended"] and not st["playing"]
+
+
+def test_an_answer_to_an_older_offer_does_nothing(tmp_path, loop):
+    env = Env(tmp_path, loop)
+    env.to_the_end()
+    env.mpv.events.append({"event": "client-message", "args": ["hm-choice", "999", "next", "key"]})
+    env.tick(2690)
+    assert env.played == []
+
+
+def test_the_file_ending_first_also_moves_on(tmp_path, loop):
+    env = Env(tmp_path, loop)
+    env.to_the_end()
+    env.tick(None, idle=True)
+    env.wait_played()
+
+
+def test_still_watching_after_two_that_nobody_touched(tmp_path, loop):
+    env = Env(tmp_path, loop)
+    for n in (1, 2):
+        env.to_the_end()
+        assert env.mpv.offers()[-1].get("seconds") == 10
+        env.tick(2699, answer=("next", "countdown"))
+        env.wait_played(n)
+    env.to_the_end()
+    ask = env.mpv.offers()[-1]
+    assert ask["caption"].startswith("Still watching?") and "seconds" not in ask
+    # Nobody answers: the file ends and nothing plays.
+    env.tick(None, idle=True)
+    assert len(env.played) == 2 and env.w.state()["ended"]
+
+
+def test_keep_watching_and_a_pause_start_the_count_again(tmp_path, loop):
+    env = Env(tmp_path, loop)
+    env.nxt._in_a_row = 2
+    env.to_the_end()
+    env.tick(2690, answer=("next", "key"))
+    env.wait_played()
+    assert env.nxt._in_a_row == 0
+    env.nxt._in_a_row = 2
+    env.tick(100, pause=True)
+    assert env.nxt._in_a_row == 0
+
+
+def test_autoplay_off_offers_without_a_countdown(tmp_path, loop):
+    env = Env(tmp_path, loop, autoplay=False)
+    env.to_the_end()
+    assert "seconds" not in env.mpv.offers()[-1]
+    env.tick(None, idle=True)
+    assert env.played == [] and env.w.state()["ended"]
+
+
+def test_seeking_back_takes_the_buttons_away(tmp_path, loop):
+    env = Env(tmp_path, loop)
+    env.to_the_end()
+    env.tick(1000)
+    assert env.mpv.sent[-1] == ["script-message", "hm-clear"] and not env.nxt.quick
+    env.tick(2689)
+    assert len(env.mpv.offers()) == 2 and env.prepares == 1
+
+
+@pytest.mark.parametrize("plan,prepare", [(None, LINK), (NEXT, LookupError("no sources found"))])
+def test_without_a_next_one_nothing_is_offered(tmp_path, loop, plan, prepare):
+    env = Env(tmp_path, loop, plan=plan, prepare=prepare)
+    env.to_the_end()
+    env.tick(None, idle=True)
+    assert env.mpv.offers() == [] and env.w.state()["ended"]
+
+
+@pytest.mark.parametrize("session", [
+    PlaybackSession(872585, "movie"), PlaybackSession(1399, "tv", 0, 3), PlaybackSession(1399, "tv")])
+def test_movies_and_specials_have_no_next(tmp_path, loop, session):
+    env = Env(tmp_path, loop)
+    env.w.start(session)
+    env.to_the_end()
+    assert env.mpv.offers() == [] and not env.nxt.press()
+
+
+def test_now_playings_button_waits_until_its_ready(tmp_path, loop):
+    env = Env(tmp_path, loop)
+    env.tick(100)
+    env.tick(102)
+    assert env.nxt.press() and env.nxt.quick
+    env.tick(104)
+    assert env.nxt.info()["next"]["starting"] and env.prepares == 1
+    env.tick(105)
+    env.wait_played()
+    assert env.row()["completed"] == 1
+
+
+def test_a_failed_press_says_why_and_can_be_tried_again(tmp_path, loop):
+    env = Env(tmp_path, loop, prepare=LookupError("no sources found"))
+    env.tick(100)
+    env.tick(102)
+    env.nxt.press()
+    env.tick(103)
+    env.tick(104)
+    info = env.nxt.info()["next"]
+    assert info["error"] == "no sources found" and not info["starting"]
+    assert env.w.session is not None  # still playing this one
+    env.prepare = LINK
+    env.nxt.press()
+    env.tick(105)
+    env.tick(106)
+    env.wait_played()
+
+
+def test_stop_while_the_next_one_is_on_its_way(tmp_path, loop):
+    """Someone skipped to the end; the source lookup is still running."""
+    env = Env(tmp_path, loop, prepare=None)
+    env.tick(100)
+    env.tick(2650)
+    env.tick(None, idle=True)
+    st = env.w.state()
+    assert st["playing"] and not st["ended"] and env.nxt.info()["next"]["starting"]
+    env.nxt.cancel()
+    env.w.end()
+    assert not env.w.state()["playing"] and env.played == []
+
+
+def test_a_next_episode_that_wont_start_says_so(tmp_path, loop):
+    env = Env(tmp_path, loop)
+    env.play_error = RuntimeError("mpv is gone")
+    env.to_the_end()
+    env.tick(2699, answer=("next", "countdown"))
+    end = time.monotonic() + 10
+    while env.w.state()["error"] is None and time.monotonic() < end:
+        time.sleep(0.02)
+    st = env.w.state()
+    assert st["ended"] and not st["playing"] and "S2 E4" in st["error"] and "mpv is gone" in st["error"]
+
+
+# --- HDR between two episodes ---------------------------------------------------
+
+class Display:
+    def __init__(self):
+        self.on, self.sets = {"D1": False, "D2": False}, []
+
+    def hdr_state(self, d):
+        return HdrState(supported=True, enabled=self.on[d], api="24H2", raw=0)
+
+    def set_hdr(self, d, on, api=None):
+        self.on[d] = on
+        self.sets.append((d, on))
+        return True
+
+
+def test_hdr_stays_on_for_the_next_hdr_episode(tmp_path, loop):
+    db = str(tmp_path / "h.db")
+    init_db(db)
+    disp = Display()
+    hdr = HdrSwitcher(db, disp)
+    env = Env(tmp_path, loop, hdr=hdr)
+    env.w._hdr_checked = True
+    assert hdr.video_loaded("pq", "D1") is True
+    env.to_the_end()
+    env.tick(2699, answer=("next", "countdown"))
+    env.wait_played()
+    assert disp.sets == [("D1", True)]
+    assert hdr.video_loaded("pq", "D1") is False and disp.sets == [("D1", True)]
+    # The one after is SDR, and on the other screen it's HDR again.
+    assert hdr.video_loaded("bt.1886", "D1") is False and disp.sets[-1] == ("D1", False)
+    hdr.video_loaded("pq", "D1")
+    assert hdr.video_loaded("pq", "D2") is True
+    assert disp.sets[-2:] == [("D1", False), ("D2", True)]
+    env.w.end()
+    assert disp.on == {"D1": False, "D2": False}
+
+
+# --- The app's own parts ----------------------------------------------------------
+
+def test_mpv_gets_the_script_and_both_sides_use_the_same_messages():
+    lua = Path(mpv_mod.SCRIPT).read_text(encoding="utf-8")
+    assert f"--script={mpv_mod.SCRIPT}" in mpv_mod.MpvClient(mpv_path="mpv").launch_args()
+    for name in ("hm-offer", "hm-clear", "hm-choice"):
+        assert f'"{name}"' in lua and f'"{name}"' in Path(pn.__file__).read_text(encoding="utf-8")
+    spec = (Path(mpv_mod.SCRIPT).parents[2] / "backend.spec").read_text(encoding="utf-8")
+    assert re.search(r'"app", "mpv_scripts"\), os\.path\.join\("app", "mpv_scripts"\)', spec)
+
+
+def _details(**kw):
+    return {"id": 247718, "_type": "tv", "genres": [], "seasons": [
+        {"season_number": 0, "episode_count": 3}, {"season_number": 1, "episode_count": 10},
+        {"season_number": 2, "episode_count": 10}],
+        "last_episode_to_air": {"season_number": 2, "episode_number": 4}, **kw}
+
+
+def test_plan_and_prepare_use_what_play_uses(tmp_path, monkeypatch):
+    from app.routers import sources, torbox
+    db = str(tmp_path / "p.db")
+    init_db(db)
+
+    class Tmdb:
+        async def title_typed(self, tid, kind, need_imdb=True):
+            return _details()
+
+    asked = []
+
+    async def get_sources(tid, q, request):
+        assert (q.season, q.episode, q.media_type) == (2, 4, "tv")
+        return {"sources": [{"hash": "a"}, {"hash": "b", "cached": True},
+                            {"hash": "c", "cached": True, "quality": "4K", "size": 9, "provider": "p"}]}
+
+    async def resolve(req, request):
+        asked.append(req.hash)
+        return {"download_url": "https://cdn/c" if req.hash == "c" else None, "error": "no"}
+
+    monkeypatch.setattr(sources, "get_sources", get_sources)
+    monkeypatch.setattr(torbox, "resolve", resolve)
+    with TestClient(app):
+        app.state.db_path, app.state.tmdb_client = db, Tmdb()
+        plan, prepare = pn.make_plan(app), pn.make_prepare(app)
+        assert asyncio.run(plan(EP)) == NEXT
+        assert asyncio.run(plan(PlaybackSession(1, "tv", 1, 10))).label == "S2 E1"
+        assert asyncio.run(plan(PlaybackSession(1, "tv", 2, 4))) is None  # not aired yet
+        got = asyncio.run(prepare(NEXT))
+        assert asked == ["b", "c"]
+        assert got == Prepared("https://cdn/c", {"quality": "4K", "size": 9, "provider": "p"})
+        # A downloaded file wins, without asking anyone.
+        f = tmp_path / "e4.mkv"
+        f.write_bytes(b"x")
+        import sqlite3
+        conn = sqlite3.connect(db)
+        conn.execute("INSERT INTO downloads (title_id, type, season, episode, hash, file_path, status) "
+                     "VALUES (247718, 'tv', 2, 4, 'h', ?, 'done')", (str(f),))
+        conn.commit()
+        conn.close()
+        assert asyncio.run(prepare(NEXT)).target == str(f) and len(asked) == 2
+
+
+def test_the_api_follows_from_one_episode_to_the_next(tmp_path, loop):
+    env = Env(tmp_path, loop)
+    with TestClient(app) as client:
+        app.state.watcher, app.state.play_next = env.w, env.nxt
+        app.state.play_watched, app.state.mpv, app.state.db_path = True, env.mpv, env.db
+        env.mpv.stop = lambda: None
+        env.tick(100)
+        env.tick(102)
+        p = client.get("/play/position").json()
+        assert p["playing_now"] == {"title_id": 247718, "type": "tv", "season": 2, "episode": 3}
+        assert p["next"]["label"] == "S2 E4" and not p["next"]["starting"]
+        assert client.post("/play/next").json() == {"starting": True}
+        env.tick(103)
+        env.tick(104)
+        env.wait_played()
+        assert client.get("/play/position").json()["playing_now"]["episode"] == 4
+        # The app quits still thinking episode 3 plays: its row stays as it
+        # was, and episode 4 gets the position.
+        env.mpv.state = {"time_pos": 500.0}
+        client.post("/play/progress", json={"title_id": 247718, "type": "tv", "season": 2, "episode": 3})
+        assert env.row()["completed"] == 1 and env.row()["position_ms"] == 104_000
+        assert env.row(PlaybackSession(247718, "tv", 2, 4))["position_ms"] == 500_000
+        client.post("/play/quit")
+        assert client.post("/play/next").status_code == 409
+
+
+def test_the_setting(tmp_path):
+    from app.routers import settings
+    db = str(tmp_path / "s.db")
+    init_db(db)
+    assert settings.view(db)["auto_play_next"] is True and settings.auto_play_next(db)
+    settings.update(db, {"auto_play_next": ""})
+    assert settings.view(db)["auto_play_next"] is False and not settings.auto_play_next(db)
+    with pytest.raises(ValueError):
+        settings.update(db, {"auto_play_next": "maybe"})

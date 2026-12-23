@@ -130,6 +130,11 @@ PLAYBACK_MODES: dict[str, list[str]] = {
 }
 DEFAULT_MODE = "exclusive"
 
+# The buttons shown over the video (play next). Next to this file, in a
+# release too (backend.spec).
+SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mpv_scripts",
+                      "home_media.lua")
+
 
 class MpvError(RuntimeError):
     """Raised when mpv replies with an error, times out, or IPC fails."""
@@ -369,6 +374,8 @@ class MpvClient:
             # would pin every later fullscreen to N, so a window moved to
             # another monitor jumped back to the app's monitor on "f".
             args += [f"--screen={self._screen}"]
+        if os.path.isfile(SCRIPT):
+            args.append(f"--script={SCRIPT}")
         return args + self._extra_args
 
     def is_alive(self) -> bool:

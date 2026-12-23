@@ -265,6 +265,12 @@ for the hm-test cleanup in step 5.
   the fast profile). Anything that does must call
   `MpvClient.mark_needs_fresh_start`, or the next file inherits them. Read
   docs/playback-smoothness.md ("HDR on an SDR screen") before changing it.
+- Play next (app/play_next.py): on_tick and on_eof run on the watcher's
+  thread under its lock, so they must never wait. What a new mpv script or
+  message needs: app/mpv_scripts/ (bundled by backend.spec), `hm-` message
+  names, and an offer id, since an answer can arrive after its buttons.
+  Between two episodes there is no session (`_handover`): state() still says
+  playing, and HDR stays on until the next file decides.
 - Test data comes from real data: an invented season name once made a
   test pass that the real page failed. scripts/anime_survey.py's output
   (on the dev PC, %LOCALAPPDATA%\HomeMedia\logs\anime_survey.json) has

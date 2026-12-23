@@ -1,0 +1,173 @@
+-- home_media.lua: the buttons Home Media shows over the video (v0.5.0).
+--
+-- mpv loads it at start (mpv.py, --script). The backend decides when to show
+-- something (app/play_next.py) and this draws it, takes the keys and mouse
+-- clicks, counts down and answers. Both ways over mpv's IPC pipe:
+--   in:   script-message hm-offer <json>   {id, caption, next, dismiss,
+--                                           seconds, hide_after, busy}
+--         script-message hm-clear
+--   out:  script-message hm-choice <id> next|dismiss key|mouse|countdown
+-- seconds: count down on the first button and choose it at 0 (stands still
+--   while paused). Without it the buttons wait.
+-- dismiss: the second button's text. Without one only Enter and the mouse are
+--   taken, so the arrow keys still seek.
+-- hide_after: take the buttons away after this long, without an answer.
+--
+-- An overlay, not a window: it works in exclusive fullscreen and with either
+-- renderer (tested on both PCs, 2026-12-23).
+local utils = require "mp.utils"
+
+local H = 1080 -- the overlay's height in its own units, whatever the screen is
+local BUTTON_H, GAP, MARGIN = 84, 24, 80
+local overlay = mp.create_osd_overlay("ass-events")
+local offer, buttons, selected, left, message = nil, {}, 1, nil, nil
+local ticker, hider, bound = nil, nil, {}
+
+local function width()
+    local d = mp.get_property_native("osd-dimensions")
+    if not d or d.h == 0 then return 1920 end
+    return H * d.w / d.h
+end
+
+local function escape(s)
+    return (tostring(s):gsub("\\", "\\\\"):gsub("{", "\\{"):gsub("\n", " "))
+end
+
+-- Wide enough for the text (no way to measure it here).
+local function button_width(s) return 90 + 23 * #s end
+
+local function label(b)
+    if b.id == "next" and left then return b.text .. "  " .. left end
+    return b.text
+end
+
+local function layout()
+    local x = width() - MARGIN
+    for i = #buttons, 1, -1 do
+        local b = buttons[i]
+        -- Room for the countdown from the start, so the button doesn't resize.
+        b.w = button_width(b.text .. (b.id == "next" and offer.seconds and "  10" or ""))
+        b.y = H - 200
+        b.x = x - b.w
+        x = b.x - GAP
+    end
+end
+
+local function rect(x, y, w, h, colour, alpha)
+    return string.format(
+        "{\\an7\\pos(0,0)\\bord0\\shad0\\1c&H%s&\\1a&H%s&\\p1}m %d %d l %d %d %d %d %d %d{\\p0}",
+        colour, alpha, x, y, x + w, y, x + w, y + h, x, y + h)
+end
+
+local function text(align, x, y, size, colour, s)
+    return string.format("{\\an%d\\pos(%d,%d)\\fs%d\\bord2\\3c&H101010&\\shad0\\1c&H%s&\\b1}%s",
+        align, x, y, size, colour, escape(s))
+end
+
+local function draw()
+    if not offer then overlay:remove(); return end
+    local out = {}
+    layout()
+    local right = width() - MARGIN
+    if message then
+        out[1] = text(3, right, H - 130, 42, "FFFFFF", message)
+    else
+        if offer.caption then
+            out[1] = text(3, right, H - 200 - 18, 40, "FFFFFF", offer.caption)
+        end
+        for i, b in ipairs(buttons) do
+            local on = i == selected
+            out[#out + 1] = rect(b.x, b.y, b.w, BUTTON_H, on and "FFFFFF" or "202020", on and "00" or "30")
+            out[#out + 1] = string.format(
+                "{\\an5\\pos(%d,%d)\\fs42\\bord0\\shad0\\1c&H%s&\\b1}%s",
+                b.x + b.w / 2, b.y + BUTTON_H / 2, on and "101010" or "FFFFFF", escape(label(b)))
+        end
+    end
+    overlay.res_x, overlay.res_y = math.floor(width()), H
+    overlay.data = table.concat(out, "\n")
+    overlay:update()
+end
+
+local function release()
+    if ticker then ticker:kill(); ticker = nil end
+    if hider then hider:kill(); hider = nil end
+    for _, k in ipairs(bound) do mp.remove_key_binding("hm-" .. k) end
+    bound = {}
+end
+
+local function clear()
+    release()
+    offer, message, left = nil, nil, nil
+    draw()
+end
+
+local function choose(id, how)
+    if not offer or message then return end
+    release()
+    mp.commandv("script-message", "hm-choice", tostring(offer.id), id, how)
+    if id == "next" and offer.busy then
+        message = offer.busy -- stays until the next file starts
+        draw()
+    else
+        clear()
+    end
+end
+
+local function hit()
+    local m, d = mp.get_property_native("mouse-pos"), mp.get_property_native("osd-dimensions")
+    if not m or not d or d.h == 0 then return nil end
+    local x, y = m.x * H / d.h, m.y * H / d.h
+    for i, b in ipairs(buttons) do
+        if b.x and x >= b.x and x <= b.x + b.w and y >= b.y and y <= b.y + BUTTON_H then return i end
+    end
+end
+
+local function bind(key, fn)
+    mp.add_forced_key_binding(key, "hm-" .. key, fn)
+    bound[#bound + 1] = key
+end
+
+local function show(o)
+    release()
+    offer, message, selected = o, nil, 1
+    left = o.seconds
+    buttons = { { id = "next", text = o.next } }
+    if o.dismiss then buttons[2] = { id = "dismiss", text = o.dismiss } end
+    local function enter() choose(buttons[selected].id, "key") end
+    bind("ENTER", enter)
+    bind("KP_ENTER", enter)
+    bind("MBTN_LEFT", function()
+        local i = hit()
+        if i then choose(buttons[i].id, "mouse") end
+    end)
+    if o.dismiss then
+        bind("LEFT", function() selected = 1; draw() end)
+        bind("RIGHT", function() selected = 2; draw() end)
+        bind("ESC", function() choose("dismiss", "key") end)
+    end
+    draw()
+    if left then
+        ticker = mp.add_periodic_timer(1, function()
+            if mp.get_property_bool("pause") then return end
+            left = left - 1
+            if left <= 0 then choose("next", "countdown") else draw() end
+        end)
+    end
+    if o.hide_after then hider = mp.add_timeout(o.hide_after, clear) end
+end
+
+mp.register_script_message("hm-offer", function(json)
+    local o = utils.parse_json(json or "")
+    if type(o) == "table" and o.id and o.next then show(o) end
+end)
+mp.register_script_message("hm-clear", clear)
+
+mp.observe_property("mouse-pos", "native", function()
+    if offer and not message then
+        local i = hit()
+        if i and i ~= selected then selected = i; draw() end
+    end
+end)
+mp.observe_property("osd-dimensions", "native", function() if offer then draw() end end)
+-- Another file (the next episode, or anything else) starts clean.
+mp.register_event("start-file", clear)

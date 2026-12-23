@@ -22,7 +22,9 @@ a = Analysis(
     ["server.py"],
     pathex=[os.path.join(".")],
     binaries=[],
-    datas=[(os.path.join(".", "app", "coco", "cocoscrapers"), "cocoscrapers")],
+    datas=[(os.path.join(".", "app", "coco", "cocoscrapers"), "cocoscrapers"),
+           # Loaded by mpv, not Python (app/mpv.py, SCRIPT).
+           (os.path.join(".", "app", "mpv_scripts"), os.path.join("app", "mpv_scripts"))],
     hiddenimports=[
         "app.coco.kodi_stub",
         # The coco tree is bundled as on-disk data (not statically analyzed),

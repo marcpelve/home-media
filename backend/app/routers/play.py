@@ -27,6 +27,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+import threading
 import time
 
 import anyio
@@ -196,6 +197,7 @@ def _switch_hdr_before_start(client: MpvClient, hdr, display: str | None = None,
         except MpvError:
             names = []
         display = names[0] if names else None
+    was_on = getattr(hdr, "switched", None)
     try:
         switched = hdr.video_loaded(transfer, display)
     except Exception as e:  # never stop playback over HDR
@@ -204,7 +206,8 @@ def _switch_hdr_before_start(client: MpvClient, hdr, display: str | None = None,
     # Decided while still paused, so mpv's renderer change (a moment of
     # black) happens before the film, like the display switch.
     applied = low_spec and hdr_lowspec.maybe_apply(client, hdr, transfer, display, switched)
-    if switched:
+    # Also after going back to SDR for the next episode (it kept HDR on).
+    if switched or (was_on and not getattr(hdr, "switched", None)):
         time.sleep(_HDR_SETTLE_S)
     return True, applied
 
@@ -218,32 +221,50 @@ def _safe_position(client: MpvClient) -> dict:
 
 @router.post("")
 def play(req: PlayRequest, request: Request):
-    client = _client(request)
     target = _target(req)
-    watcher = _watcher(request)
+    state = request.app.state
+    nxt = getattr(state, "play_next", None)
+    if nxt is not None:
+        nxt.cancel()  # the user chose something: not the next episode
+    with _START_LOCK:
+        start_playback(state, target, req.start_seconds, req.title_id, req.type,
+                       req.season, req.episode)
+    return {"playing": target, "position": _safe_position(_client(request))}
+
+
+# One file starts at a time: /play, and play next's own thread.
+_START_LOCK = threading.Lock()
+
+
+def start_playback(state, target: str, start_seconds: float | None = None,
+                   title_id: int | None = None, media_type: str | None = None,
+                   season: int | None = None, episode: int | None = None,
+                   handover: bool = False) -> None:
+    """Load *target* into mpv and start watching it. handover: the next
+    episode, right after the watcher let go of the last one; HDR is still on
+    from it, if it was."""
+    client, watcher = state.mpv, getattr(state, "watcher", None)
     # Save and close the previous session before loadfile replaces the
     # file; afterwards its final save would read the new file's position.
-    if watcher is not None:
+    if watcher is not None and not handover:
         watcher.end(save=True)
     # Open on the monitor the app is on, not always the primary, in the
     # playback mode chosen in Settings.
     screen, display = app_monitor()
-    client.ensure_running(screen=screen,
-                          mode=playback_mode(request.app.state.db_path))
-    langs = playback_languages(request.app.state.db_path,
-                               getattr(request.app.state, "tmdb_client", None),
-                               req.title_id, req.type)
+    client.ensure_running(screen=screen, mode=playback_mode(state.db_path))
+    langs = playback_languages(state.db_path, getattr(state, "tmdb_client", None),
+                               title_id, media_type)
     refused = client.set_track_prefs(langs["alang"], langs["slang"])
     if refused:
         log.warning("mpv refused %s; track choice may differ", ", ".join(refused))
-    log.info("languages for %s:%s: audio %s, subtitles %s", req.type, req.title_id,
+    log.info("languages for %s:%s: audio %s, subtitles %s", media_type, title_id,
              ",".join(langs["alang"]), ",".join(langs["slang"]))
-    watched = watcher is not None and req.title_id is not None
+    watched = watcher is not None and title_id is not None
     # Only a watched session switches HDR (the watcher switches it back).
-    hdr = getattr(request.app.state, "hdr", None) if watched else None
+    hdr = getattr(state, "hdr", None) if watched else None
     # Low spec (hdr_lowspec) also needs the paused first-frame check, with
     # HDR switching off too: that's when an HDR video stays on SDR.
-    low_spec = hdr is not None and hdr_lowspec.enabled(request.app.state.db_path)
+    low_spec = hdr is not None and hdr_lowspec.enabled(state.db_path)
     pre_hdr = hdr is not None and (hdr.can_switch() or low_spec)
     hdr_checked = low_applied = False
     if pre_hdr:
@@ -253,10 +274,10 @@ def play(req: PlayRequest, request: Request):
         loaded = True
         # Resume: seek to the saved position. A seek before the file loads is
         # a no-op in mpv, so wait for it to load first.
-        if pre_hdr or (req.start_seconds and req.start_seconds > 0):
+        if pre_hdr or (start_seconds and start_seconds > 0):
             loaded = client.wait_loaded()
-        if req.start_seconds and req.start_seconds > 0:
-            client.set_position(req.start_seconds)
+        if start_seconds and start_seconds > 0:
+            client.set_position(start_seconds)
         if pre_hdr and loaded:
             hdr_checked, low_applied = _switch_hdr_before_start(client, hdr, display,
                                                                 low_spec)
@@ -271,12 +292,47 @@ def play(req: PlayRequest, request: Request):
             except MpvError as e:
                 log.warning("couldn't unpause after the HDR check: %s", e)
     if watched:
-        watcher.start(PlaybackSession(req.title_id, req.type, req.season,
-                                      req.episode), hdr_checked=hdr_checked,
+        watcher.start(PlaybackSession(title_id, media_type, season, episode),
+                      hdr_checked=hdr_checked,
                       slang=langs["slang"], display=display,
                       low_spec=low_spec, low_spec_applied=low_applied)
-    request.app.state.play_watched = watched
-    return {"playing": target, "position": _safe_position(client)}
+    state.play_watched = watched
+
+
+def saved_start_seconds(db_path: str, title_id: int, season: int, episode: int) -> float:
+    """Where to resume an episode, like play.js savedStartSeconds: from the
+    top when it's watched or barely started."""
+    row = watch.get_progress(db_path, title_id, season, episode, "tv")
+    if row and not row.get("completed") and (row.get("position_ms") or 0) > 30_000:
+        return row["position_ms"] / 1000
+    return 0.0
+
+
+def play_next_episode(state, nxt, prepared, cancelled) -> None:
+    """PlayNext's play(): runs on its thread. cancelled is set when the user
+    starts or stops something meanwhile."""
+    with _START_LOCK:
+        if cancelled.is_set():
+            return
+        log.info("play next: starting %s", nxt.label)
+        try:
+            start_playback(state, prepared.target,
+                           saved_start_seconds(state.db_path, nxt.title_id,
+                                               nxt.season, nxt.episode),
+                           nxt.title_id, "tv", nxt.season, nxt.episode, handover=True)
+        finally:
+            if cancelled.is_set():  # Stop was pressed while it was loading
+                state.watcher.end(save=False)
+                state.mpv.stop()
+
+
+@router.post("/next")
+def play_next(request: Request):
+    """Now Playing's Next episode: starts it as soon as it's ready."""
+    nxt = getattr(request.app.state, "play_next", None)
+    if nxt is None or not nxt.press():
+        raise HTTPException(status_code=409, detail="There's no next episode yet")
+    return {"starting": True}
 
 
 @router.get("/position")
@@ -284,7 +340,16 @@ def position(request: Request):
     watcher = _watcher(request)
     if watcher is not None and getattr(request.app.state, "play_watched", False):
         # The watcher polls mpv itself; this read never touches the pipe.
-        return watcher.state()
+        # "playing_now" and "next" let Now Playing follow from one episode to
+        # the next (app/play_next.py).
+        out, session = watcher.state(), watcher.session
+        if session is not None:
+            out["playing_now"] = {"title_id": session.title_id, "type": session.type,
+                                  "season": session.season, "episode": session.episode}
+        nxt = getattr(request.app.state, "play_next", None)
+        if nxt is not None:
+            out.update(nxt.info())
+        return out
     client = _client(request)
     if not client.is_alive():
         return {"playing": False}
@@ -327,6 +392,13 @@ def _position_to_save(client: MpvClient) -> dict | None:
 @router.post("/progress")
 def save_progress(req: ProgressRequest, request: Request):
     client = _client(request)
+    watcher = _watcher(request)
+    if watcher is not None and getattr(request.app.state, "play_watched", False):
+        # The watcher knows what is playing. The caller may not: play next
+        # moves on without it, and the new episode's position would be saved
+        # to the old one.
+        watcher.save_now()
+        return {"saved": True}
     pos = _position_to_save(client)
     if pos is None:
         return {"saved": False}
@@ -355,6 +427,9 @@ def save_progress(req: ProgressRequest, request: Request):
 
 @router.post("/quit")
 def quit(request: Request):
+    nxt = getattr(request.app.state, "play_next", None)
+    if nxt is not None:
+        nxt.cancel()
     watcher = _watcher(request)
     if watcher is not None:
         watcher.end(save=True)

@@ -144,6 +144,7 @@ def main():
         check("focus on the rail", focused(page) == "cat:playback", focused(page))
         check("Playback shows its sections", page.locator("#playback-panel .mode-list .btn").count() == 2
               and page.locator("#playbutton-panel .btn").count() == 4
+              and page.locator("#playnext-panel .btn").count() == 2
               and page.locator("#hdr-panel .btn").count() == 4)
         check("Playback doesn't walk /config", not any(g.startswith("/config") for g in gets),
               [g for g in gets if g.startswith("/config")])
@@ -268,8 +269,10 @@ def main():
         check("If it fails is hidden for the list",
               not page.locator("#playbutton-panel .set-sub").is_visible())
         page.keyboard.press("ArrowDown")
-        check("Down skips the hidden choices (stays in the card)",
-              focused(page) == "Always show the source list", focused(page))
+        check("Down skips the hidden choices, to the card below (Next episode)",
+              focused(page) == "Play it automatically", focused(page))
+        page.keyboard.press("ArrowUp")
+        check("Up comes back", focused(page) == "Always show the source list", focused(page))
         page.keyboard.press("ArrowRight")
         check("Right goes to the Fullscreen mode card",
               focused(page) == "Exclusive fullscreen", focused(page))
@@ -292,6 +295,10 @@ def main():
         page.click("#hdr-panel .btn:has-text('Leave the display')")
         page.wait_for_timeout(300)
         check("HDR off saves hdr_auto_switch=''", page._puts[-1:] == [{"hdr_auto_switch": ""}], page._puts)
+        page.click("#playnext-panel .btn:has-text('Only show a button')")
+        page.wait_for_timeout(200)
+        check("Next episode: button only saves auto_play_next=''",
+              page._puts[-1:] == [{"auto_play_next": ""}], page._puts)
         # On an SDR screen (v0.4.3, low spec HDR): Best quality by default,
         # reachable with the keys, Low spec saves hdr_sdr_mode.
         sdr_on = page.eval_on_selector_all("#hdr-panel .set-sub .btn:not(.btn-ghost)",

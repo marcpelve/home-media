@@ -31,20 +31,21 @@ from app.downloads import DownloadManager
 from app.season_downloads import SeasonJobs
 from app.mpv import MpvClient
 from app.hdr import HdrSwitcher, default_api
+from app.play_next import PlayNext, make_plan, make_prepare
 from app.playback import PlaybackWatcher
 from app.trakt import TraktClient
 from app.routers.tmdb import router as tmdb_router
 from app.routers.sources import router as sources_router
 from app.routers.torbox import router as torbox_router
 from app.routers.downloads import router as downloads_router
-from app.routers.play import router as play_router
+from app.routers.play import play_next_episode, router as play_router
 from app.routers.trakt import router as trakt_router
 from app.routers.library import router as library_router
 from app.routers.collection import router as collection_router
 from app.routers.config import router as config_router
 from app.routers.sync import router as sync_router
 from app.routers.drive import router as drive_router
-from app.routers.settings import router as settings_router
+from app.routers.settings import auto_play_next, router as settings_router
 
 log = logging.getLogger("app.main")
 
@@ -173,6 +174,13 @@ async def lifespan(app: FastAPI):
         get_pusher=lambda: getattr(app.state, "pusher", None),
         hdr=app.state.hdr,
     )
+    # The next episode, offered over the video (app/play_next.py).
+    app.state.play_next = PlayNext(
+        app.state.mpv, asyncio.get_running_loop(), make_plan(app), make_prepare(app),
+        lambda nxt, prepared, cancelled: play_next_episode(app.state, nxt, prepared, cancelled),
+        autoplay=lambda: auto_play_next(app.state.db_path))
+    app.state.play_next.watcher = app.state.watcher
+    app.state.watcher.play_next = app.state.play_next
     # Logged up front: a missing mpv otherwise only shows up as a failed
     # /play much later (it was never bundled before v0.2.2).
     mpv_path = app.state.mpv.mpv_path
@@ -222,6 +230,7 @@ async def lifespan(app: FastAPI):
         # then flush pending pushes before cancelling tasks so no progress
         # is lost. end() reads mpv over the pipe, so off the event loop.
         stop_start = time.monotonic()
+        app.state.play_next.cancel()
         await asyncio.to_thread(app.state.watcher.end, True)
         # The shell kills the backend 5 s after asking it to stop, so this
         # flush has a budget: a write cut off between Drive's delete and
