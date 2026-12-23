@@ -126,8 +126,10 @@ has been opened.
 
 ## Google Drive sync
 
-Settings -> Accounts -> Google Drive -> **Connect Drive** (enter the Google Cloud OAuth client ID
-and secret once under "Drive credentials"). After that:
+Settings -> Accounts -> Google Drive -> **Connect Drive**, then sign in
+to Google in the browser. (Up to 0.4.4, and in builds made without a Google
+client, enter an OAuth client ID and secret under "Drive credentials"
+first.) After that:
 
 - If Google rejects the stored sign-in (revoked, or expired), the app keeps
   working without sync. An amber **Google Drive** dot appears in the top bar,
@@ -152,7 +154,9 @@ and secret once under "Drive credentials"). After that:
   folder and its files. It can't see anything else in your Drive.
 - **After updating to 0.4.2,** a PC whose sign-in stops working needs one
   **Reconnect Drive**. Reconnecting finds the existing HomeMedia folder.
-- **Your own Google Cloud project:** publish the OAuth app (Google Auth
+- **Your own Google Cloud project** (when you build the app yourself): set the
+  `DRIVE_CLIENT_ID` and `DRIVE_CLIENT_SECRET` environment variables, or
+  repository secrets for releases, to build your client in. Publish the OAuth app (Google Auth
   Platform -> Audience -> Publish app), or sign-ins die about every 7 days.
   Publishing needs a home page, privacy policy and terms link on an
   authorized domain (Branding). With only `drive.file` under Data Access,

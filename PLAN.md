@@ -732,6 +732,11 @@ responsive on low-end hardware (the HTPC). Every item is judged against that.
   - TMDB unreachable: an expired answer is used instead of failing, and for a
     minute without asking again. `prune_cache` runs at start.
   - Frontend: a screen that waits for data checks `viewGen` before drawing.
+- Drive sign-in without typing credentials (v0.4.5, `app/drive_client.py`):
+  release.yml passes the DRIVE_CLIENT_ID / DRIVE_CLIENT_SECRET secrets to
+  build.cjs, which writes drive-client.json next to home-media.exe. A client
+  saved in Settings wins over it; with neither, Settings asks for one. The
+  sign-in uses PKCE.
 - Settings: five categories (Playback, Language, Accounts, Storage, About),
   a rail + pane, only the open category loads. Settings stay per PC (no Drive
   sync of settings in 0.3.0).

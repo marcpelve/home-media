@@ -4,6 +4,7 @@
 # ============================================================
 
 # Secrets / local config
+drive-client.json
 .env
 .env.*
 !.env.example

@@ -16,6 +16,7 @@ import sqlite3
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse
 
+from app import drive_client
 from app.drive_auth import (
     DRIVE_AUTH_ERROR_KEY,
     DriveAuthError,
@@ -49,15 +50,14 @@ def _get_setting(db_path: str, key: str) -> str | None:
 @router.post("/connect")
 async def connect(request: Request) -> dict:
     db = _db_path(request)
-    client_id = _get_setting(db, "drive_client_id")
-    client_secret = _get_setting(db, "drive_client_secret")
-    if not client_id or not client_secret:
+    creds = drive_client.credentials(db)
+    if creds is None:
         raise HTTPException(
             status_code=400,
             detail="set drive_client_id and drive_client_secret first",
         )
     _set_setting(db, CONNECT_ERROR_KEY, "")
-    result = await asyncio.to_thread(start_connect, db, client_id, client_secret)
+    result = await asyncio.to_thread(start_connect, db, *creds)
     return result
 
 
@@ -99,8 +99,7 @@ async def callback(request: Request) -> HTMLResponse:
         return _fail(db, f"Google returned an error: {google_error}.")
     code = request.query_params.get("code", "")
     state = request.query_params.get("state", "")
-    client_id = _get_setting(db, "drive_client_id") or ""
-    client_secret = _get_setting(db, "drive_client_secret") or ""
+    client_id, client_secret = drive_client.credentials(db) or ("", "")
     try:
         await asyncio.to_thread(
             complete_connect, db, client_id, client_secret, code, state
@@ -161,6 +160,7 @@ async def disconnect(request: Request) -> dict:
         "drive_refresh_token",
         "drive_access_expires_at",
         "drive_oauth_state",
+        "drive_oauth_verifier",
         DRIVE_AUTH_ERROR_KEY,
         CONNECT_ERROR_KEY,
     ):

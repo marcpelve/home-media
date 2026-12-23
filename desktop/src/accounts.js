@@ -127,10 +127,12 @@ async function loadSyncStatus() {
   }
 
   // Drive credentials: collapsible block, open by default only until the
-  // client id has been set. The link below re-opens it any time.
+  // client id has been set. The link below re-opens it any time. Left out
+  // when this build has its own (every release), unless this PC has one
+  // saved, which then is the one used.
   const credsOpen = !s.drive_client_id;
-  html += '<p><a href="#" id="sync-drive-creds-toggle" class="creds-toggle">Drive credentials</a></p>';
-  html +=
+  if (!s.drive_client_built_in || s.drive_client_id) html +=
+    '<p><a href="#" id="sync-drive-creds-toggle" class="creds-toggle">Drive credentials</a></p>' +
     '<div id="sync-drive-creds"' + (credsOpen ? '' : ' style="display:none"') + '>' +
     '<p class="muted">OAuth credentials ' +
     '<span class="info-tip" data-tip="OAuth credentials from your Google Cloud project. Get them at console.cloud.google.com &rarr; APIs &amp; Services &rarr; Credentials &rarr; your Desktop OAuth client &rarr; Client ID and Client Secret. You only set these once.">?</span></p>' +

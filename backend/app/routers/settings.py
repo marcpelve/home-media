@@ -12,6 +12,7 @@ import sqlite3
 
 from fastapi import APIRouter, HTTPException, Request
 
+from app import drive_client
 from app.drive_auth import effective_backend
 from app.mpv import DEFAULT_MODE, PLAYBACK_MODES
 from app.sync import pending_push_count
@@ -160,6 +161,8 @@ def view(db_path: str, pusher=None) -> dict:
         # else 'default') so the UI shows what writes are actually stamped.
         "device_id": settings.get("device_id") or os.environ.get("USERNAME", "default"),
         "drive_client_id": settings.get("drive_client_id"),
+        # This build has a Google client: no need to ask for one.
+        "drive_client_built_in": drive_client.BUILT_IN is not None,
         "drive_root_folder_id": settings.get("drive_root_folder_id"),
         "drive_connected": bool(access and refresh),
         # Set when Google refused the stored sign-in; the panel offers

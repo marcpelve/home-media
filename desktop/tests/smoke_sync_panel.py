@@ -45,7 +45,7 @@ def sync_row(at, pushed=None, error=None):
             "pending_count": 0, "last_error": error}
 
 
-def open_accounts(browser, sync_answer, before, after):
+def open_accounts(browser, sync_answer, before, after, settings=None):
     """Open Settings -> Accounts with the Drive panel showing *before*
     ({"last_sync", "pending_count"}); POST /sync answers *sync_answer* and
     switches /settings to *after*. Returns (page, state)."""
@@ -63,7 +63,7 @@ def open_accounts(browser, sync_answer, before, after):
             return r.fulfill(json={
                 "device_id": "marcp", "drive_connected": True, "drive_client_id": "id",
                 "storage_backend": "drive", "sync": state["sync"],
-                "languages": [{"code": "en", "name": "English"}],
+                "languages": [{"code": "en", "name": "English"}], **(settings or {}),
             })
         if path == "/drive/status":
             return r.fulfill(json={"connected": True, "needs_reconnect": False})
@@ -110,6 +110,20 @@ def press_sync_now(page):
 def main():
     with sync_playwright() as p:
         browser = p.chromium.launch()
+
+        # --- The Google client built into releases (v0.4.5) ----------------
+        for label, built_in, own_id, fields in (
+                ("a fresh install of a release: just Connect Drive", True, None, False),
+                ("a build without a client asks for one", False, None, True),
+                ("a PC with its own client can still change it", True, "own", True)):
+            page, state = open_accounts(
+                browser, {}, before={"last_sync": None, "pending_count": 0}, after={},
+                settings={"drive_connected": False, "drive_client_id": own_id,
+                          "drive_client_built_in": built_in})
+            check(label, page.inner_text("#sync-drive-connect") == "Connect Drive"
+                  and bool(page.query_selector("#sync-drive-creds")) is fields and not state["errors"],
+                  state["errors"])
+            page.context.close()
 
         # --- The reported case: a sync that changes nothing ----------------
         page, state = open_accounts(

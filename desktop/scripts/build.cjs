@@ -52,4 +52,16 @@ fs.writeFileSync(indexPath, html);
 const staged = path.join(root, "src-tauri", "resources", "home-media");
 if (fs.existsSync(staged)) fs.writeFileSync(path.join(staged, "build.json"), json + "\n");
 else console.log("no staged backend: only the app is stamped");
+
+// The Google client for Drive sign-in, when this build has one: release.yml
+// passes the repository's secrets (backend/app/drive_client.py). Its values are
+// never printed. Without them, an earlier build's file must not stay behind.
+const clientFile = path.join(staged, "drive-client.json");
+const clientId = (process.env.DRIVE_CLIENT_ID || "").trim();
+const clientSecret = (process.env.DRIVE_CLIENT_SECRET || "").trim();
+fs.rmSync(clientFile, { force: true });
+if (clientId && clientSecret && fs.existsSync(staged)) {
+  fs.writeFileSync(clientFile, JSON.stringify({ client_id: clientId, client_secret: clientSecret }));
+  console.log("Google Drive client: built in");
+} else console.log("Google Drive client: none, Settings will ask for one");
 console.log("dist/ built (assets stamped): " + json);
