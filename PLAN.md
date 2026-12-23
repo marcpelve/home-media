@@ -981,7 +981,9 @@ As built (released 2026-12-19, tag v0.4.3 on 9c3e8f2; PRs #41-#43):
   data_ts)` with `scope = "drive:<root folder id>"` (rows of other scopes
   are dropped). `_pull` skips a doc whose version was already merged; its
   stored data_ts stands in for the push check. A version is recorded only
-  after a merge without error. Sync log lines add ", N read, M unchanged".
+  after a merge without error, or after our own push (`sync._write_doc`,
+  v0.4.4: `write_title` returns the new version from the upload's answer),
+  so a push isn't downloaded again. Sync log lines add ", N read, M unchanged".
 - **Host check:** `main.reject_foreign_hosts` answers only Host
   127.0.0.1, localhost or [::1] (400 otherwise, logged); `ALLOWED_HOSTS`.
 - **Library:** `library._cached_details` reads `movie/{id}` / `tv/{id}`

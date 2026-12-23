@@ -137,8 +137,9 @@ class StorageBackend(abc.ABC):
 
     @abc.abstractmethod
     def write_title(self, key: str, data: dict, *,
-                    deadline: float | None = None) -> None:
-        """Atomically persist *data* under *key*.
+                    deadline: float | None = None) -> str | None:
+        """Atomically persist *data* under *key*. Returns the new doc's
+        version, as list_versions will show it, or None when not known.
 
         *deadline* (a time.monotonic() value) is for writes made while the
         app closes: a backend whose write can't be cut short safely raises
@@ -185,7 +186,7 @@ class LocalFolderBackend(StorageBackend):
         return json.loads(path.read_text(encoding="utf-8"))
 
     def write_title(self, key: str, data: dict, *,
-                    deadline: float | None = None) -> None:
+                    deadline: float | None = None) -> str | None:
         # A local write is instant, so *deadline* never stops it.
         # Atomic: write to .tmp then os.replace so a crash never leaves a
         # truncated title file.
@@ -193,6 +194,7 @@ class LocalFolderBackend(StorageBackend):
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(data, indent=2, sort_keys=True), encoding="utf-8")
         os.replace(str(tmp), str(path))
+        return None
 
     def delete_title(self, key: str) -> None:
         path = self._path(key)
@@ -372,6 +374,10 @@ class DriveBackend(StorageBackend):
                     continue
         return keys
 
+    @staticmethod
+    def _version(f: dict) -> str:
+        return f"{f['id']}@{f.get('modifiedTime') or ''}"
+
     def list_versions(self) -> dict[str, str] | None:
         """From the cached listing (no extra request after list_titles).
         Every write replaces the file (delete + create), so the id alone
@@ -386,7 +392,7 @@ class DriveBackend(StorageBackend):
                     key = make_key(t_type, int(stem))
                 except ValueError:
                     continue
-                out[key] = f"{f['id']}@{f.get('modifiedTime') or ''}"
+                out[key] = self._version(f)
         return out
 
     def read_title(self, key: str) -> dict | None:
@@ -399,7 +405,7 @@ class DriveBackend(StorageBackend):
         return json.loads(resp.content)
 
     def write_title(self, key: str, data: dict, *,
-                    deadline: float | None = None) -> None:
+                    deadline: float | None = None) -> str | None:
         t_type, tmdb_id = parse_key(key)
         fid = self._subfolder(self._subdir_for(t_type))
         name = f"{tmdb_id}.json"
@@ -439,16 +445,21 @@ class DriveBackend(StorageBackend):
                     # Anything else is a real failure.
                     if "404" not in str(e):
                         raise
-            self._resumable_create(meta, content)
+            created = self._resumable_create(meta, content)
+        # Without both, the version can't match the listing's.
+        if created.get("id") and created.get("modifiedTime"):
+            return self._version(created)
+        return None
 
     def _delete_file(self, fid: str) -> None:
         resp = self.client.delete(f"/files/{fid}", headers=self._headers())
         self._check(resp)
 
-    def _resumable_create(self, meta: dict, content: bytes) -> None:
+    def _resumable_create(self, meta: dict, content: bytes) -> dict:
         """Create a file via the resumable protocol: POST the metadata to
         open a session, then PUT the raw media to the session URL from the
-        ``Location`` header.
+        ``Location`` header. Returns the created file's id and
+        modifiedTime ({} if the answer can't be read: the file is there).
 
         Multipart/related uploads were silently dropping the media part on
         this network (file created, size 0), so uploads use the resumable
@@ -456,7 +467,8 @@ class DriveBackend(StorageBackend):
         """
         headers = self._headers()
         resp = self.upload_client.post("/files",
-                                       params={"uploadType": "resumable"},
+                                       params={"uploadType": "resumable",
+                                               "fields": "id,modifiedTime"},
                                        headers=headers, json=meta)
         self._check(resp)
         session = resp.headers.get("Location")
@@ -465,6 +477,11 @@ class DriveBackend(StorageBackend):
         resp = self.upload_client.put(session, headers=headers,
                                       content=content)
         self._check(resp)
+        try:
+            created = resp.json()
+        except ValueError:
+            return {}
+        return created if isinstance(created, dict) else {}
 
     def delete_title(self, key: str) -> None:
         t_type, tmdb_id = parse_key(key)

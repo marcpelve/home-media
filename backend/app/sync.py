@@ -362,11 +362,35 @@ def push_title(backend, db_path, key: str,
     doc = build_local_doc(db_path, key)
     if doc is None:
         return False
-    if deadline is None:
-        backend.write_title(key, doc)
-    else:
-        backend.write_title(key, doc, deadline=deadline)
+    _write_doc(backend, db_path, key, doc, deadline)
     return True
+
+
+def _write_doc(backend, db_path, key: str, doc: dict,
+               deadline: float | None = None) -> None:
+    """Write *doc* (built from this PC's data) and record its new version as
+    seen, so the next sync doesn't download our own push (v0.4.4).
+
+    Safe because everything in *doc* came from the local DB: reading it back
+    could change nothing here. The other PC's next write has a new version,
+    so it's still read. Recording is best effort: without it the doc is read
+    once more."""
+    if deadline is None:
+        version = backend.write_title(key, doc)
+    else:
+        version = backend.write_title(key, doc, deadline=deadline)
+    scope = getattr(backend, "seen_scope", None)
+    if not version or not scope:
+        return
+    try:
+        conn = _conn(db_path)
+        try:
+            _record_seen(conn, scope, key, version, doc_data_ts(doc))
+            conn.commit()
+        finally:
+            conn.close()
+    except sqlite3.Error as e:
+        log.warning("push %s: version not recorded: %s", key, e)
 
 
 def doc_data_ts(doc: dict) -> str:
@@ -424,6 +448,15 @@ def _load_seen(conn: sqlite3.Connection, scope: str) -> dict[str, tuple[str, str
     return {r["key"]: (r["version"], r["data_ts"]) for r in rows}
 
 
+def _record_seen(conn: sqlite3.Connection, scope: str, key: str,
+                 version: str, data_ts: str) -> None:
+    conn.execute(
+        "INSERT INTO remote_seen (scope, key, version, data_ts) "
+        "VALUES (?, ?, ?, ?) ON CONFLICT(scope, key) DO UPDATE SET "
+        "version = excluded.version, data_ts = excluded.data_ts",
+        (scope, key, version, data_ts))
+
+
 def _pull(backend, db_path) -> tuple[int, list[str], dict[str, dict], set[str],
                                      dict[str, str]]:
     """pull(), plus the keys whose doc couldn't be read (a network error or
@@ -441,7 +474,8 @@ def _pull(backend, db_path) -> tuple[int, list[str], dict[str, dict], set[str],
     all of them every 5 minutes was most of the sync's Drive requests, and
     of its timeouts. Its stored data_ts takes its place in sync_all_cloud's
     push check. A version is recorded only after its doc merged without
-    error, so a failed merge is retried on the next sync."""
+    error, so a failed merge is retried on the next sync. A push records the
+    version it wrote (_write_doc)."""
     keys = backend.list_titles()
     versions = backend.list_versions() if hasattr(backend, "list_versions") else None
     scope = getattr(backend, "seen_scope", None)
@@ -490,11 +524,7 @@ def _pull(backend, db_path) -> tuple[int, list[str], dict[str, dict], set[str],
                 continue
             version = versions.get(key) if versions is not None else None
             if version and scope:
-                conn.execute(
-                    "INSERT INTO remote_seen (scope, key, version, data_ts) "
-                    "VALUES (?, ?, ?, ?) ON CONFLICT(scope, key) DO UPDATE SET "
-                    "version = excluded.version, data_ts = excluded.data_ts",
-                    (scope, key, version, doc_data_ts(doc)))
+                _record_seen(conn, scope, key, version, doc_data_ts(doc))
         conn.commit()
     finally:
         conn.close()
@@ -835,7 +865,7 @@ def sync_all_cloud(backend, db_path) -> dict:
     pushed = 0
     with ThreadPoolExecutor(max_workers=8) as pool:
         futures = {
-            pool.submit(backend.write_title, key, doc): key
+            pool.submit(_write_doc, backend, db_path, key, doc): key
             for key, doc in to_push
         }
         for fut in as_completed(futures):
