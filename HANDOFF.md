@@ -1,81 +1,51 @@
 # Project Handoff: home-media
 
-**Date:** 2026-12-19
-**Branch:** `main` @ `9c3e8f2`, tagged and released as **v0.4.3** (plus the
+**Date:** 2026-12-23
+**Branch:** `main` @ `e94e02c`, tagged and released as **v0.4.5** (plus the
 docs PR that adds this file)
-**Pick up here:** "Next steps" below. Low spec HDR has had its first real
-run on the HTPC (2026-12-22 and 23) and works.
+**Pick up here:** "Next steps" below.
 
 ## Where things stand
-- **v0.4.3 is released** by CI (workflow green):
-  - The release is published, not a draft.
-  - `latest.json` says 0.4.3, has the signature and points at
-    `Home.Media_0.4.3_x64-setup.exe`. The link downloads (206).
-  - The `.nsis.zip` and both `.sig` files are present.
-  - The tag points at main's merge commit (`9c3e8f2`).
-- **Dev PC:** round 1 was tested on a branch build (2026-12-19): logs clean,
-  the changed-only sync, quitting mid-play reaching the HTPC, the
-  recommendation rows. The two fixes from that testing (Because You Watched
-  per tab, Low spec HDR) went into the release untested on a build, by the
-  user's choice.
-- **HTPC:** on 0.4.3, with Low spec on. Its TV is 4K at 29.97 Hz. HDR
-  isn't available there: only one of the TV's HDMI ports passes HDR, and
-  the Roku uses it, so Windows reports the display as `supported=False`.
-  Every HDR title on the HTPC is converted to SDR. Test real HDR output on
-  the dev PC.
-- **Low spec on the HTPC:** a full Dexter: Original Sin episode and part of
-  The Odyssey (both Dolby Vision profile 8), with no late-frame fallback.
-  The user: The Odyssey looked and ran as it did in the manual tests.
-- **Google sign-in:** unchanged since 0.4.2 (published, `drive.file` only,
-  pages on gh-pages). The Google Cloud project's billing was unlinked on
-  2026-12-18 (only the Drive API is used; sync kept working).
-- **GitHub:** `main` and `gh-pages` (the website; keep it), plus this docs
-  branch until it merges.
+- **v0.4.5 is released** by CI (workflow green):
+  - Published, not a draft; `latest.json` says 0.4.5; the signature was
+    verified against the app's key; the link downloads (206).
+  - The installer was unpacked: it has the Google client, the same one the
+    tested build had, and its build stamp says release e94e02c.
+- **Dev PC:** everything in 0.4.5 was tested on branch builds (2026-12-23),
+  a fresh install included. `scripts\sync-main.bat` is still to be run.
+- **HTPC:** still on an older version; update it to 0.4.5 in the app. It has
+  its own Google client ID and secret stored, and keeps using them. Low spec
+  is on. Its TV is 4K at 29.97 Hz without HDR (the Roku uses the HDMI port
+  that passes it), so test real HDR output on the dev PC.
+- **Google sign-in:** a "Desktop app" client, published, `drive.file` only.
+  Billing on the Cloud project is unlinked.
+- **GitHub:** `main`, `gh-pages` (the website; keep it), and
+  `v0.5.0/button-test` (a throwaway test for 0.5.0; delete it after the HTPC
+  run). Repository secrets: the two update signing ones, `DRIVE_CLIENT_ID`
+  and `DRIVE_CLIENT_SECRET`.
 
-## What changed (and why)
-STATE.md has one entry per step. PLAN.md S20 has the as-built notes.
+## What changed since v0.4.3 (and why)
+STATE.md has one entry per step. PLAN.md S20 (0.4.4) and S21 (0.4.5) have
+the as-built notes.
 
-### Sync panel (PR #41)
-- **The report:** after a Sync now that pushed and pulled nothing, the panel
-  still said "pending: 9" and "Last sync" was three days old.
-- **Two causes:** the panel didn't re-render after Sync now; and "pending"
-  counted every watch row newer than the last full sync, including the
-  rows the startup pull brought in from the HTPC and titles the 30 s pusher
-  had already pushed.
-- **Now** pending counts titles: the pusher's queue and failures, plus this
-  device's rows newer than the last full sync that the pusher hasn't pushed
-  since. Sync now re-renders the panel; times are local.
+### v0.4.4 (PRs #46, #47)
+- Recommended for You per tab: Movies and Anime had one pick each.
+- Dolby Vision-only releases go last with Low spec on an SDR screen: they
+  can't use the fast path.
+- Sync: our own pushes aren't read back; two docs for one title on Drive are
+  merged (the user's Drive had two for The Odyssey); a push merges the other
+  PC's newer doc first instead of overwriting it.
 
-### v0.4.3 round 1 (PR #42)
-- **Recommendations from TMDB** (`app/recommendations.py`), the last two
-  rows on Home: Recommended for You (the last ~10 titles' picks merged) and
-  Because You Watched <title>. Trakt is import-only (no dot, no Trakt
-  recommendations). The ask: Trakt stopped seeing the history when sync
-  moved to Drive.
-- **Because You Watched per tab** (from testing): Movies uses the last
-  movie, TV the last show, Anime the last anime (Shows / Movies the last of
-  that kind), All the last title. One row from the very last title left
-  Movies and TV empty after an anime.
-- **Low spec HDR** (from testing, `app/hdr_lowspec.py`): with HDR switching
-  off, HDR and Dolby Vision titles stuttered on the HTPC while SDR was
-  smooth. gpu-next's HDR-to-SDR conversion took 39 ms a frame on its 4K30
-  TV, over the 41.7 ms budget. The user's console tests found vo=gpu + the
-  fast profile, keeping display-resample + interpolation, close to SDR
-  (~27 ms). Settings > Playback > HDR > "On an SDR screen": Best quality
-  (default) or Low spec. Applied while the file is still paused; mpv
-  restarts before the next file; falls back to video-sync=audio only when
-  frames keep coming late (not for the start, pauses, unpauses, seeks).
-  Dolby Vision profile 5/10 keeps gpu-next.
-- **Sync:** the 5-minute sync downloads only the docs whose Drive version
-  changed (`remote_seen`): `0 read, 156 unchanged` on a quiet sync.
-- **Quitting:** Drive pushes get their own budget (13 s in all, 3 s per
-  request), so the app isn't closed in the middle of replacing a title.
-- **Fixes:** each Anime row fails on its own; the Library's offline lookup
-  finds shows' cached details; the backend answers only requests addressed
-  to a local host.
-
-### Release (PR #43)
-Version 0.4.3 in the five files. Merged right after #42.
+### v0.4.5 (PRs #48-#52)
+- **Moved up from 0.6.0:** tests on GitHub (#48) and main.js split by area
+  (#50). The build version in About and backend.log (#49) was the user's
+  idea, to tell test builds apart.
+- **Review before 0.5.0 (#51):** the user asked for a read of all the code
+  before moving on. What it found is listed in
+  docs/review-2026-12-23-v0.4.5.md.
+- **Drive sign-in without typing credentials (#51):** releases carry the
+  Google client from the repository secrets (`app/drive_client.py`); a
+  client stored on a PC wins; the sign-in uses PKCE.
 
 ## Decisions for the next releases
 - **0.5.0, play next and skip intro:** unchanged (docs/plan-v0.4.0.md):
@@ -83,9 +53,7 @@ Version 0.4.3 in the five files. Merged right after #42.
   watching?" after 2 episodes, the Next button at the credits chapter or
   90%, prefetch at 85%, HDR kept between HDR files, skip intro only when
   the times are known (chapters, or AniSkip for anime).
-- **0.6.0, UI/UX improvements:** details to come from the user. It used to
-  be the refactor release; that work (tests in GitHub Actions, main.js split
-  by area) moved up into 0.4.5 (the user, 2026-12-23).
+- **0.6.0, UI/UX improvements:** details to come from the user.
 - **Not planned:** more anime sources; preferring the same release group;
   season-pack downloads; refresh-rate switching; external subtitles.
 
@@ -112,28 +80,33 @@ Version 0.4.3 in the five files. Merged right after #42.
 5. After each test run on the dev PC, read
    `%LOCALAPPDATA%\HomeMedia\logs\backend.log` through the connected
    folder. On the HTPC, follow AGENTS.md, "Testing on the HTPC".
-6. Use real data: the dev PC's database (a read-only copy; never the
+6. GitHub runs all the tests on every push (backend on Windows, about
+   4 minutes; browser on Linux). Wait for them before handing a branch over.
+7. To test a fresh install without touching the real data, start the test
+   build from a PowerShell window with `$env:LOCALAPPDATA` set to an empty
+   folder, and delete that folder afterwards: it holds a working Drive
+   sign-in. For the built-in Google client in a test build, set
+   `DRIVE_CLIENT_ID` and `DRIVE_CLIENT_SECRET` in the window before building
+   (Read-Host, never in a file or a chat).
+8. Use real data: the dev PC's database (a read-only copy; never the
    settings table), its TMDB cache, the anime survey output, captured TMDB
-   responses. The For You numbers in the new review came from that cache.
-7. Independent pieces of work can run in parallel (separate worktrees or
+   responses.
+9. Independent pieces of work can run in parallel (separate worktrees or
    agents), within reason.
 
 ## Next steps
 1. **The user:**
    - Run `scripts\sync-main.bat` (parity with main, rebuild).
-   - The one check left from review 2026-12-19 §3: on the HTPC, play an
-     SDR title right after an HDR one without closing the app (backend.log:
-     `restarting mpv: ... (hdr low spec was on)`), the way AGENTS.md,
-     "Testing on the HTPC" describes.
-2. **0.4.x:** `docs/review-2026-12-19-v0.4.3.md`, in its "Suggested
-   order": §3 (Low spec on the HTPC), §1 (For You per tab), §2 (record our
-   own pushes' Drive version).
-3. **0.5.0** (above): start with a spike, a tiny Lua script that draws a
-   button and sends a script-message, in both fullscreen modes. Note for
-   Low spec: the buttons must survive the vo change.
-4. **Still open from before:**
-   - Review 2026-12-09 §4: when the HTTP 400 shows up in backend.log,
-     read its body (not seen since 2026-12-09).
+   - Update the HTPC to 0.4.5.
+   - On the HTPC (review 2026-12-23 §1): an HDR title, then an SDR one
+     without closing mpv; and the button test for 0.5.0.
+2. **0.5.0** (above). The buttons passed on the dev PC in all three modes and
+   survived Low spec's renderer change. Put §2 (releases wait for the tests)
+   and §3 (a new install without a TMDB key) of the review in its first
+   branch.
+3. **Still open from before:**
+   - The HTTP 400 on a just-added torrent: read its body in backend.log
+     (not seen since 2026-12-09).
    - Bump CI's pinned mpv when shinchiro prunes the build.
    - The older reviews' remaining items.
 
@@ -152,8 +125,16 @@ Version 0.4.3 in the five files. Merged right after #42.
   restarted (`MpvClient.mark_needs_fresh_start`).
 - **A row filtered by tab after it's built can come out empty:** build per
   tab (`recommendations.CATS`).
-- **A push replaces the Drive file** (new id), so the changed-only sync
-  reads our own pushes once more (review 2026-12-19 §2).
+- **A push replaces the Drive file** (new id); the push records its own new
+  version, so the next sync doesn't read it back (0.4.4).
+- **A test that measures time needs a wide gap** between working and broken:
+  GitHub's Windows machines stall for seconds, and `time.monotonic()` ticks
+  every 16 ms there on Python 3.12.
+- **A page that waits for data must check `viewGen`** before drawing, or a
+  slow answer replaces the page the user moved on to.
+- **About can show a different backend build than the app's:** the app
+  reuses anything on 127.0.0.1:8790 and never stops one it didn't start. End
+  `home-media.exe` in Task Manager.
 - Still true:
   - don't change the Google OAuth client (`drive.file` belongs to it), and
     don't widen the Drive scope;
@@ -175,24 +156,21 @@ Version 0.4.3 in the five files. Merged right after #42.
 ## References
 - **Data and DB (installed app):** `%LOCALAPPDATA%\HomeMedia\`. The
   settings table holds the credentials; never print or commit them.
-- **Logs:** `%LOCALAPPDATA%\HomeMedia\logs\{shell,backend}.log`. New in
-  0.4.3:
-  - sync lines end with `, N read, M unchanged`;
-  - `hdr low spec: ...` (applied, not needed, or Dolby Vision profile kept);
-  - `restarting mpv: ... (hdr low spec was on)`;
-  - `hdr low spec: N late frames in M checks ...; switched to
-    video-sync=audio for this file`.
+- **Logs:** `%LOCALAPPDATA%\HomeMedia\logs\{shell,backend}.log`. Useful
+  lines: `backend starting: build=[...]` (which build), `sync (...): pushed=N
+  ... N read, M unchanged`, `hdr low spec: ...`, `restarting mpv: ... (hdr
+  low spec was on)`, `drive: using the HomeMedia folder`, `tmdb cache:
+  removed N old answers`.
 - **Website:** `gh-pages` branch, served at
   `https://marcpelve.github.io/home-media/` (`index.html`,
   `privacy.html`, `terms.html`). The privacy policy describes what the
-  app does with Drive data; update it if that changes (0.4.3 didn't).
+  app does with Drive data; update it if that changes (0.4.5 didn't).
 - **Scripts:** `scripts\build-test.bat`, `scripts\sync-main.bat`,
   `scripts\anime_survey.py`, `scripts\anime_source_probe.py`,
   `scripts\scrape_timing.py`, `scripts\measure.ps1`,
   `scripts\measure_home.py`, `scripts\hdr_check.py`.
-- **Browser tests:** `desktop/tests/smoke_*.py` (16), all faked;
-  `run_all.py` runs them. Backend: 666 tests.
-- **Plan and results:** PLAN.md S20, `docs/plan-v0.4.3.md`,
-  `docs/playback-smoothness.md` ("HDR on an SDR screen").
-- **Backlog:** `docs/review-2026-12-19-v0.4.3.md` first, then the older
+- **Tests:** 771 backend; 18 browser files (`desktop/tests/smoke_*.py`, all
+  faked), run by `run_all.py`.
+- **Plan and results:** PLAN.md S20-S21, `docs/playback-smoothness.md`.
+- **Backlog:** `docs/review-2026-12-23-v0.4.5.md` first, then the older
   `docs/review-*.md`.

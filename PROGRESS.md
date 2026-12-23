@@ -3,7 +3,7 @@
 Lightweight native Windows media app to replace Kodi.
 Design: PLAN.md  ·  Detailed log: STATE.md  ·  Latest handoff: HANDOFF.md  ·  This file: phase checklist.
 
-**All build phases done. Current release: v0.4.3 (2026-12-19, built by CI). Next: test Low spec on the HTPC with the release, then the backlog in docs/review-2026-12-19-v0.4.3.md (its "Suggested order"), then 0.5.0 (play next, skip intro) and 0.6.0 (UI/UX improvements; its refactor and tests in CI went into 0.4.5).**
+**All build phases done. Current release: v0.4.5 (2026-12-23, built by CI). Next: the HTPC checks in docs/review-2026-12-23-v0.4.5.md, then 0.5.0 (play next, skip intro) and 0.6.0 (UI/UX improvements; its refactor and tests in CI went into 0.4.5).**
 
 ## Phases
 
@@ -69,6 +69,13 @@ Design: PLAN.md  ·  Detailed log: STATE.md  ·  Latest handoff: HANDOFF.md  · 
       the sync downloads only changed docs; quitting has its own Drive
       budget; the Drive panel's pending count and Sync now refresh; the
       Anime tab survives one failed call; Host check (PRs #41-#43)
+- [x] v0.4.4 (2026-12-23) - Recommended for You per tab; Dolby Vision-only
+      releases last where they can't play well; the sync doesn't read its own
+      pushes again, merges two docs for one title, and keeps the other PC's
+      newer changes when pushing (PRs #46, #47)
+- [x] v0.4.5 (2026-12-23) - tests on GitHub, build version in About, main.js
+      split by area, the fixes from the review before 0.5.0, and Drive
+      sign-in without typing a client ID and secret (PRs #48-#52)
 
 ## Cloud-storage sync (PLAN.md S16) - complete
 
@@ -260,8 +267,8 @@ console on the HTPC):
 - [x] Host check (DNS rebinding)
 - [x] From testing: Low spec HDR (Settings > Playback > HDR > On an SDR
       screen) with the late-frame fallback
-- [-] Low spec in the app on the HTPC (review 2026-12-19 §3): tested with
-      the release
+- [x] Low spec in the app on the HTPC (review 2026-12-19 §3): tested with
+      the release (2026-12-22 and 23)
 
 Also in the release: the Drive panel's pending count and Sync now refresh
 (PR #41, tested on the dev PC 2026-12-19).
@@ -273,7 +280,10 @@ Also in the release: the Drive panel's pending count and Sync now refresh
       HDR files)
 - [x] 0.4.5, moved up from 0.6.0 (2026-12-23): tests in GitHub Actions
       (PR #48), build version in Settings > About (PR #49), main.js split
-      by area. Tested on the dev PC; not released yet
+      by area (PR #50). Released with the review fixes and the built-in
+      Google client (PR #51)
+- [ ] HTPC on 0.4.5; Low spec then SDR without closing mpv; the button test
+      for 0.5.0 (review 2026-12-23 §1)
 - [ ] 0.6.0: UI/UX improvements (details to come from the user; the
       refactor planned for it went into 0.4.5)
 
@@ -294,8 +304,10 @@ Also in the release: the Drive panel's pending count and Sync now refresh
 - [ ] Older review items (docs/review-*.md), e.g. the port
       check trusting anything on :8790, Drive PATCH instead of delete +
       create (reading every remote doc every 5 minutes: done in 0.4.3)
-- [ ] Review 2026-12-19: For You per tab (§1), record our own pushes'
-      Drive version (§2)
+- [x] Review 2026-12-19: For You per tab (§1), record our own pushes'
+      Drive version (§2): done in 0.4.4
+- [ ] Review 2026-12-23: releases wait for the tests (§2), a new install
+      without a TMDB key (§3)
 
 ## Legend
 
