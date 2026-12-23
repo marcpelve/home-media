@@ -309,6 +309,8 @@ class PlaybackWatcher:
     def _save(self, session: PlaybackSession, final: bool = False) -> None:
         pos = self._last_pos
         if not pos or pos.get("time_pos") is None:
+            if final:
+                log.info("session end %s: closed before a position was read", _describe(session))
             return  # nothing played: don't overwrite a saved resume point
         position_ms = int(pos["time_pos"] * 1000)
         duration_ms = int((pos.get("duration") or 0) * 1000)

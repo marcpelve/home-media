@@ -323,6 +323,7 @@ function renderHomeRows(rows, category, allRejected, sub) {
 }
 
 async function renderHome(category, sub) {
+  const gen = viewGen;
   stopPlayPoll();
   if (!category) {
     const saved = savedTabs("home");
@@ -353,6 +354,7 @@ async function renderHome(category, sub) {
     api("/tmdb/recommendations"),
   ]);
   await animeP;
+  if (gen !== viewGen) return; // left before it loaded; Back draws it again
   const rows = buildHomeRows(watch, popular, trending, latest, recs);
   const allRejected = [watch, popular, trending, latest, recs].every((r) => r.status === "rejected");
   renderHomeRows(rows, category, allRejected, sub);

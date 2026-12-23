@@ -894,8 +894,14 @@ def sync_all_cloud(backend, db_path) -> dict:
 
     conn = _conn(db_path)
     try:
+        # Only titles with something to sync. One that was just looked at has
+        # a row for the offline library, and used to be pushed as well: 124
+        # of the 186 docs on the user's Drive (2026-12-23).
         titles = conn.execute(
-            "SELECT type, tmdb_id FROM titles WHERE tmdb_id IS NOT NULL"
+            "SELECT t.type, t.tmdb_id FROM titles t WHERE t.tmdb_id IS NOT NULL AND ("
+            "EXISTS (SELECT 1 FROM watch_progress w WHERE w.title_id = t.tmdb_id AND w.type = t.type) "
+            "OR EXISTS (SELECT 1 FROM continue_hidden h WHERE h.title_id = t.tmdb_id AND h.type = t.type) "
+            "OR EXISTS (SELECT 1 FROM season_layout s WHERE s.title_id = t.tmdb_id AND s.type = t.type))"
         ).fetchall()
     finally:
         conn.close()

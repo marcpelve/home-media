@@ -204,12 +204,14 @@ def test_pusher_factory_debounces(tmp_path):
     be = CountingBackend(tmp_path / "store")
 
     async def run():
-        pusher = ProgressPusher(db, lambda: be, delay_s=0.05)
+        # Wide margins: a busy GitHub runner can take over 50 ms for a short
+        # sleep, and the first push then counts as its own.
+        pusher = ProgressPusher(db, lambda: be, delay_s=0.5)
         pusher.schedule("movie:603")
         await asyncio.sleep(0.02)
         pusher.schedule("movie:603")
         pusher.schedule("movie:603")
-        await asyncio.sleep(0.2)
+        await asyncio.sleep(1.2)
 
     asyncio.run(run())
     assert be.writes == 1

@@ -9,6 +9,10 @@
 #     `tauri signer generate`). The matching public key is already embedded in
 #     tauri.conf.json. If the key has a password, also set
 #     TAURI_SIGNING_PRIVATE_KEY_PASSWORD.
+#   DRIVE_CLIENT_ID, DRIVE_CLIENT_SECRET (optional)
+#     The Google OAuth client for Drive sign-in, shipped with the app
+#     (backend/app/drive_client.py). Without them every install has to be
+#     given one in Settings.
 #
 # GITHUB_TOKEN is provided automatically.
 name: Release
@@ -90,10 +94,18 @@ jobs:
 
       # Build the frontend: the package.json build script copies src/ -> dist/,
       # which is the frontendDist Tauri bundles. No npm deps are required.
+      # Also writes the build stamp and, from the two secrets, the Google client
+      # for Drive sign-in next to the staged backend (scripts/build.cjs).
       - name: Build frontend (src -> dist)
         shell: bash
         working-directory: desktop
-        run: npm run build
+        env:
+          DRIVE_CLIENT_ID: ${{ secrets.DRIVE_CLIENT_ID }}
+          DRIVE_CLIENT_SECRET: ${{ secrets.DRIVE_CLIENT_SECRET }}
+        run: |
+          npm run build
+          [ -f src-tauri/resources/home-media/drive-client.json ] || \
+            echo "::warning::No Google Drive client in this release: set the DRIVE_CLIENT_ID and DRIVE_CLIENT_SECRET secrets"
 
       # Build the NSIS installer, sign it, create the GitHub release, and
       # upload the signed artifacts + updater manifest. tauri-action handles

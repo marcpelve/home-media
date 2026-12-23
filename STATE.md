@@ -989,6 +989,19 @@ Full design: PLAN.md. This file tracks multi-session progress.
   main.js split into 16 files by area, cut in place (branch
   v0.4.5/split-main). Tested on the dev PC: every screen, menus, playback,
   quitting. 721 backend tests, 17 browser tests.
+- (2026-12-23) Code review before 0.5.0 (branch v0.4.5/fixes; details in
+  PLAN.md). Fixed: a season pack without the episode played its largest file;
+  browsing uploaded titles to Drive (124 of 186 docs were browse-only);
+  Torbox down = one request per source; "cached" answers never expired and
+  Play ignored them; saved TMDB details unused when offline, old answers
+  never removed; slow answers drew over the screen you'd moved on to or under
+  the wrong season; playing from the Library broke the show's page; resuming
+  a complete download always failed. Tests: test_review_fixes.py,
+  smoke_leaving_pages.py.
+- (2026-12-23) Drive sign-in without typing the client ID and secret: releases
+  carry the Google client from the DRIVE_CLIENT_ID / DRIVE_CLIENT_SECRET
+  repository secrets (app/drive_client.py), and the sign-in uses PKCE. A client
+  already saved on a PC is still the one used.
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 

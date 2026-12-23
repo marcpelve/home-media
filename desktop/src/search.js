@@ -1,6 +1,7 @@
 // search.js - Search.
 
 async function renderSearch(q, category, sub) {
+  const gen = viewGen;
   stopPlayPoll();
   hideHero();
   if (!category) {
@@ -25,6 +26,7 @@ async function renderSearch(q, category, sub) {
   const key = "search:" + q;
   let res = cacheGet(key);
   if (!res) { res = await api(`/tmdb/search?q=${encodeURIComponent(q)}`); cacheSet(key, res); }
+  if (gen !== viewGen) return;
   renderSearchGrid(q, res, category, sub);
 }
 

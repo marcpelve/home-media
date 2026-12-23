@@ -47,15 +47,17 @@ def stamping():
         (desk / "src-tauri" / "tauri.conf.json").write_text('{"version": "9.8.7"}')
         (desk / "package.json").write_text('{"type": "module"}')
         (repo / ".gitignore").write_text("dist/\nresources/\n")
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "GITHUB_"))}
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "GITHUB_", "DRIVE_"))}
 
         def git(*args):
             return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=repo,
                                   env=env, check=True, capture_output=True, text=True).stdout.strip()
 
+        output = []
+
         def build(**extra):
-            subprocess.run(["node", "scripts/build.cjs"], cwd=desk, env=dict(env, **extra),
-                           check=True, capture_output=True, text=True)
+            output.append(subprocess.run(["node", "scripts/build.cjs"], cwd=desk, env=dict(env, **extra),
+                                         check=True, capture_output=True, text=True).stdout)
             html = (desk / "dist" / "index.html").read_text(encoding="utf-8")
             tag = re.search(r'<meta name="hm-build" content="([^"]*)" />', html)
             return json.loads(unescape(tag.group(1))) if tag else None
@@ -80,6 +82,18 @@ def stamping():
         check("a detached checkout finds its branch", got["branch"] == "v0.4.5/round-1", got)
         check("the staged backend has the same stamp",
               json.loads((staged / "build.json").read_text()) == got)
+
+        # The Google client for Drive sign-in, from the environment (v0.4.5).
+        client = staged / "drive-client.json"
+        check("no Drive client without the variables", not client.exists())
+        build(DRIVE_CLIENT_ID=" the-id\n", DRIVE_CLIENT_SECRET="the-secret\n")
+        check("the Drive client goes next to the backend", client.exists() and json.loads(client.read_text())
+              == {"client_id": "the-id", "client_secret": "the-secret"})
+        check("its values aren't printed or in the page",
+              "built in" in output[-1] and "the-id" not in output[-1] and "the-secret" not in output[-1]
+              and "the-secret" not in (desk / "dist" / "index.html").read_text(encoding="utf-8"))
+        build(DRIVE_CLIENT_ID="the-id")
+        check("a later build without it removes it", not client.exists())
 
         got = build(GITHUB_REF_TYPE="tag")
         check("built from a tag: a release, no branch",

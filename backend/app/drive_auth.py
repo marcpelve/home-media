@@ -8,6 +8,8 @@ in the settings table, never in logs.
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import logging
 import secrets
 import sqlite3
@@ -16,6 +18,7 @@ from urllib.parse import urlencode
 
 import httpx
 
+from app import drive_client
 from app.storage import StorageBackend, create_backend
 
 log = logging.getLogger("app.drive_auth")
@@ -89,6 +92,13 @@ def start_connect(db_path: str, client_id: str, client_secret: str) -> dict:
     """Begin the browser OAuth flow; return the authorization URL to open."""
     state = secrets.token_urlsafe(16)
     _set_setting(db_path, "drive_oauth_state", state)
+    # PKCE: the code Google sends back only works with this verifier, which
+    # stays on this PC. The client's secret can't protect it: it ships with
+    # the app (drive_client.py).
+    verifier = secrets.token_urlsafe(48)
+    _set_setting(db_path, "drive_oauth_verifier", verifier)
+    challenge = base64.urlsafe_b64encode(
+        hashlib.sha256(verifier.encode("ascii")).digest()).rstrip(b"=").decode("ascii")
     params = {
         "client_id": client_id,
         "redirect_uri": REDIRECT_URI,
@@ -99,6 +109,8 @@ def start_connect(db_path: str, client_id: str, client_secret: str) -> dict:
         "access_type": "offline",
         "prompt": "consent",
         "state": state,
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
     }
     url = f"{AUTH_URL}?{urlencode(params)}"
     return {"authorization_url": url, "redirect_uri": REDIRECT_URI}
@@ -120,6 +132,7 @@ def complete_connect(
 
     tokens = _token_request(client, {
         "code": code,
+        "code_verifier": _get_setting(db_path, "drive_oauth_verifier") or "",
         "client_id": client_id,
         "client_secret": client_secret,
         "redirect_uri": REDIRECT_URI,
@@ -128,6 +141,7 @@ def complete_connect(
     _store_tokens(db_path, tokens)
     # Clear the one-time state so a replay of the callback is rejected.
     _set_setting(db_path, "drive_oauth_state", "")
+    _set_setting(db_path, "drive_oauth_verifier", "")
     # Bootstrap the sync root folder (idempotent). Without a usable root the
     # connection is useless, so roll the tokens back on failure.
     try:
@@ -284,10 +298,10 @@ def get_valid_access_token(
 
     # Need a refresh: requires a stored refresh token + client credentials.
     refresh = _get_setting(db_path, "drive_refresh_token")
-    client_id = _get_setting(db_path, "drive_client_id")
-    client_secret = _get_setting(db_path, "drive_client_secret")
-    if not (refresh and client_id and client_secret):
+    creds = drive_client.credentials(db_path)
+    if not (refresh and creds):
         return None
+    client_id, client_secret = creds
 
     tokens = _token_request(client, {
         "client_id": client_id,

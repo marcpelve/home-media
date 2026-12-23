@@ -247,8 +247,9 @@ for the hm-test cleanup in step 5.
 - Google Drive: the app asks only for `drive.file` (drive_auth.DRIVE_SCOPE),
   so it sees only files its own OAuth client created. Don't widen the
   scope (full Drive is restricted and needs Google's verification), and
-  don't change the OAuth client (a new one can't see the HomeMedia
-  folder). Drive reads allow 15 s and retry once (storage.DRIVE_TIMEOUT);
+  don't change the OAuth client, neither the one built into releases from
+  the DRIVE_CLIENT_* secrets nor one a PC has stored (a new one can't see
+  the HomeMedia folder). Never print either value. Drive reads allow 15 s and retry once (storage.DRIVE_TIMEOUT);
   writes are never retried.
 - Anime = Animation (genre 16) + Japanese (original language ja or origin
   country JP), in one place per side: `seasons.is_anime` (backend) and

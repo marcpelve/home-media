@@ -718,6 +718,25 @@ responsive on low-end hardware (the HTPC). Every item is judged against that.
   (`app/build_info.py`), logs it and returns it from `/health`; About shows
   the app's and warns when the two differ (the app reuses a running backend
   and never stops one it didn't start).
+- Code review fixes (v0.4.5, 2026-12-23):
+  - `torbox.pick_file`: a pack with several videos and none that can be told
+    to be the episode gives no file, for every show (it played the largest).
+    It also reads "S01E01E02", "102", "Episode 2", "02 - Title"; the loose
+    styles count only when exactly one file has them.
+  - `library.upsert_title` stamps updated_at only when something changed, and
+    the full sync pushes only titles with watch rows, a hidden_at or a season
+    layout. Docs already on Drive for browsed titles are left there.
+  - Torbox's cached check: a failed batch costs one request (10 s at most),
+    and a "cached" answer is asked again after a week (`CACHED_TTL_H`).
+    Play and season downloads try cached sources first (`playOrder`).
+  - TMDB unreachable: an expired answer is used instead of failing, and for a
+    minute without asking again. `prune_cache` runs at start.
+  - Frontend: a screen that waits for data checks `viewGen` before drawing.
+- Drive sign-in without typing credentials (v0.4.5, `app/drive_client.py`):
+  release.yml passes the DRIVE_CLIENT_ID / DRIVE_CLIENT_SECRET secrets to
+  build.cjs, which writes drive-client.json next to home-media.exe. A client
+  saved in Settings wins over it; with neither, Settings asks for one. The
+  sign-in uses PKCE.
 - Settings: five categories (Playback, Language, Accounts, Storage, About),
   a rail + pane, only the open category loads. Settings stay per PC (no Drive
   sync of settings in 0.3.0).

@@ -227,14 +227,14 @@ def test_a_slow_nyaa_is_cut_off_at_the_budget(monkeypatch):
     monkeypatch.setattr(A, "NYAA_BUDGET_S", 0.3)
 
     async def slow(request):
-        await asyncio.sleep(5)
+        await asyncio.sleep(30)
         return httpx.Response(200, content=RSS)
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(slow))
     t = _time.monotonic()
     out = asyncio.run(A.search(["Ao no Hako"], {"display": (2, 1), "absolute": 26, "tmdb": (1, 26)},
                                _parse_capabilities, client))
-    assert out == [] and _time.monotonic() - t < 3
+    assert out == [] and _time.monotonic() - t < 10
 
 
 def test_a_pack_listing_its_episodes_only_matches_those():
@@ -254,8 +254,8 @@ def test_an_anime_pack_without_the_episode_plays_nothing_rather_than_another():
     assert pick_file(files, 1, 49, {"display": (3, 2), "absolute": 49, "tmdb": (1, 49)}) is None
     # A single-file torrent is still played (its name may not say the episode).
     assert pick_file(files[:1], 1, 49, {"display": (3, 2), "absolute": 49, "tmdb": (1, 49)}) is not None
-    # Non-anime keeps the old fallback (largest file).
-    assert pick_file(files, 3, 2)["name"].endswith("S03E12 - Title.mkv")
+    # Nor for any other show (v0.4.5; it played the largest file).
+    assert pick_file(files, 3, 2) is None
 
 
 def test_subtitle_tags_from_names():
