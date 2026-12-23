@@ -711,32 +711,6 @@ responsive on low-end hardware (the HTPC). Every item is judged against that.
   2026".
 - Progress tracking moves to the backend; the watched threshold stays 90%
   (modern film credits are ~5% of runtime, TV credits shorter).
-- Build stamp (v0.4.5): `desktop/scripts/build-info.cjs`, run by `npm run
-  build` in every build, writes version, release/test, branch, commit and
-  time into dist/index.html (`<meta name="hm-build">`) and next to the staged
-  home-media.exe (`build.json`). The backend reads it once at start
-  (`app/build_info.py`), logs it and returns it from `/health`; About shows
-  the app's and warns when the two differ (the app reuses a running backend
-  and never stops one it didn't start).
-- Code review fixes (v0.4.5, 2026-12-23):
-  - `torbox.pick_file`: a pack with several videos and none that can be told
-    to be the episode gives no file, for every show (it played the largest).
-    It also reads "S01E01E02", "102", "Episode 2", "02 - Title"; the loose
-    styles count only when exactly one file has them.
-  - `library.upsert_title` stamps updated_at only when something changed, and
-    the full sync pushes only titles with watch rows, a hidden_at or a season
-    layout. Docs already on Drive for browsed titles are left there.
-  - Torbox's cached check: a failed batch costs one request (10 s at most),
-    and a "cached" answer is asked again after a week (`CACHED_TTL_H`).
-    Play and season downloads try cached sources first (`playOrder`).
-  - TMDB unreachable: an expired answer is used instead of failing, and for a
-    minute without asking again. `prune_cache` runs at start.
-  - Frontend: a screen that waits for data checks `viewGen` before drawing.
-- Drive sign-in without typing credentials (v0.4.5, `app/drive_client.py`):
-  release.yml passes the DRIVE_CLIENT_ID / DRIVE_CLIENT_SECRET secrets to
-  build.cjs, which writes drive-client.json next to home-media.exe. A client
-  saved in Settings wins over it; with neither, Settings asks for one. The
-  sign-in uses PKCE.
 - Settings: five categories (Playback, Language, Accounts, Storage, About),
   a rail + pane, only the open category loads. Settings stay per PC (no Drive
   sync of settings in 0.3.0).
@@ -1056,3 +1030,36 @@ As built (released 2026-12-19, tag v0.4.3 on 9c3e8f2; PRs #41-#43):
     response, so the scrape cache doesn't depend on it; the frontend drops
     its kept lists when a setting is saved.
   - Measurements: docs/playback-smoothness.md, "HDR on an SDR screen".
+
+## 21. v0.4.5 (released 2026-12-23)
+
+Tag v0.4.5 on e94e02c; PRs #48-#52. v0.4.4 (PRs #46-#47) is under S20.
+- **Tests on GitHub** (`.github/workflows/tests.yml`): every push except
+  `.md`-only ones; the backend on Windows, the browser tests on Linux.
+- **main.js split** into one file per area (AGENTS.md, "Layout").
+- Build stamp (v0.4.5): `desktop/scripts/build-info.cjs`, run by `npm run
+  build` in every build, writes version, release/test, branch, commit and
+  time into dist/index.html (`<meta name="hm-build">`) and next to the staged
+  home-media.exe (`build.json`). The backend reads it once at start
+  (`app/build_info.py`), logs it and returns it from `/health`; About shows
+  the app's and warns when the two differ (the app reuses a running backend
+  and never stops one it didn't start).
+- Code review fixes (v0.4.5, 2026-12-23):
+  - `torbox.pick_file`: a pack with several videos and none that can be told
+    to be the episode gives no file, for every show (it played the largest).
+    It also reads "S01E01E02", "102", "Episode 2", "02 - Title"; the loose
+    styles count only when exactly one file has them.
+  - `library.upsert_title` stamps updated_at only when something changed, and
+    the full sync pushes only titles with watch rows, a hidden_at or a season
+    layout. Docs already on Drive for browsed titles are left there.
+  - Torbox's cached check: a failed batch costs one request (10 s at most),
+    and a "cached" answer is asked again after a week (`CACHED_TTL_H`).
+    Play and season downloads try cached sources first (`playOrder`).
+  - TMDB unreachable: an expired answer is used instead of failing, and for a
+    minute without asking again. `prune_cache` runs at start.
+  - Frontend: a screen that waits for data checks `viewGen` before drawing.
+- Drive sign-in without typing credentials (v0.4.5, `app/drive_client.py`):
+  release.yml passes the DRIVE_CLIENT_ID / DRIVE_CLIENT_SECRET secrets to
+  build.cjs, which writes drive-client.json next to home-media.exe. A client
+  saved in Settings wins over it; with neither, Settings asks for one. The
+  sign-in uses PKCE.

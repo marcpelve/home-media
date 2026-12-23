@@ -1011,6 +1011,12 @@ Full design: PLAN.md. This file tracks multi-session progress.
 - (2026-12-23) Release prep v0.4.5 (branch release/v0.4.5): version bumped
   in the five files. Needs the DRIVE_CLIENT_ID and DRIVE_CLIENT_SECRET
   repository secrets before the tag.
+- (2026-12-23) v0.4.5 released by CI (tag on e94e02c, PRs #48-#52):
+  published, workflow green, latest.json 0.4.5, signature valid, url
+  downloads (206). The installer was unpacked: it has the same Google client
+  the dev PC's test build had, and build.json says 0.4.5 release e94e02c.
+- (2026-12-23) Docs after the release: docs/review-2026-12-23-v0.4.5.md,
+  HANDOFF, PROGRESS, AGENTS, PLAN S21.
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 
@@ -1257,6 +1263,13 @@ Resolved since the prior handoff:
   into 0.4.5, ahead of 0.5.0, so play next is built with tests on every
   push. 0.6.0 is repurposed for UI/UX improvements; the user gives the
   details later. This replaces the 0.6.0 entry of 2026-12-09.
+- (2026-12-23) The Google client ships with the app, from repository secrets,
+  instead of being typed in on each install. It's a "Desktop app" client,
+  which Google treats as public. The secret still stays out of the public
+  repo and out of chats: bots pick such things up, and Google could disable
+  the client, which would stop sync on every PC.
+- (2026-12-23) 0.6.0 is UI/UX improvements; the refactor planned for it is
+  in 0.4.5.
 
 ## Already tried / didn't work
 - Delegating P0a to opencode: it wrote all files and passed 3 tests, but wedged
