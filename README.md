@@ -38,8 +38,9 @@ bar, and Home's recommendations don't use Trakt (below).
 The last two rows on Home are built from what you've watched here (synced
 between your PCs), using TMDB's "people who liked this also liked" lists:
 
-- **Recommended for You** mixes the recommendations for your last 10 or so
-  titles; a title several of them point to comes first.
+- **Recommended for You** mixes the recommendations for the last 10 titles
+  you watched **in the tab you're on**; a title several of them point to
+  comes first. A tab needs two watched titles to have this row.
 - **Because You Watched <title>** (the very last row) is for the title you
   watched most recently **in the tab you're on**: the last movie on Movies,
   the last show on TV, the last anime on Anime (and the last anime show or
@@ -191,6 +192,9 @@ before the film starts (a moment of black), and if frames still keep
 coming late, it switches that film to a simpler frame timing. Colours are
 a little less accurate. Dolby Vision files with no HDR10 layer (profile 5)
 always use Best quality: the lighter converter shows them green or purple.
+So with Low spec on and the screen staying in SDR, releases that look like
+Dolby Vision only (going by their name) go to the bottom of the source list
+and Play picks them last. You can still choose one yourself.
 The setting is per PC.
 
 **Now Playing** closes by itself when the episode ends. Your position is

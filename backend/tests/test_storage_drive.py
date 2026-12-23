@@ -44,6 +44,7 @@ class InMemoryDrive:
         self.post_count = 0
         self.put_count = 0
         self.requests: list[tuple[str, str]] = []  # (method, raw path)
+        self.unlisted: set[str] = set()  # files the listing doesn't show yet
         # The root must contain both type subfolders.
         for fid, name in ((FOLDER_MOVIES, "movies"), (FOLDER_SHOWS, "shows")):
             self.files[fid] = {"name": name, "mimeType": FOLDER_MIME,
@@ -60,12 +61,14 @@ class InMemoryDrive:
         self._seq += 1
         return f"file-{self._seq}"
 
-    def _session(self, fid: str) -> httpx.Response:
-        """Open a resumable session, mirroring Drive's Location header."""
+    def _session(self, fid: str, fields: str = "") -> httpx.Response:
+        """Open a resumable session, mirroring Drive's Location header. The
+        fields asked for here are what the finished upload answers with."""
         return httpx.Response(
             200, json={"id": fid, "name": self.files[fid]["name"]},
             headers={"Location": f"{UPLOAD_BASE_URL}/files"
-                     f"?uploadType=resumable&upload_id={fid}"})
+                     f"?uploadType=resumable&upload_id={fid}"
+                     + (f"&fields={fields}" if fields else "")})
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         # The whole handler runs under the lock: every branch reads and
@@ -112,7 +115,7 @@ class InMemoryDrive:
             files = [{"id": fid, "name": f["name"],
                       **({"modifiedTime": f["modifiedTime"]} if want_mtime else {})}
                      for fid, f in self.files.items()
-                     if f["parent"] == parent
+                     if f["parent"] == parent and fid not in self.unlisted
                      and f["mimeType"] == "application/json"]
             return httpx.Response(200, json={"files": files})
 
@@ -133,7 +136,7 @@ class InMemoryDrive:
                                "content": b"",
                                "modifiedTime": self._mtime()}
             self.post_count += 1
-            return self._session(fid)
+            return self._session(fid, params.get("fields", ""))
 
         if method == "PUT" and path == "/files" and "upload_id" in params:
             # Complete the upload: raw media body.
@@ -143,8 +146,9 @@ class InMemoryDrive:
             self.files[fid]["content"] = request.content
             self.files[fid]["modifiedTime"] = self._mtime()
             self.put_count += 1
-            return httpx.Response(200, json={"id": fid,
-                                             "name": self.files[fid]["name"]})
+            fields = params.get("fields", "id,name").split(",")
+            return httpx.Response(200, json={
+                k: v for k, v in dict(self.files[fid], id=fid).items() if k in fields})
 
         if method == "DELETE" and path.startswith("/files/"):
             fid = path.rsplit("/", 1)[1]

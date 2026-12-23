@@ -823,24 +823,25 @@ function continueItems(watch) {
 // recommendations for what was watched here. "Because You Watched" is the
 // very last row. Items are TMDB list results, so normTmdb types them and
 // tags anime; opts.recs marks them for the Anime tab.
-// There's one "Because You Watched" per tab (recs.because[tabKey], from the
-// title last watched in that tab); opts.because says which, and
-// renderHomeRows draws only the open tab's.
+// Both come per tab (recs.for_you[tabKey], recs.because[tabKey]), made from
+// what was watched in that tab; opts.recsTab says which, and renderHomeRows
+// draws only the open tab's.
 function recommendationRows(recs) {
   const items = (list) => (list || [])
     .filter((it) => it.media_type === "movie" || it.media_type === "tv")
     .map((it) => normTmdb(it, it.media_type))
     .filter((it) => it.poster_path);
-  const out = [["Recommended for You", items(recs.for_you), { recs: true }]];
+  const out = Object.entries(recs.for_you || {}).map(([cat, list]) =>
+    ["Recommended for You", items(list), { recs: true, recsTab: cat }]);
   for (const [cat, b] of Object.entries(recs.because || {})) {
     if (!b || !b.seed) continue;
     const name = b.seed.title ? "Because You Watched " + b.seed.title : "Because You Watched";
-    out.push([name, items(b.items), { recs: true, because: cat }]);
+    out.push([name, items(b.items), { recs: true, recsTab: cat }]);
   }
   return out;
 }
 
-// The recs.because key for a tab: "movie", "tv", "all", "anime", or
+// The recs.for_you / recs.because key for a tab: "movie", "tv", "all", "anime", or
 // "anime:tv" / "anime:movie" under Anime's Shows / Movies.
 function recsTabKey(category, sub) {
   if (category === "anime") return sub && sub !== "all" ? "anime:" + sub : "anime";
@@ -932,7 +933,7 @@ function renderHomeRows(rows, category, allRejected, sub) {
   let rendered = 0;
   const recsKey = recsTabKey(category, sub);
   for (const [title, items, opts] of shown) {
-    if (opts && opts.because && opts.because !== recsKey) continue;
+    if (opts && opts.recsTab && opts.recsTab !== recsKey) continue;
     const row = makeRow(title, filterByCat(items, category, sub), opts);
     if (row) { app.appendChild(row); rendered++; }
   }
@@ -3168,10 +3169,15 @@ function settingsKeydown(e) {
   if (k === "Enter" || k === " ") { e.stopPropagation(); return; } // the button's own click
 }
 
-// PUT one or more settings; returns the refreshed settings view.
-function putSettings(body) {
-  return api("/settings", { method: "PUT", headers: { "Content-Type": "application/json" },
-                            body: JSON.stringify(body) });
+// PUT one or more settings; returns the refreshed settings view. Kept source
+// lists are dropped: the language and HDR settings change their order (the
+// backend keeps the scrape, so asking again is quick).
+async function putSettings(body) {
+  const view = await api("/settings", { method: "PUT", headers: { "Content-Type": "application/json" },
+                                        body: JSON.stringify(body) });
+  abortStalePrefetch(null);
+  sourceCache.clear();
+  return view;
 }
 
 // A row of buttons for one choice setting, like the fullscreen modes:
@@ -3356,7 +3362,7 @@ async function loadHdrPanel() {
   sdr.appendChild(el("p", "muted",
     "When an HDR video plays on a screen left in SDR, the player converts it. " +
     "Low spec uses a lighter converter, for a PC where HDR videos stutter and SDR ones don't. " +
-    "Colours are a little less accurate. Dolby Vision files without an HDR10 layer always use Best quality."));
+    "Colours are a little less accurate. Dolby Vision files without an HDR10 layer can't use it, so Play picks those last."));
   panel.appendChild(sdr);
   panel.appendChild(msg);
 }

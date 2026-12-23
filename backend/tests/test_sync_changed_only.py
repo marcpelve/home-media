@@ -16,7 +16,7 @@ import httpx
 
 from app.db import init_db
 from app.storage import DriveBackend
-from app.sync import sync_all_cloud
+from app.sync import push_title, sync_all_cloud
 from tests.test_storage_drive import (BASE_URL, ROOT, TOKEN, UPLOAD_BASE_URL,
                                       InMemoryDrive)
 from tests.test_sync_cloud import _add_title, _add_watch
@@ -114,9 +114,10 @@ def test_a_title_changed_here_is_pushed_without_downloading_it(tmp_path):
     # PC A gets it.
     _sync(drv, a)
     assert _position(a, 79744, 7, 3) == 1_500_000
-    # Our own push made a new file: it's read once, then skipped again.
-    assert _sync(drv, b)[1] == 1
-    assert _sync(drv, b)[1] == 0
+    # Our own push made a new file; its version was recorded, so it isn't
+    # downloaded (it was read once more before v0.4.4).
+    result, downloads = _sync(drv, b)
+    assert downloads == 0 and result["skipped"] == 3
 
 
 def test_a_different_folder_reads_everything_again(tmp_path):
@@ -154,3 +155,60 @@ def test_a_doc_that_failed_to_merge_is_read_again(tmp_path, monkeypatch):
     second, downloads = _sync(drv, b)
     assert downloads == 1
     assert _position(b, 372058) == 3_000_000
+
+
+# --- our own pushes aren't downloaded again (v0.4.4) --------------------------
+
+def test_the_30s_push_isnt_downloaded_by_the_next_sync(tmp_path):
+    """backend.log 2026-12-19: an episode ended, the pusher wrote its title,
+    and the next sync downloaded it again."""
+    drv, a, b = _two_pcs(tmp_path)
+    _set_position(b, 209867, 1_300_000, "2026-12-02 09:00:00")
+    assert push_title(_backend(drv), b, "tv:209867") is True
+    result, downloads = _sync(drv, b)
+    assert downloads == 0
+    assert result["pushed"] == 0 and result["skipped"] == 3
+
+
+def test_the_other_pcs_change_after_our_push_is_still_read(tmp_path):
+    drv, a, b = _two_pcs(tmp_path)
+    _set_position(b, 209867, 1_300_000, "2026-12-02 09:00:00")
+    push_title(_backend(drv), b, "tv:209867")
+    _sync(drv, a)
+    _set_position(a, 209867, 1_400_000, "2026-12-02 10:00:00")
+    push_title(_backend(drv), a, "tv:209867")
+    result, downloads = _sync(drv, b)
+    assert downloads == 1 and result["read"] == 1
+    assert _position(b, 209867, 1, 5) == 1_400_000
+
+
+def test_a_change_here_after_our_push_is_still_pushed(tmp_path):
+    drv, a, b = _two_pcs(tmp_path)
+    _set_position(b, 209867, 1_300_000, "2026-12-02 09:00:00")
+    push_title(_backend(drv), b, "tv:209867")
+    _set_position(b, 209867, 1_350_000, "2026-12-02 09:05:00")
+    assert _sync(drv, b)[0]["pushed"] == 1
+    _sync(drv, a)
+    assert _position(a, 209867, 1, 5) == 1_350_000
+
+
+def test_a_push_without_a_version_in_the_answer_is_read_once(tmp_path, monkeypatch):
+    drv, a, b = _two_pcs(tmp_path)
+    real = DriveBackend._resumable_create
+    monkeypatch.setattr(DriveBackend, "_resumable_create",
+                        lambda self, meta, content: {"id": real(self, meta, content)["id"]})
+    _set_position(b, 209867, 1_300_000, "2026-12-02 09:00:00")
+    assert push_title(_backend(drv), b, "tv:209867") is True
+    assert _sync(drv, b)[1] == 1
+    assert _sync(drv, b)[1] == 0
+
+
+def test_a_push_succeeds_when_its_version_cant_be_recorded(tmp_path):
+    drv, a, b = _two_pcs(tmp_path)
+    conn = sqlite3.connect(str(b))
+    conn.execute("DROP TABLE remote_seen")
+    conn.commit()
+    conn.close()
+    _set_position(b, 209867, 1_300_000, "2026-12-02 09:00:00")
+    assert push_title(_backend(drv), b, "tv:209867") is True
+    assert _sync(drv, b)[0]["error"] is None

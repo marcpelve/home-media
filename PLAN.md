@@ -938,25 +938,26 @@ v0.4.2 (PRs #37-#39; design and record: docs/plan-v0.4.2.md), as built:
 
 As built (released 2026-12-19, tag v0.4.3 on 9c3e8f2; PRs #41-#43):
 - **Recommendations from TMDB** (`app/recommendations.py`,
-  `GET /tmdb/recommendations` -> `{for_you: [...], because: {cat: {seed:
-  {id, type, title}, items: [...]}}}`, `because` empty when nothing's been
-  watched):
-  - Seeds: the last `FOR_YOU_SEEDS` (10) titles watched, one per (id,
-    type), by `completed_at`, else `updated_at` (rows with no progress and
+  `GET /tmdb/recommendations` -> `{for_you: {cat: [...]}, because: {cat:
+  {seed: {id, type, title}, items: [...]}}}`, both empty when nothing's been
+  watched; `for_you` was one list for all tabs before v0.4.4):
+  - Seeds: per tab, the last `FOR_YOU_SEEDS` (10) titles watched that show
+    under it, one per (id, type), by `completed_at`, else `updated_at` (rows with no progress and
     not completed don't count).
   - `TmdbClient.recommendations(id, type)`: TMDB
     `/{type}/{id}/recommendations`, cached `TTL_RECOMMENDATIONS` (1 day),
     items with `media_type`.
   - For You: merged, ranked by how many seeds recommend a title, then
-    average position, then popularity (`FOR_YOU_MAX` 20). Empty with only
-    one seed.
+    average position, then popularity (`FOR_YOU_MAX` 20), kept to the tab.
+    No row for a tab with only one seed. Up to `LOOKUPS_AT_ONCE` (8) TMDB
+    requests at once, `MAX_DETAIL_LOOKUPS` (40) detail lookups per request.
   - Because You Watched, one per tab (`CATS`: all, movie, tv, anime,
     anime:tv, anime:movie): the seed is the newest title that shows under
     that tab (`cats_of`; anime from the cached TMDB details, a title with
     none looked up once). Its picks are kept to the tab (`in_cat`,
     `rec_is_anime` on TMDB's genre_ids / language), minus that tab's For
     You picks, unless fewer than `BECAUSE_MIN_ITEMS` (4) would remain. The
-    frontend draws only the open tab's (`recsTabKey`, `opts.because`).
+    frontend draws only the open tab's (`recsTabKey`, `opts.recsTab`).
     Round 1 testing: one row from the very last title left Movies and TV
     empty after an anime. For You is still one list (review 2026-12-19 §1).
   - Both skip titles with any watch_progress row or in continue_hidden. One
@@ -980,7 +981,18 @@ As built (released 2026-12-19, tag v0.4.3 on 9c3e8f2; PRs #41-#43):
   data_ts)` with `scope = "drive:<root folder id>"` (rows of other scopes
   are dropped). `_pull` skips a doc whose version was already merged; its
   stored data_ts stands in for the push check. A version is recorded only
-  after a merge without error. Sync log lines add ", N read, M unchanged".
+  after a merge without error, or after our own push (`sync._write_doc`,
+  v0.4.4: `write_title` returns the new version from the upload's answer),
+  so a push isn't downloaded again. Sync log lines add ", N read, M unchanged".
+- **Pushes don't lose the other PC's changes** (v0.4.4, `sync._write_doc`):
+  when Drive's version of the title isn't the one this PC last merged, the
+  push merges it first and builds the doc again. `write_title(replaces=)`
+  deletes only the files whose content is in the new doc: the listed ones
+  that were merged, and the last one this PC wrote (Drive's listing can lag).
+- **More than one doc for a title** (found on the user's Drive 2026-12-23):
+  `_list_subfolder` keeps every copy, a version covers all of them,
+  `read_copies` reads them all, and the full sync merges them and writes one
+  doc back (`duplicates()`, logged).
 - **Host check:** `main.reject_foreign_hosts` answers only Host
   127.0.0.1, localhost or [::1] (400 otherwise, logged); `ALLOWED_HOSTS`.
 - **Library:** `library._cached_details` reads `movie/{id}` / `tv/{id}`
@@ -1010,4 +1022,9 @@ As built (released 2026-12-19, tag v0.4.3 on 9c3e8f2; PRs #41-#43):
     frames show in `BAD_POLLS` (5) of the last `WINDOW_POLLS` (8) polls
     and total `MIN_LATE` (15)+. The first `GRACE_S` (15 s), pauses, and
     `SETTLE_S` (5 s) after an unpause or a seek don't count.
+  - Dolby Vision-only releases (`coco_driver.is_dv_only`, by name) rank
+    last, below 1080p, when low spec is on and `HdrSwitcher.stays_sdr` for
+    the app's monitor (`dv_only_last`, v0.4.4). Applied per /sources
+    response, so the scrape cache doesn't depend on it; the frontend drops
+    its kept lists when a setting is saved.
   - Measurements: docs/playback-smoothness.md, "HDR on an SDR screen".

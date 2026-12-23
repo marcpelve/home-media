@@ -138,7 +138,7 @@ CREATE TABLE IF NOT EXISTS season_layout (
 );
 
 -- The version (file id + modifiedTime) and data timestamp of each remote
--- doc this PC last read and merged, per storage location (v0.4.3). A doc
+-- doc this PC last read and merged, or wrote itself (v0.4.4), per storage location (v0.4.3). A doc
 -- whose version is unchanged isn't downloaded again (sync._pull); the
 -- stored data_ts stands in for it when deciding whether to push. A
 -- different location (a new HomeMedia folder) has no rows, so everything

@@ -25,7 +25,9 @@ sync, so the dev PC keeps gpu-next).
 
 Not for Dolby Vision without an HDR10/HLG base layer (profile 5, and
 profile 10 whose base can't be told apart here): vo=gpu doesn't do Dolby
-Vision's reshaping and shows those green/purple. Those keep gpu-next.
+Vision's reshaping and shows those green/purple. Those keep gpu-next, and
+still stutter on a slow PC, so the source list puts them last instead
+(dv_only_last, v0.4.4) and Play picks something else.
 
 mpv only reads these settings for the file being played; MpvClient restarts
 mpv before the next /play (mark_needs_fresh_start), so nothing carries over
@@ -37,6 +39,7 @@ import logging
 import sqlite3
 import time
 
+from app.display import app_monitor
 from app.hdr import HDR_TRANSFERS
 
 log = logging.getLogger("app.hdr")
@@ -60,6 +63,15 @@ def enabled(db_path) -> bool:
         return False
     finally:
         conn.close()
+
+
+def dv_only_last(db_path, hdr) -> bool:
+    """Whether the source list should put Dolby Vision-only releases last
+    (coco_driver.rank_sources): Low spec is chosen and the app's screen
+    would stay SDR. On a screen that shows HDR they play as before."""
+    if not enabled(db_path):
+        return False
+    return hdr is None or hdr.stays_sdr(app_monitor()[1])
 
 
 def _dv_profile(client) -> int | None:

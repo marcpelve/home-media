@@ -53,6 +53,7 @@ BETTER_CALL_SAUL = tv(60059, "Better Call Saul", [80, 18])
 DEMON_SLAYER = tv(85937, "Demon Slayer: Kimetsu no Yaiba", [16, 10759, 10765], "ja", "JP")
 WEATHERING = movie(568160, "Weathering with You", [16, 10749, 14], "ja")
 DUNE2 = movie(693134, "Dune: Part Two", [878, 12])
+ARRIVAL = movie(329865, "Arrival", [18, 878])
 NINE_ONE_ONE = tv(75219, "9-1-1", [18, 80])
 CHICAGO_PD = tv(58841, "Chicago P.D.", [80, 18])
 FRIEREN = tv(209867, "Frieren: Beyond Journey's End", [16, 10759, 10765], "ja", "JP")
@@ -61,7 +62,15 @@ ROOKIE = {"id": 79744, "type": "tv", "title": "The Rookie"}
 YOUR_NAME = {"id": 372058, "type": "movie", "title": "Your Name."}
 INCEPTION = {"id": 27205, "type": "movie", "title": "Inception"}
 RECS = {
-    "for_you": [BETTER_CALL_SAUL, DEMON_SLAYER, WEATHERING, DUNE2],
+    # Also one per tab. Movies has a pick All doesn't show; only one anime
+    # movie watched, so Anime > Movies has none.
+    "for_you": {
+        "all": [BETTER_CALL_SAUL, DEMON_SLAYER, WEATHERING, DUNE2],
+        "tv": [BETTER_CALL_SAUL],
+        "movie": [DUNE2, ARRIVAL],
+        "anime": [DEMON_SLAYER, WEATHERING],
+        "anime:tv": [DEMON_SLAYER],
+    },
     # One row per tab, as the backend builds them: each from the title last
     # watched in that tab, its picks kept to the tab. No anime show watched,
     # so Anime > Shows has none.
@@ -182,7 +191,7 @@ def main():
 
         click_tab(page, "main", "Movies")
         check("Movies: the last movie's row (not the show watched last)",
-              last_two(page) == [["Recommended for You", ["movie:693134"]],
+              last_two(page) == [["Recommended for You", ["movie:693134", "movie:329865"]],
                                  ["Because You Watched Inception", ["movie:693134"]]],
               last_two(page))
         check("Movies: one Because row", because_rows() == ["Because You Watched Inception"],
@@ -199,8 +208,9 @@ def main():
         click_tab(page, "sub", "Movies")
         r = rows(page)
         check("Anime > Movies: the anime movie's row",
-              r[-2:] == [["Recommended for You", ["movie:568160"]],
-                         ["Because You Watched Your Name.", ["movie:568160"]]], r)
+              r[-1] == ["Because You Watched Your Name.", ["movie:568160"]], r)
+        check("Anime > Movies: one title watched, no For You row",
+              not [t for t, _ in r if t == "Recommended for You"], r)
         click_tab(page, "sub", "Shows")
         r = rows(page)
         check("Anime > Shows: no anime show watched, no Because row",
@@ -209,7 +219,7 @@ def main():
         # Nothing watched yet: no Because row; an empty For You isn't drawn.
         click_tab(page, "sub", "All")
         click_tab(page, "main", "All")
-        fake.recs = {"for_you": [], "because": {}}
+        fake.recs = {"for_you": {}, "because": {}}
         open_home(page)
         r = rows(page)
         check("nothing watched: no recommendation rows", [t for t, _ in r] == ["Popular"], r)

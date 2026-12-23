@@ -3,10 +3,15 @@
 They replace Trakt's recommendations, which only knew the history from
 before sync moved to Drive. Used by GET /tmdb/recommendations:
 
+Both are made per tab (CATS), from what was watched in that tab. One list
+filtered by tab left tabs almost empty: with 7 shows, 2 movies and 1 anime
+watched last, 18 of 20 "Recommended for You" picks were shows (review
+2026-12-19).
+
 - "Recommended for You": TMDB's recommendations for the last
-  FOR_YOU_SEEDS titles watched, merged; a title several of them recommend
-  ranks first.
-- "Because You Watched <title>": one per tab (CATS), from the title last
+  FOR_YOU_SEEDS titles watched in the tab, merged and kept to the tab; a
+  title several of them recommend ranks first.
+- "Because You Watched <title>": one per tab, from the title last
   watched in that tab: the last movie for Movies, the last show for TV, the
   last anime for Anime (and its Shows / Movies), the last of anything for
   All. Its picks are kept to the tab, minus what "Recommended for You"
@@ -36,7 +41,13 @@ BECAUSE_MAX = 20
 # Below this, "Because You Watched" may repeat "Recommended for You" picks
 # rather than show an almost empty row.
 BECAUSE_MIN_ITEMS = 4
-# The tabs a "Because You Watched" row is made for, as the frontend names
+# Home waits for these rows, so TMDB is asked for several titles at once.
+LOOKUPS_AT_ONCE = 8
+# Watched titles with no cached details, looked up per request to learn
+# whether they're anime. Only a big import has more; the next requests get
+# the rest, since every answer is cached.
+MAX_DETAIL_LOOKUPS = 40
+# The tabs the rows are made for, as the frontend names
 # them: CAT_TABS, and "anime:<sub>" for the Anime tab's Shows / Movies.
 CATS = ("all", "movie", "tv", "anime", "anime:tv", "anime:movie")
 
@@ -144,75 +155,97 @@ def in_cat(it: dict, cat: str) -> bool:
     return cat in cats_of(it.get("media_type") or "", rec_is_anime(it))
 
 
-async def _seed_is_anime(conn, client, seed: dict) -> bool:
-    """From the cached details (Continue Watching keeps them for what's
-    watched); a title with none is looked up once (cached afterwards).
-    Fills in a missing title name on the way."""
-    details = _cached_details(conn, seed["id"], seed["type"])
-    if details is None:
-        try:
-            details = await client.title_typed(seed["id"], seed["type"], need_imdb=False)
-        except Exception as e:
-            log.warning("recommendations: no details for %s %s: %s",
-                        seed["type"], seed["id"], type(e).__name__)
-            return False
+def _cached_anime(db_path: str, history: list[dict]) -> list[bool | None]:
+    """For each watched title, whether it's anime, from its cached details
+    (Continue Watching keeps them for what's watched); None when there are
+    none. Fills in missing title names on the way."""
+    conn = sqlite3.connect(db_path)
+    try:
+        out: list[bool | None] = []
+        for seed in history:
+            details = _cached_details(conn, seed["id"], seed["type"])
+            out.append(None if details is None else _note_details(seed, details))
+        return out
+    finally:
+        conn.close()
+
+
+def _note_details(seed: dict, details: dict) -> bool:
     if not seed["title"]:
         seed["title"] = details.get("title") or details.get("name") or ""
     return seasons.is_anime(details)
 
 
 async def build(db_path: str, client) -> dict:
-    """{"for_you": [...], "because": {cat: {"seed": {...}, "items": [...]}}}
-    with a key for each tab in CATS that has a row.
+    """{"for_you": {cat: [...]},
+        "because": {cat: {"seed": {...}, "items": [...]}}}
+    with a key for each tab in CATS that has that row.
 
-    With a single title watched, "Recommended for You" would just repeat
-    "Because You Watched", so it's left empty until there are two."""
+    With a single title watched in a tab, "Recommended for You" would just
+    repeat "Because You Watched", so it's left out until there are two."""
     history = seeds(db_path, limit=None)
     if not history:
-        return {"for_you": [], "because": {}}
+        return {"for_you": {}, "because": {}}
     skip = excluded(db_path)
-    top = history[:FOR_YOU_SEEDS]
+    limit = asyncio.Semaphore(LOOKUPS_AT_ONCE)
 
-    # Each tab's seed: the newest title that shows under it. Walk the
-    # history until every tab has one (usually within the first few).
-    seed_for: dict[str, dict] = {}
-    conn = sqlite3.connect(db_path)
-    try:
-        for seed in history:
-            if len(seed_for) == len(CATS):
-                break
-            for cat in cats_of(seed["type"], await _seed_is_anime(conn, client, seed)):
-                seed_for.setdefault(cat, seed)
-    finally:
-        conn.close()
+    # In a thread: it parses every watched title's details.
+    anime = await asyncio.to_thread(_cached_anime, db_path, history)
+
+    async def look_up(i: int) -> None:
+        seed = history[i]
+        try:
+            async with limit:
+                details = await client.title_typed(seed["id"], seed["type"], need_imdb=False)
+            anime[i] = _note_details(seed, details)
+        except Exception as e:
+            log.warning("recommendations: no details for %s %s: %s",
+                        seed["type"], seed["id"], type(e).__name__)
+            anime[i] = False
+
+    unknown = [i for i, a in enumerate(anime) if a is None]
+    await asyncio.gather(*[look_up(i) for i in unknown[:MAX_DETAIL_LOOKUPS]])
+
+    # Each tab's titles, newest first.
+    tab_seeds: dict[str, list[dict]] = {}
+    for seed, is_anime in zip(history, anime):
+        if is_anime is None:
+            continue  # not looked up yet
+        for cat in cats_of(seed["type"], is_anime):
+            in_tab = tab_seeds.setdefault(cat, [])
+            if len(in_tab) < FOR_YOU_SEEDS:
+                in_tab.append(seed)
 
     async def recs_for(seed: dict) -> list[dict]:
         try:
-            return await client.recommendations(seed["id"], seed["type"])
+            async with limit:
+                return await client.recommendations(seed["id"], seed["type"])
         except Exception as e:  # one title failing only drops its picks
             log.warning("recommendations for %s %s failed: %s",
                         seed["type"], seed["id"], type(e).__name__)
             return []
 
-    # One lookup per title: the tab seeds are mostly among the top ones.
+    # One lookup per title: the tabs share most of theirs.
     wanted: dict[tuple[int, str], dict] = {}
-    for seed in [*top, *seed_for.values()]:
-        wanted.setdefault((seed["id"], seed["type"]), seed)
-    keys = list(wanted)
-    fetched = await asyncio.gather(*[recs_for(wanted[k]) for k in keys])
-    lists = dict(zip(keys, fetched))
+    for in_tab in tab_seeds.values():
+        for seed in in_tab:
+            wanted.setdefault((seed["id"], seed["type"]), seed)
+    fetched = await asyncio.gather(*[recs_for(seed) for seed in wanted.values()])
+    lists = dict(zip(wanted, fetched))
 
-    for_you = (merge_for_you([lists[(s["id"], s["type"])] for s in top], skip)
-               if len(top) > 1 else [])
-
+    for_you: dict[str, list[dict]] = {}
     because: dict[str, dict] = {}
     for cat in CATS:
-        seed = seed_for.get(cat)
-        if seed is None:
+        in_tab = tab_seeds.get(cat)
+        if not in_tab:
             continue
-        picks = [it for it in lists[(seed["id"], seed["type"])] if in_cat(it, cat)]
-        shown = [it for it in for_you if in_cat(it, cat)]
-        items = because_items(picks, skip, shown)
+        # Kept to the tab before the merge, so its cap counts the tab's own.
+        picks = [[it for it in lists[(s["id"], s["type"])] if in_cat(it, cat)] for s in in_tab]
+        shown = merge_for_you(picks, skip) if len(in_tab) > 1 else []
+        if shown:
+            for_you[cat] = shown
+        seed = in_tab[0]
+        items = because_items(picks[0], skip, shown)
         if items:
             because[cat] = {"seed": {"id": seed["id"], "type": seed["type"],
                                      "title": seed["title"]},
