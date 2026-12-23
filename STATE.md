@@ -1017,6 +1017,12 @@ Full design: PLAN.md. This file tracks multi-session progress.
   the dev PC's test build had, and build.json says 0.4.5 release e94e02c.
 - (2026-12-23) Docs after the release: docs/review-2026-12-23-v0.4.5.md,
   HANDOFF, PROGRESS, AGENTS, PLAN S21.
+- (2026-12-23) sync-main.bat's build stopped on a test (test_library's hide
+  test found the user's real show 247718). TestClient(app) runs the real
+  startup, which used the checkout's data/ and backend/.env; its background
+  pull read November's leftovers in backend/data/storage and, when slow,
+  wrote them into the test's DB. Every test now gets an empty folder and no
+  keys (conftest._own_data, test_own_data.py). No app code changed.
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 
