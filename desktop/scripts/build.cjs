@@ -1,6 +1,7 @@
 // Frontend build (CommonJS: package.json is "type": "module"): copy src/ -> dist/ (the frontendDist Tauri embeds) and
 // stamp a content hash onto the detail.js / main.js / styles.css references in
-// index.html.
+// index.html. Also stamps the app and the staged backend with what they were
+// built from (build-info.cjs).
 //
 // Why the hash: the Tauri webview (WebView2) caches assets served from
 // tauri.localhost across app rebuilds and updates. index.html used a
@@ -11,6 +12,7 @@
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
+const { buildInfo } = require("./build-info.cjs");
 
 const root = path.resolve(__dirname, "..");
 const src = path.join(root, "src");
@@ -35,5 +37,17 @@ for (const file of ["detail.js", "main.js", "styles.css"]) {
   if (!re.test(html)) throw new Error(`index.html does not reference ${file}`);
   html = html.replace(re, `$1${file}?v=${hashOf(file)}$1`);
 }
+
+const info = buildInfo(root);
+const json = JSON.stringify(info);
+// In index.html rather than a file of its own, which WebView2 could cache.
+const attr = json.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+if (!html.includes("</head>")) throw new Error("index.html has no </head>");
+html = html.replace("</head>", () => `  <meta name="hm-build" content="${attr}" />\n</head>`);
 fs.writeFileSync(indexPath, html);
-console.log("dist/ built (assets stamped)");
+// The backend is staged before this runs (build-test.bat, sync-main.bat,
+// build-tauri-msvc.bat, release.yml).
+const staged = path.join(root, "src-tauri", "resources", "home-media");
+if (fs.existsSync(staged)) fs.writeFileSync(path.join(staged, "build.json"), json + "\n");
+else console.log("no staged backend: only the app is stamped");
+console.log("dist/ built (assets stamped): " + json);

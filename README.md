@@ -241,6 +241,11 @@ The installed app writes two logs to `%LOCALAPPDATA%\HomeMedia\logs\`:
 
 Settings -> About -> Logs opens the folder.
 
+**Settings -> About** also shows the version and what it was built from: a
+release's date and commit, or a test build's branch, commit and time. It
+warns when the backend that's running comes from another build. Each start in
+`backend.log` has the same details (`build=[...]`).
+
 If the window opens but nothing loads ("Backend didn't start"), read
 `shell.log` first, then `backend.log`.
 

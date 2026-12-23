@@ -22,6 +22,8 @@ import sys
 import threading
 from pathlib import Path
 
+from app import build_info
+
 LOG_FILE_NAME = "backend.log"
 LOG_FORMAT = "%(asctime)s %(levelname)-7s [%(threadName)s] %(name)s: %(message)s"
 # ~2 MB x 4 files keeps a few days of history without growing unbounded.
@@ -116,7 +118,8 @@ def configure_file_logging(level: int = logging.INFO) -> Path:
     threading.excepthook = _thread_excepthook
 
     log.info(
-        "---- backend starting: pid=%s python=%s frozen=%s exe=%s os=%s",
+        "---- backend starting: build=[%s] pid=%s python=%s frozen=%s exe=%s os=%s",
+        build_info.describe(build_info.BUILD),
         os.getpid(),
         platform.python_version(),
         getattr(sys, "frozen", False),

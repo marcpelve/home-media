@@ -21,7 +21,7 @@ from fastapi.responses import JSONResponse
 from app.config import load_config
 from app.db import init_db
 from app.drive_auth import make_cloud_backend
-from app import memtrace
+from app import build_info, memtrace
 from app.sync import (BUSY, SHUTDOWN_FLUSH_BUDGET_S, SHUTDOWN_HTTP_TIMEOUT_S,
                       ProgressPusher, read_counts, run_full_sync,
                       startup_pull)
@@ -329,7 +329,8 @@ app.include_router(settings_router)
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "app": "home-media"}
+    # build: Settings > About compares it with the app's own (build_info.py).
+    return {"status": "ok", "app": "home-media", "build": build_info.BUILD}
 
 
 @app.post("/startup-timing")
