@@ -341,3 +341,89 @@ def test_library_show_without_a_titles_row_uses_the_cached_details(tmp_path):
     [t] = build_library(str(db))["titles"]
     assert t["title"] == d["name"]
     assert t["anime"] is True
+
+
+# -- shows TMDB numbers straight through (v0.5.0) -----------------------------
+# Season counts and numbers from the owner's anime_survey.json (the specials'
+# counts are made up):
+# 8 of its 330 shows run on (Naruto's S2 is E53-104), the rest start each
+# season at 1. One Piece and Shippuden are cut after their first seasons.
+
+def _counts(seasons, last):
+    return {"seasons": [{"season_number": n, "episode_count": c} for n, c in seasons.items()],
+            "last_episode_to_air": {"season_number": last[0], "episode_number": last[1]}}
+
+
+NARUTO = _counts({0: 5, 1: 52, 2: 52, 3: 54, 4: 62}, (4, 220))
+HUNTER = _counts({1: 62, 2: 74, 3: 12}, (3, 148))
+ONE_PIECE = _counts({1: 61, 2: 16, 3: 14, 4: 39}, (4, 130))
+SHIPPUDEN = _counts({1: 32, 2: 21, 3: 18}, (3, 71))
+
+
+def test_season_starts_of_shows_numbered_straight_through():
+    assert S.season_starts(NARUTO) == {1: 1, 2: 53, 3: 105, 4: 159}
+    assert S.season_starts(HUNTER) == {1: 1, 2: 63, 3: 137}
+    assert S.season_starts(ONE_PIECE) == {1: 1, 2: 62, 3: 78, 4: 92}
+    assert S.season_starts(SHIPPUDEN) == {1: 1, 2: 33, 3: 54}
+    # Still running: part of the last season announced, or its newest
+    # episode not counted yet.
+    assert S.season_starts(_counts({1: 61, 2: 16, 3: 14, 4: 39}, (4, 101)))[4] == 92
+    assert S.season_starts(_counts({1: 61, 2: 16, 3: 14, 4: 39}, (4, 131)))[4] == 92
+
+
+def test_normal_shows_start_every_season_at_1():
+    def normal(details):
+        return set(S.season_starts(details).values()) <= {1}
+
+    for name in FIX:
+        assert normal(show(name)[0]), name
+    # Every point in the run of real shows, with a count up to two behind
+    # the last aired episode.
+    for counts in ([25, 12, 13], [170, 26], [12, 13, 12], [13, 13, 13, 13], [59]):
+        seasons = {0: 3, **{i + 1: c for i, c in enumerate(counts)}}
+        for n, c in enumerate(counts, 1):
+            for e in range(1, c + 3):
+                assert normal(_counts(seasons, (n, e))), (counts, n, e)
+    # S2E13 with 12 counted would also fit "S2 runs on from 12".
+    assert normal(_counts({1: 12, 2: 12}, (2, 13)))
+    # A number that fits neither way, one season, no count, nothing aired.
+    assert normal(_counts({1: 100, 2: 20}, (2, 40)))
+    assert normal(_counts({1: 10, 2: 20}, (2, 90)))
+    assert normal(_counts({1: 10}, (1, 25)))
+    assert normal(_counts({1: 12, 2: 0}, (2, 13)))
+    assert normal({"seasons": [{"season_number": 1, "episode_count": 5}],
+                   "last_episode_to_air": None})
+    assert S.season_starts({}) == {}
+
+
+def test_aired_and_absolute_numbers_when_numbers_run_on():
+    aired = S.aired_episodes(NARUTO)
+    assert len(aired) == 220 and [e for _, e in aired] == list(range(1, 221))
+    assert aired[52] == (2, 53) and aired[-1] == (4, 220)
+    # The number is the absolute one: S2E53 used to be searched as 105.
+    assert S.absolute_number(NARUTO, 2, 53) == 53
+    assert S.absolute_number(HUNTER, 3, 148) == 148
+    assert S.episode_numbers(HUNTER, None, 2, 63) == {
+        "tmdb": (2, 63), "display": (2, 63), "absolute": 63}
+    # A row saved before v0.5.0: season 3's first episode.
+    assert S.absolute_number(NARUTO, 3, 1) == 105
+    # Normal shows: as before.
+    spy = show("spy_x_family")[0]
+    assert S.absolute_number(spy, 2, 1) == 26 and S.absolute_number(spy, 3, 13) == 50
+    assert S.aired_episodes(spy)[25] == (2, 1) and len(S.aired_episodes(spy)) == 50
+
+
+def test_a_seasons_group_is_usable_when_numbers_run_on():
+    """Hunter x Hunter's real numbers in a group (its split is made up)."""
+    eps = [(1, e) for e in range(1, 63)] + [(2, e) for e in range(63, 137)] \
+        + [(3, e) for e in range(137, 149)]
+    cuts = [eps[:26], eps[26:58], eps[58:100], eps[100:]]
+    group = {"id": "g", "name": "Seasons", "type": 6, "groups": [
+        {"name": f"Season {i}", "order": i, "episodes": [
+            {"season_number": s, "episode_number": e, "order": o}
+            for o, (s, e) in enumerate(cut)]} for i, cut in enumerate(cuts, 1)]}
+    layout, missing = S.build_group_layout(HUNTER, group)
+    assert missing == [] and layout_counts(layout) == [26, 32, 42, 48]
+    assert S.auto_group(HUNTER, [group]) is group
+    assert S.to_display(layout, 2, 63) == (3, 5)
+    assert S.episode_numbers(HUNTER, layout, 2, 63)["absolute"] == 63

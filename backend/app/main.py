@@ -29,6 +29,7 @@ from app.tmdb import TmdbClient
 from app.torbox import TorboxClient
 from app.downloads import DownloadManager
 from app.season_downloads import SeasonJobs
+from app.skip_intro import SkipIntro, make_is_anime
 from app.mpv import MpvClient
 from app.hdr import HdrSwitcher, default_api
 from app.play_next import PlayNext, make_plan, make_prepare
@@ -182,6 +183,8 @@ async def lifespan(app: FastAPI):
         autoplay=lambda: auto_play_next(app.state.db_path))
     app.state.play_next.watcher = app.state.watcher
     app.state.watcher.play_next = app.state.play_next
+    app.state.watcher.skip_intro = SkipIntro(
+        app.state.mpv, asyncio.get_running_loop(), make_is_anime(app))
     # Logged up front: a missing mpv otherwise only shows up as a failed
     # /play much later (it was never bundled before v0.2.2).
     mpv_path = app.state.mpv.mpv_path

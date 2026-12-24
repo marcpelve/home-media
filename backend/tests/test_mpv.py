@@ -7,6 +7,7 @@ deterministically.
 
 import json
 import queue
+import time
 
 import pytest
 
@@ -333,3 +334,52 @@ def test_read_state_reports_idle_and_drains_events():
         assert client.read_state()["events"] == []
     finally:
         client.stop()
+
+
+class NextFile(InMemoryTransport):
+    """mpv with a file playing, asked to open another one."""
+
+    def __init__(self, opens_after):
+        self.opens_after, self.asked, self.pending = opens_after, 0, [
+            {"event": "end-file", "reason": "eof"}]  # the old file's, not seen yet
+        super().__init__(lambda raw: None)
+
+    def write(self, data):
+        msg = json.loads(data)
+        lines = [self.pending.pop(0) for _ in range(len(self.pending))]
+        reply = {"request_id": msg["request_id"], "error": "success", "data": None}
+        if msg["command"][:2] == ["get_property", "duration"]:
+            self.asked += 1
+            reply["data"] = 1300.0  # the old file's at first
+            if self.asked == self.opens_after:
+                self.pending.append({"event": "file-loaded"})
+        for line in (*lines, reply):
+            self._queue.put(json.dumps(line).encode())
+
+
+def test_wait_loaded_waits_for_the_new_file(monkeypatch):
+    """Right after loadfile the duration is still the old file's: the resume
+    point went nowhere and HDR was decided from the old file."""
+    monkeypatch.setattr("app.mpv.time.sleep", lambda s: None)
+    tr = NextFile(opens_after=3)
+    client = MpvClient(transport=tr)
+    client.start(spawn=False)
+    try:
+        client.play("next.mkv")
+        assert client.wait_loaded(timeout=5) and tr.asked == 4
+        # The old file's "eof" would have ended the tracking of this one.
+        assert [e["event"] for e in client.drain_events()] == ["file-loaded"]
+    finally:
+        client.stop()
+
+
+def test_wait_loaded_gives_up_when_mpv_is_closed():
+    """It asked a closed mpv for 15 s, and everything waited."""
+    client = MpvClient(transport=NextFile(opens_after=99))
+    client.start(spawn=False)
+    client.play("next.mkv")
+    client.is_alive = lambda: False
+    start = time.monotonic()
+    assert client.wait_loaded() is False
+    assert time.monotonic() - start < 5
+    client.stop()

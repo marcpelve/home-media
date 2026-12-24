@@ -184,6 +184,12 @@ at once, and a downloaded one is used first. The one you leave counts as
 watched. Now Playing has a **Next episode** button too, at any time.
 Settings -> Playback -> Next episode turns the automatic part off.
 
+**Skip intro** (since 0.5.0): when an episode's file marks its intro as a
+chapter, a **Skip intro** button shows for the first 8 seconds of it, and after
+that when you move the mouse. **Enter** or a click jumps to the end of the
+intro. A marked recap ("Previously on") gets **Skip recap** the same way. Many
+files don't mark them; then there's no button.
+
 **Languages** (Settings -> Language): English audio and no subtitles for
 English titles. A title in another language plays in its original language
 with English subtitles (turn that off to always get English audio). Forced

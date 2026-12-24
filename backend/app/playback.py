@@ -38,6 +38,8 @@ log = logging.getLogger("app.playback")
 POLL_S = 2.0
 # While play next's buttons are up, so a press is answered at once.
 QUICK_POLL_S = 0.25
+# hdr_lowspec.FallbackWatch counts normal polls (a little early is fine).
+LATE_CHECK_S = POLL_S * 0.9
 SAVE_EVERY_S = 10.0
 COMPLETE_FRACTION = 0.90
 # Playing something already watched (it starts from the beginning) turns it
@@ -101,10 +103,13 @@ class PlaybackWatcher:
         # back to video-sync=audio.
         self._low_spec = False
         self._fallback = None
+        self._late_checked_at = 0.0
         # PlayNext or None (main.py sets it: each needs the other). _handover: this episode is over and it is starting
         # the next one (there's no session, and HDR stays on for it).
         self.play_next = play_next
         self._handover = False
+        # SkipIntro (app/skip_intro.py) or None; main.py sets it.
+        self.skip_intro = None
 
     @staticmethod
     def _blank_state() -> dict:
@@ -176,6 +181,8 @@ class PlaybackWatcher:
             self._subs_checked = not self._slang
             if self.play_next is not None:
                 self.play_next.on_start(session)
+            if self.skip_intro is not None:
+                self.skip_intro.on_start(session)
             stop_evt = threading.Event()
             self._stop_evt = stop_evt
             self._thread = threading.Thread(
@@ -190,6 +197,10 @@ class PlaybackWatcher:
             session = self._session
             if session is None:
                 if self._handover:  # stopped between two episodes
+                    if self.play_next is not None:
+                        # Its own cancel() may have come too early: before
+                        # the tick that started the hand-over was done.
+                        self.play_next.cancel()
                     self._end_handover()
                 return
             if save:
@@ -258,7 +269,11 @@ class PlaybackWatcher:
         events = st.get("events") or []
         end_reasons = [e.get("reason") for e in events if e.get("event") == "end-file"]
         if self._seen_playing and ("eof" in end_reasons or st.get("idle")):
-            if self.play_next is not None and self.play_next.on_eof():
+            if "eof" in end_reasons:
+                self._take_end_position(events)
+            pos = self._last_pos or {}
+            if self.play_next is not None and self.play_next.on_eof(
+                    pos.get("time_pos"), pos.get("duration")):
                 self._advance(session)
                 return
             self._save(session, final=True)
@@ -285,8 +300,28 @@ class PlaybackWatcher:
         if tp is not None and (self._last_saved_pos is None
                                or abs(tp - self._last_saved_pos) >= self._save_every_s):
             self._save(session)
+        if self.skip_intro is not None and self.skip_intro.on_tick(st) and self.play_next:
+            self.play_next.someone_is_there()
         if self.play_next is not None and self.play_next.on_tick(st):
             self._advance(session)
+
+    def _take_end_position(self, events: list[dict]) -> None:
+        """Where the file really ended (home_media.lua, hm-ended), sent just
+        before its end-file. The last poll was up to 2 s earlier: before a
+        jump to the end, for one."""
+        said = None
+        for e in events:
+            args = e.get("args") or []
+            if e.get("event") == "client-message" and args[:1] == ["hm-ended"]:
+                said = args[1] if len(args) > 1 else None
+            elif e.get("event") == "end-file" and e.get("reason") == "eof":
+                break
+        try:
+            tp = float(said)
+        except (TypeError, ValueError):
+            return
+        if self._last_pos is not None:
+            self._last_pos = {**self._last_pos, "time_pos": tp}
 
     def _check_subs(self) -> None:
         """Once per session, after the first frame: full subtitles rather
@@ -348,6 +383,12 @@ class PlaybackWatcher:
         fb = self._fallback
         if fb is None or fb.done:
             return
+        # It counts polls of POLL_S. While a button is up they come 8 times
+        # as often, and one short hitch would look like a long one.
+        now = time.monotonic()
+        if now - self._late_checked_at < LATE_CHECK_S:
+            return
+        self._late_checked_at = now
         late = hdr_lowspec.late_frames(self._client)
         if late is not None and fb.update(late, paused=bool(st.get("pause")),
                                           time_pos=st.get("time_pos")):

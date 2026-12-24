@@ -19,6 +19,16 @@ def _conn(db_path: str | Path) -> sqlite3.Connection:
     return conn
 
 
+def _lock_for_write(conn: sqlite3.Connection) -> None:
+    """Take the DB's write lock now, before looking for the row.
+
+    The table has no unique key, so two saves of the same new title at once
+    (the playback watcher and /play/progress when quitting, say) could both
+    find no row and both insert one. Now the second waits, then updates the
+    first one's row."""
+    conn.execute("BEGIN IMMEDIATE")
+
+
 def _device_id(conn: sqlite3.Connection) -> str:
     """This machine's device_id: configured value, else the Windows
     username, else 'default'."""
@@ -49,6 +59,7 @@ def upsert_progress(
     the end; completed_at keeps the last time it was finished."""
     conn = _conn(db_path)
     try:
+        _lock_for_write(conn)
         media_type = resolve_type(conn, title_id, media_type, season, episode)
         # Local observations are always this machine's id; a cloud pull can
         # overwrite device later (LWW), and the next local write re-stamps.
@@ -134,6 +145,7 @@ def upsert_complete(
     """
     conn = _conn(db_path)
     try:
+        _lock_for_write(conn)
         media_type = resolve_type(conn, title_id, media_type, season, episode)
         # Local observation: always this machine's id (see upsert_progress).
         device = _device_id(conn)

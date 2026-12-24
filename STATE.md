@@ -1057,6 +1057,59 @@ Full design: PLAN.md. This file tracks multi-session progress.
   v0.5.0/close-button. The Back button waits for the mini player.
   After the user's first look: smaller (72 to 60) and a 0.5 s fade. If the
   fade is good, the play next buttons may get it too.
+- (2026-12-24) Skip intro (branch v0.5.0/skip-intro), from the file's chapters
+  only. The rule was tried on 145 real episodes' chapter lists: 106 of 110
+  openings found (the rest are under 10 s), nothing that was story. Many files
+  have no named chapters; backend.log lists the first ones for each episode
+  ("skip intro: no intro among the chapters"), which shows how often.
+- (2026-12-24) AniSkip looked at and left out: its data of 2026-12-21 has two
+  submissions for the same length for 4,845 episodes, and they agree within
+  3 s for 48%. It also needs a TMDB-to-MyAnimeList table (Fribb/anime-lists,
+  by TVDB season). TheIntroDB, IntroDB and SkipDB are free for other shows,
+  and contradict each other too.
+- (2026-12-24) The X tested on the dev PC: good, and the user wants the fade
+  on the other buttons too. Done.
+- (2026-12-24) A review of 0.5.0 by an agent that didn't write it, each point
+  proven with the real mpv or a test. Fixed (branch v0.5.0/round-2, which has
+  everything of 0.5.0 together): a lost connection in the last 20% marked the
+  episode watched and started the next one; "Post-Credits Scene" chapters were
+  taken for credits; Next episode while paused loaded the next one paused; Low
+  spec's fallback was 8 times as sensitive while a button was up; Stop in the
+  moment of the hand-over didn't stop it; after loadfile the old file's
+  duration and "eof" could still be read (resume point ignored, HDR decided
+  from the old file, tracking ended); closing mpv during the hand-over opened
+  a new one or waited 15 s; a press lost with auto-play off. Left: the buttons
+  are too wide for a window under about 700 px.
+- (2026-12-24) Shows TMDB numbers straight through (Naruto S2 = E53-104) use
+  their real numbers. The app assumed 1..episode_count for every season, so
+  Continue Watching and play next offered episodes that don't exist, marking
+  and season downloads missed the real ones, posters never got their
+  checkmark, and searches used the wrong absolute number. One rule per side:
+  `seasons.season_starts` and `seasonStart` (watched.js); change both. Run over
+  the survey's 330 anime: it finds all 8 such shows and no other. Crayon
+  Shin-chan is still one off (TMDB's season 1 count). Known limit: a running
+  show reads as normal until its last season passes its own count. Old rows
+  stay, and are read as a position in the season (S3E1 = S3E105).
+- (2026-12-24) Small leftovers from the old reviews (branch
+  v0.5.0/small-fixes): TMDB images are fetched without our token, saved whole
+  or not at all, only into the poster folder, and a failed refresh keeps the
+  old one; a show card's menu works without TMDB (only Mark show watched is
+  greyed out); two saves of one title at once can't make two progress rows;
+  "pending" counts titles the last full sync couldn't push; the shell's
+  open_url opens only web pages and folders; dead code removed.
+- (2026-12-24) "Drive's HTTP clients are never closed" (review 2026-11-28
+  §3.7): measured, not a leak; Python frees them.
+- (2026-12-24) The user's test of v0.5.0/round-2 (3cc4649). HTPC, Exclusive +
+  Low spec: buttons and fades good, slightly less smooth than on the dev PC,
+  which the user puts down to the TV's 30 Hz; UI size fine (40 inch 4K TV at
+  2 m, 350% scaling). Both "Open folder" buttons opened. Skip intro never
+  showed, because none of the six files names its intro: Dexter: Resurrection
+  S1E9 and S1E10 mark only a recap, Game of Thrones S5E1 has numbered chapters,
+  House of the Dragon S3E8 has chapter times an hour off, Blue Box and The
+  Apothecary Diaries have no chapters.
+- (2026-12-24) Skip recap, for "Recap" and "Previously on" chapters. `hm-skip`
+  now carries a list, so a file can have a recap and an intro.
+- (2026-12-24) AGENTS.md describes the workflow with the dev dashboard.
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 
@@ -1314,6 +1367,10 @@ Resolved since the prior handoff:
   was a placeholder for a player embedded in the app, which he no longer
   wants (it could undo the playback tuning). Don't put work into it until he
   decides.
+- (2026-12-24) Skip intro and Skip recap use the file's own chapters only, no
+  online database (the user's choice). IntroDB and TheIntroDB each had an
+  intro time for about 60% of 148 of the user's episodes, disagreed by more
+  than 10 s for 13 of the 74 both had, and are thin for new, smaller shows.
 
 ## Already tried / didn't work
 - Delegating P0a to opencode: it wrote all files and passed 3 tests, but wedged

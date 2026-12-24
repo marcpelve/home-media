@@ -131,11 +131,40 @@ Playback design and the Kodi comparison: docs/playback-smoothness.md.
 - Health:  GET http://127.0.0.1:8790/health
 - Full surface: PLAN.md S9.
 
+## The dev dashboard (since 2026-12-24)
+The user runs the repeated steps from a window with buttons, on the dev PC
+(C:\ai\repos\home-media\dev\, git-ignored: never commit it). An agent can't
+press them, but can read its logs. The usual path, details in the sections
+below:
+1. Push a branch, no PR. Wait for the GitHub tests, then say it's ready.
+2. The user builds it (Build selected) and tests on the dev PC (Open test
+   build).
+3. If the HTPC matters: the user sends the build (Send test build), installs
+   and tests at the TV, then gets the logs (Get HTPC logs). Read the logs, and
+   ask what the user saw.
+4. The user confirms; open the PR with the results; the user merges.
+5. The user cleans up: Sync main, Delete finished, Clean up HTPC.
+6. Release: the version PR, then the user's Tag release and Sync main.
+
+It runs scripts\build-test.bat and scripts\sync-main.bat and reads what they
+print ("=== [2/7] name (time)", "Built: ", "SKIPPED"). Before changing that
+output or the paths they use, tell the user. Without the dashboard, the same
+scripts and commands work by hand.
+
+Logs, all on the dev PC (shell.log and shell-htpc.log are in UTC, the rest in
+local time):
+- dev\dashboard.log: clicks, answers, results, times.
+- dev\logs\: full output of the last 40 builds and syncs. Look here first when
+  a build failed. Only what was started from the dashboard is there.
+- %LOCALAPPDATA%\HomeMedia\logs\: the app on the dev PC, test builds too.
+- logs\backend.log and logs\shell-htpc.log in the main checkout: the HTPC, as
+  of the last Get HTPC logs. Check the times before relying on them.
+
 ## Testing before a PR (agreed 2026-12-05)
 1. Try runtime experiments first where possible (mpv's console: open it with
    the backtick key, then e.g. `set d3d11-flip no`).
 2. Push code to a branch, with no PR yet. The user builds it on the dev PC
-   with `scripts\build-test.bat <branch>` (separate, reusable worktree; runs
+   from the dashboard, or with `scripts\build-test.bat <branch>` (separate, reusable worktree; runs
    the backend and browser tests first). Run it from the main checkout,
    never from C:\ai\repos\home-media-test: the checkout in step 1 would
    replace the running script (it now refuses). build-tauri.bat only builds the main checkout.
@@ -170,6 +199,11 @@ PowerShell as `powershell -Command "..."`). Its test folder is
 AppData\Local\hm-test, relative to the user folder where SSH starts.
 Don't create folders anywhere else.
 
+A test build normally goes there with the dashboard's Send test build, the
+logs come back with Get HTPC logs, and Clean up HTPC does step 5. The steps
+below are for anything else (a script, a comparison of several builds), or
+when the user asks for them.
+
 App logs on the HTPC: AppData\Local\HomeMedia\logs
 
 1. Copy any needed files with `scp <file> htpc:AppData/Local/hm-test/`.
@@ -193,13 +227,14 @@ for the hm-test cleanup in step 5.
    desktop/src-tauri/Cargo.toml, and the `desktop` package in Cargo.lock.
    Open a release PR (release/vX.Y.Z).
 2. After the user merges, the user pushes the tag (Claude's GitHub access
-   can't push tags): `git tag -a vX.Y.Z -m "Home Media vX.Y.Z"` on main, then
+   can't push tags) with the dashboard's Tag release, or: `git tag -a vX.Y.Z -m "Home Media vX.Y.Z"` on main, then
    `git push origin vX.Y.Z`.
 3. Check the release: published (not draft), workflow green, assets = setup
    .exe + .sig, .nsis.zip + .sig, latest.json; latest.json's version matches
    and its url downloads.
-4. Delete the merged branches on GitHub (the user, or the branch's PR page).
-5. The user runs `scripts\sync-main.bat` on the dev PC (parity + cleanup +
+4. The user deletes the merged branches on GitHub (the dashboard's Delete
+   finished, or the branch's PR page). gh-pages stays.
+5. The user runs Sync main, or `scripts\sync-main.bat`, on the dev PC (parity + cleanup +
    rebuild of main).
 6. Update the docs: HANDOFF.md (rewrite), STATE.md (dated entries at the end
    of "Done", plus Decisions and "Already tried"), PLAN.md (as-built notes),

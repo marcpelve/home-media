@@ -21,6 +21,7 @@ from app.db import init_db
 from app.hdr import HdrState, HdrSwitcher
 from app.main import app
 from app.mpv import MpvClient, MpvError
+from app import playback
 from app.playback import PlaybackSession, PlaybackWatcher
 from app.routers import play as play_router
 from app.routers.settings import update, view
@@ -190,7 +191,7 @@ def test_play_with_best_quality_and_switching_off_is_unchanged(env):
     mpv, sw = LowSpecMpv("pq"), LowSpecSwitcher(can=False)
     app.state.mpv, app.state.hdr, sw.mpv = mpv, sw, mpv
     _play(client)
-    assert mpv.calls == ["play"]  # no pause, no check: as before 0.4.3
+    assert mpv.calls == ["play", "resume"]  # no pause, no check: as before 0.4.3
     assert app.state.watcher.low_spec == (False, False)
 
 
@@ -395,6 +396,7 @@ def _tick(w, s, n=1):
 
 def test_watcher_falls_back_to_audio_sync_when_frames_are_late(tmp_path, monkeypatch):
     monkeypatch.setattr(hdr_lowspec.FallbackWatch, "GRACE_S", 0.0)
+    monkeypatch.setattr(playback, "LATE_CHECK_S", 0.0)
     db = str(tmp_path / "w.db")
     init_db(db)
     mpv = WatchedMpv()
@@ -436,6 +438,7 @@ def test_watcher_reads_no_counters_without_low_spec(tmp_path):
 
 def test_watcher_applies_low_spec_when_play_could_not_decide(tmp_path, monkeypatch):
     monkeypatch.setattr(hdr_lowspec.FallbackWatch, "GRACE_S", 0.0)
+    monkeypatch.setattr(playback, "LATE_CHECK_S", 0.0)
     db = str(tmp_path / "w.db")
     init_db(db)
     mpv = WatchedMpv("pq", dv_profile=8)
@@ -480,3 +483,30 @@ def test_setting_defaults_to_best_quality_and_validates(tmp_path):
     assert hdr_lowspec.enabled(db)
     with pytest.raises(ValueError):
         update(db, {"hdr_sdr_mode": "fast"})
+
+
+def test_a_short_hitch_while_a_button_is_up_is_still_short(tmp_path, monkeypatch):
+    """The polls come 8 times as often then, and the fallback counts polls:
+    a 1.5 s hitch near the end put the rest of the episode on audio sync."""
+    monkeypatch.setattr(hdr_lowspec.FallbackWatch, "GRACE_S", 0.0)
+    clock = [1000.0]
+    monkeypatch.setattr(playback.time, "monotonic", lambda: clock[0])
+    db = str(tmp_path / "w.db")
+    init_db(db)
+    mpv = WatchedMpv()
+    pos = [5.0]
+    mpv.read_state = lambda: {"time_pos": pos[0], "duration": 100.0, "pause": False,
+                              "idle": False, "events": []}
+    mpv.props.update({"frame-drop-count": 0, "vo-delayed-frame-count": 0})
+    w = PlaybackWatcher(mpv, db, poll_s=3600, hdr=LowSpecSwitcher(can=False))
+    s = PlaybackSession(title_id=1, type="movie")
+    w.start(s, hdr_checked=True, low_spec=True, low_spec_applied=True)
+    w._fallback = hdr_lowspec.FallbackWatch(now=lambda: clock[0])
+    for i in range(160):  # 40 s, a poll every 0.25 s
+        clock[0] += 0.25
+        pos[0] += 0.25
+        if 60 <= i < 66:
+            mpv.props["frame-drop-count"] += 4
+        _tick(w, s)
+    assert ("set", "video-sync", "audio") not in mpv.calls
+    w.end()

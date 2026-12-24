@@ -56,6 +56,21 @@ def test_aired_count_skips_specials_and_unaired():
     assert aired_episode_count(_show({1: 10}, None)) is None
 
 
+def test_a_show_whose_numbers_run_on(tmp_path):
+    """Hunter x Hunter's real numbers: S1 1-62, S2 63-136, S3 137-148."""
+    hunter = _show({1: 62, 2: 74, 3: 12}, (3, 148))
+    assert aired_episode_count(hunter) == 148
+    rows = [(46298, "tv", 1 if e < 63 else 2 if e < 137 else 3, e, 1, 1, 1)
+            for e in range(1, 149)]
+    st, _ = _status(tmp_path, rows, {46298: hunter}, [(46298, "tv")])
+    assert st["tv:46298"] == {"frac": 1.0, "done": True, "watched": 148, "aired": 148}
+    # Season 3 marked before v0.5.0 (E1-12) and again since: 12, not 24.
+    (tmp_path / "b").mkdir()
+    rows = [(46298, "tv", 3, e, 1, 1, 1) for e in [*range(1, 13), *range(137, 149)]]
+    st, _ = _status(tmp_path / "b", rows, {46298: hunter}, [(46298, "tv")])
+    assert st["tv:46298"]["watched"] == 12
+
+
 def test_movies(tmp_path):
     rows = [(1, "movie", None, None, 30, 120, 0),   # a quarter in
             (2, "movie", None, None, 0, 0, 1),      # completed

@@ -9,11 +9,23 @@
 --         script-message hm-button <json>   one button that shows only while
 --                          the mouse moves: {id, caption, next, busy}
 --         script-message hm-button-off      no longer
+--         script-message hm-skip <json>     this file's recap and intro, once
+--                          their times are known: a list of
+--                          {from, to, text, show}, in seconds
 --   out:  script-message hm-choice <id> next|dismiss key|mouse|countdown
+--         script-message hm-skipped key|mouse <text>
+--         script-message hm-ended <position>   just before a file is closed:
+--                          mpv says "eof" for a lost connection too, and the
+--                          backend's own last look can be 2 s old
 -- seconds: count down on the first button and choose it at 0 (stands still
 --   while paused). Without it the buttons wait.
 -- An offer covers the mouse button; once answered "dismiss" or cleared, the
 -- mouse button works again, until the file ends or hm-button-off.
+--
+-- Skip intro (and Skip recap) shows by itself for the first "show" seconds of
+-- the intro, and on mouse movement until it ends. It jumps to the end right here, without the
+-- backend. It shares the mouse button's place: an intro is over long before
+-- the next episode comes up.
 --
 -- The close button, top right, needs no message: it shows on any mouse
 -- movement while something plays, and quits mpv like its q key does. The
@@ -33,6 +45,14 @@ local overlay = mp.create_osd_overlay("ass-events")
 -- offer: what's on screen now. quiet: the button that waits for the mouse.
 local offer, quiet, buttons, selected, left, message = nil, nil, {}, 1, nil, nil
 local ticker, hider, bound, clicks = nil, nil, {}, false
+-- What is drawn: offer and the rest as they are now, or as they were while
+-- they fade out. fade: set below. leaving: on its way out for want of mouse
+-- movement; takes clicks and keys until it's gone.
+local view, fade, leaving = nil, nil, false
+-- skips: the parts that can be skipped (recap, intro), each with its button.
+-- skip: the one playing now, or nil. skip_until: shown without the mouse until
+-- then (mp.get_time).
+local skips, skip, skip_until, skip_timer = {}, nil, 0, nil
 -- The close button: its size and distance to the edges.
 local CLOSE, CLOSE_MARGIN = 60, 40
 local close_overlay = mp.create_osd_overlay("ass-events")
@@ -121,33 +141,55 @@ local function faded(alpha, level)
     return string.format("%02X", math.floor(255 - (255 - tonumber(alpha, 16)) * level + 0.5))
 end
 
-local function text(align, x, y, size, colour, s)
-    return string.format("{\\an%d\\pos(%d,%d)\\fs%d\\bord2\\3c&H101010&\\shad0\\1c&H%s&\\b1}%s",
-        align, x, y, size, colour, escape(s))
+local function text(align, x, y, size, colour, s, level)
+    return string.format(
+        "{\\an%d\\pos(%d,%d)\\fs%d\\bord2\\3c&H101010&\\shad0\\1c&H%s&\\1a&H%s&\\3a&H%s&\\b1}%s",
+        align, x, y, size, colour, faded("00", level), faded("00", level), escape(s))
 end
 
-local function draw()
-    if not offer then overlay:remove(); return end
+local function paint()
+    local level = fade.level
+    if level == 0 or not view then
+        overlay:remove()
+        if not fade.live() then view = nil end -- gone, rather than about to come
+        return
+    end
     local out = {}
-    layout()
     local right = width() - MARGIN
-    if message then
-        out[1] = text(3, right, H - 130, 42, "FFFFFF", message)
+    if view.message then
+        out[1] = text(3, right, H - 130, 42, "FFFFFF", view.message, level)
     else
-        if offer.caption then
-            out[1] = text(3, right, H - 200 - 18, 40, "FFFFFF", offer.caption)
+        if view.caption then
+            out[1] = text(3, right, H - 200 - 18, 40, "FFFFFF", view.caption, level)
         end
-        for i, b in ipairs(buttons) do
-            local on = i == selected
-            out[#out + 1] = rect(b.x, b.y, b.w, BUTTON_H, on and "FFFFFF" or "202020", on and "00" or "30")
+        for i, b in ipairs(view.buttons) do
+            local on = i == view.selected
+            out[#out + 1] = rect(b.x, b.y, b.w, BUTTON_H, on and "FFFFFF" or "202020",
+                faded(on and "00" or "30", level))
             out[#out + 1] = string.format(
-                "{\\an5\\pos(%d,%d)\\fs42\\bord0\\shad0\\1c&H%s&\\b1}%s",
-                b.x + b.w / 2, b.y + BUTTON_H / 2, on and "101010" or "FFFFFF", escape(label(b)))
+                "{\\an5\\pos(%d,%d)\\fs42\\bord0\\shad0\\1c&H%s&\\1a&H%s&\\b1}%s",
+                b.x + b.w / 2, b.y + BUTTON_H / 2, on and "101010" or "FFFFFF", faded("00", level),
+                escape(b.label))
         end
     end
     overlay.res_x, overlay.res_y = math.floor(width()), H
     overlay.data = table.concat(out, "\n")
     overlay:update()
+end
+
+-- After any change of what's offered: fades in what is new, and out what went.
+local function draw()
+    if not offer then
+        fade.to(0)
+        return
+    end
+    layout()
+    view = { caption = offer.caption, message = message, selected = selected, buttons = {} }
+    for i, b in ipairs(buttons) do
+        view.buttons[i] = { x = b.x, y = b.y, w = b.w, label = label(b) }
+    end
+    if not leaving then fade.to(1) end
+    paint()
 end
 
 local function take_clicks(on)
@@ -228,6 +270,7 @@ local function show_close()
 end
 
 local function release()
+    leaving = false
     if ticker then ticker:kill(); ticker = nil end
     if hider then hider:kill(); hider = nil end
     for _, k in ipairs(bound) do mp.remove_key_binding("hm-" .. k) end
@@ -244,6 +287,13 @@ end
 local function choose(id, how)
     if not offer or message then return end
     release()
+    if offer == skip then
+        mp.commandv("seek", tostring(skip.to), "absolute+exact")
+        mp.commandv("script-message", "hm-skipped", how, skip.next)
+        quiet = nil -- skip stays until the position has moved on
+        clear()
+        return
+    end
     mp.commandv("script-message", "hm-choice", tostring(offer.id), id, how)
     if id == "next" and offer.busy then
         message = offer.busy -- stays until the next file starts
@@ -290,11 +340,49 @@ on_click = function()
     if i then choose(buttons[i].id, "mouse") end
 end
 
+fade = new_fade(function()
+    if leaving and fade.level == 0 then clear() end
+    paint()
+end)
+
 -- The mouse moved (or is still on the button): show it, and hide it soon.
 local function show_quiet()
     if offer ~= quiet then show(quiet) end
     if hider then hider:kill() end
-    hider = mp.add_timeout(hit() and HIDE_HOVER_S or HIDE_S, clear)
+    if leaving then leaving = false; fade.to(1) end
+    local wait = hit() and HIDE_HOVER_S or HIDE_S
+    if quiet == skip then wait = math.max(wait, skip_until - mp.get_time()) end
+    hider = mp.add_timeout(wait, function() leaving = true; fade.to(0) end)
+end
+
+local function check_skip()
+    local t = mp.get_property_number("time-pos")
+    local now = nil
+    for _, part in ipairs(skips) do
+        -- Not in its last second: nothing left to skip.
+        if t ~= nil and t >= part.from and t < part.to - 1 then now = part end
+    end
+    if now == skip then return end
+    if skip and quiet == skip then
+        if offer == skip then clear() end
+        quiet = nil
+    end
+    skip = now
+    if skip then
+        if offer and offer == quiet and not message then clear() end
+        quiet = skip
+        skip_until = mp.get_time() + skip.show
+        if not offer then show_quiet() end
+    end
+end
+
+local function forget_skip()
+    if skip_timer then skip_timer:kill(); skip_timer = nil end
+    if skip and quiet == skip then
+        if offer == skip then clear() end
+        quiet = nil
+    end
+    skips, skip = {}, nil
 end
 
 mp.register_script_message("hm-offer", function(json)
@@ -311,14 +399,30 @@ mp.register_script_message("hm-button", function(json)
     quiet = o
 end)
 mp.register_script_message("hm-button-off", function()
+    if skip and quiet == skip then return end -- that one isn't play next's
     if offer and offer == quiet then clear() end
     quiet = nil
+end)
+mp.register_script_message("hm-skip", function(json)
+    local parts = utils.parse_json(json or "")
+    if type(parts) ~= "table" then return end
+    forget_skip()
+    for _, o in ipairs(parts) do
+        if type(o) == "table" and tonumber(o.from) and tonumber(o.to) and o.text then
+            skips[#skips + 1] = { id = "skip", next = o.text, from = o.from, to = o.to,
+                show = tonumber(o.show) or 0 }
+        end
+    end
+    if #skips == 0 then return end
+    skip_timer = mp.add_periodic_timer(0.25, check_skip)
+    check_skip()
 end)
 
 mp.observe_property("mouse-pos", "native", function(_, m)
     if not m then return end
     if m.hover == false then -- on another screen
-        if offer and offer == quiet and not message then clear() end
+        if offer and offer == quiet and not message
+            and not (quiet == skip and mp.get_time() < skip_until) then clear() end
         hide_close()
         return
     end
@@ -339,8 +443,12 @@ mp.observe_property("mouse-pos", "native", function(_, m)
     aim()
 end)
 mp.observe_property("osd-dimensions", "native", function()
-    if offer then draw() end
+    if offer then draw() else fade.off() end
     if close_fade.level > 0 then draw_close() end
 end)
+mp.add_hook("on_unload", 50, function()
+    local t = mp.get_property_number("time-pos")
+    if t then mp.commandv("script-message", "hm-ended", tostring(t)) end
+end)
 -- Another file (the next episode, or anything else) starts clean.
-mp.register_event("start-file", function() quiet = nil; clear(); hide_close(); close_fade.off() end)
+mp.register_event("start-file", function() quiet = nil; forget_skip(); clear(); fade.off(); hide_close(); close_fade.off() end)

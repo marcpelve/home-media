@@ -1082,8 +1082,7 @@ Tag v0.4.5 on e94e02c; PRs #48-#52. v0.4.4 (PRs #46-#47) is under S20.
 - **The close button** (X, top right): on any mouse movement the whole time,
   also with a countdown up. It quits mpv like `q`, so the watcher saves the
   position as it always did. Its click area reaches into the corner. It fades
-  in and out over 0.5 s (`new_fade`, made to be used by the other buttons
-  too, if the user likes it). A Back
+  in and out over 0.5 s (`new_fade`), and so do the other buttons. A Back
   button, top left, waits for the mini player (the user, 2026-12-24).
 - **The countdown** (`offer_times`): 10 s, at a credits chapter (Credits,
   Outro, Ending, ED) in the last third. Without one, or with a scene of 20 s
@@ -1102,7 +1101,16 @@ Tag v0.4.5 on e94e02c; PRs #48-#52. v0.4.4 (PRs #46-#47) is under S20.
 - **API:** `POST /play/next` (Now Playing's button; 409 without a next one);
   /play/position adds `playing_now`, `next` and `source`. /play/progress now
   saves what the watcher is playing, not the caller's episode.
+- **The end of a file:** mpv says "eof" for a lost connection too.
+  home_media.lua reports where the file really was (`hm-ended`), and with more
+  than 30 s left it isn't the end: the place is kept, nothing follows.
 - **Setting:** `auto_play_next` ("1" by default).
+- **Skip intro** (`app/skip_intro.py`): `intro_times` finds the opening among
+  the file's chapters, or nothing. mpv gets the times once (`hm-skip`), and
+  home_media.lua shows the button, by itself for 8 s and then on mouse
+  movement, and jumps. "Intro" counts only when no chapter names the opening,
+  because in some files it's the story before it. `recap_times` does the same
+  for "Previously on" (Skip recap); a file can have both.
 - **Checked with a real mpv** (Linux, no display): four episodes in a row,
   the question after two, stopping after the last aired one.
 

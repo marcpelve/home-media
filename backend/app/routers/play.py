@@ -289,11 +289,12 @@ def start_playback(state, target: str, start_seconds: float | None = None,
             hdr.restore()  # no session will end to switch it back
         raise
     finally:
-        if pre_hdr:
-            try:
-                client.resume()  # never leave a file paused
-            except MpvError as e:
-                log.warning("couldn't unpause after the HDR check: %s", e)
+        # Never leave a file paused: by the HDR check above, or because the
+        # one before was (mpv keeps that from file to file).
+        try:
+            client.resume()
+        except MpvError as e:
+            log.warning("couldn't unpause: %s", e)
     if watched:
         watcher.start(PlaybackSession(title_id, media_type, season, episode),
                       hdr_checked=hdr_checked,
@@ -317,12 +318,22 @@ def play_next_episode(state, nxt, prepared, cancelled) -> None:
     with _START_LOCK:
         if cancelled.is_set():
             return
+        if not state.mpv.is_alive():
+            # Closed (X or q) just as it was about to start.
+            state.watcher.end(save=False)
+            return
         log.info("play next: starting %s", nxt.label)
         try:
             start_playback(state, prepared.target,
                            saved_start_seconds(state.db_path, nxt.title_id,
                                                nxt.season, nxt.episode),
                            nxt.title_id, "tv", nxt.season, nxt.episode, handover=True)
+        except MpvMissing:
+            raise
+        except Exception:
+            if state.mpv.is_alive():
+                raise
+            state.watcher.end(save=False)  # closed while it was opening
         finally:
             if cancelled.is_set():  # Stop was pressed while it was loading
                 state.watcher.end(save=False)

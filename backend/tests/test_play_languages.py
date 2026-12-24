@@ -39,6 +39,9 @@ class FakeMpv:
     def set_position(self, s):
         pass
 
+    def resume(self):
+        pass
+
     def read_position(self):
         return {"time_pos": 0.0, "duration": 60.0, "pause": False}
 
