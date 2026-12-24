@@ -17,6 +17,8 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
+from hm_fakes import settle, wait_for_home
+
 FRONTEND = os.environ.get("HM_FRONTEND", "http://127.0.0.1:5199/index.html")
 DESKTOP = Path(__file__).resolve().parents[1]
 PIN = json.loads((DESKTOP.parent / "backend" / "app" / "mpv_pin.json").read_text(encoding="utf-8"))
@@ -154,26 +156,20 @@ def stamping():
 
 # --- Settings > About ---------------------------------------------------------
 
-def about(browser, app_build, health, mpv=None, player=None):
-    """(heading, build line, backend warning, its page errors). player: a
-    list that gets the video player line and whether it's a warning."""
+def open_app(browser):
+    """One page for every case: About reads the build and the backend afresh
+    each time it's drawn. `answers` is what the backend says."""
     page = browser.new_page(viewport={"width": 1920, "height": 1080}, timezone_id="America/New_York")
-    errors = []
+    answers, errors = {}, []
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.add_init_script(STUB)
-
-    def index(r):
-        body = (DESKTOP / "src" / "index.html").read_text(encoding="utf-8")
-        if app_build is not None:
-            attr = json.dumps(app_build).replace("&", "&amp;").replace('"', "&quot;").replace("<", "&lt;")
-            body = body.replace("</head>", f'<meta name="hm-build" content="{attr}" /></head>')
-        r.fulfill(body=body, content_type="text/html")
 
     def route(r):
         path = r.request.url.split("8790", 1)[1].split("?")[0]
         if path == "/health":
-            return r.fulfill(json=health)
+            return r.fulfill(json=answers.get("health") or {"status": "ok"})
         if path == "/mpv":
+            mpv = answers.get("mpv")
             return r.fulfill(json=mpv) if mpv else r.fulfill(status=404, json={"detail": "Not Found"})
         if path in ("/tmdb/status", "/sources/status"):
             return r.fulfill(json={"configured": True})
@@ -183,21 +179,36 @@ def about(browser, app_build, health, mpv=None, player=None):
             return r.fulfill(json={"items": []})
         return r.fulfill(json={})
 
-    page.route(FRONTEND, index)
     page.route("http://127.0.0.1:8790/**", route)
     page.goto(FRONTEND)
-    page.wait_for_function("typeof boot === 'function'")
-    page.evaluate("""async () => {
+    wait_for_home(page)
+    return page, answers, errors
+
+
+def about(app, app_build, health, mpv=None, player=None):
+    """(heading, build line, backend warning, its page errors). player: a
+    list that gets the video player line and whether it's a warning."""
+    page, answers, errors = app
+    answers.update(health=health, mpv=mpv)
+    # The build is where scripts/build.cjs stamps it: a meta tag in the page.
+    page.evaluate("""async (build) => {
+      document.querySelector('meta[name="hm-build"]')?.remove();
+      if (build) {
+        const meta = document.createElement("meta");
+        meta.name = "hm-build"; meta.content = JSON.stringify(build);
+        document.head.appendChild(meta);
+      }
       const d = document.createElement("div"); d.id = "updates-panel";
-      document.body.replaceChildren(d); await loadUpdatesStatus(); }""")
+      document.body.replaceChildren(d); await loadUpdatesStatus(); }""", app_build)
+    settle(page)
     line = page.query_selector("#upd-build")
     warn = page.query_selector("#upd-backend")
     if player is not None:
         box = page.query_selector("#upd-mpv")
         player += [box.inner_text(), "muted" not in box.get_attribute("class")] if box.is_visible() else [None, False]
     out = (page.inner_text("#updates-panel h2"), line.inner_text() if line else None,
-           warn.inner_text() if warn.is_visible() else None, errors)
-    page.close()
+           warn.inner_text() if warn.is_visible() else None, list(errors))
+    errors.clear()
     return out
 
 
@@ -205,34 +216,35 @@ def main():
     stamping()
     with sync_playwright() as p:
         browser = p.chromium.launch()
+        app = open_app(browser)
 
-        h, line, warn, err = about(browser, RELEASE, {"build": RELEASE})
+        h, line, warn, err = about(app, RELEASE, {"build": RELEASE})
         check("release: heading", h == "Home Media 0.4.4", h)
         check("release: lines", line == "Release at d41c7e2\nDec 23, 2026", line)
         check("release: no warning", warn is None and not err, (warn, err))
 
-        h, line, warn, err = about(browser, TEST, {"build": TEST})
+        h, line, warn, err = about(app, TEST, {"build": TEST})
         check("test build: heading", h == "Home Media 0.4.4 \u00b7 Test build", h)
         check("test build: branch and commit, changes, local time",
               line.replace("\u202f", " ") == "v0.4.5/round-1 at b0b98a3\nNo uncommitted changes\n"
                                              "Dec 23, 2026, 1:57 AM", line)
         check("test build: no warning", warn is None and not err, (warn, err))
 
-        _, line, _, _ = about(browser, dict(TEST, changed=True), {"build": None})
+        _, line, _, _ = about(app, dict(TEST, changed=True), {"build": None})
         check("uncommitted changes shown", line.split("\n")[1] == "Has uncommitted changes", line)
 
-        _, _, warn, _ = about(browser, TEST, {"build": OLDER})
+        _, _, warn, _ = about(app, TEST, {"build": OLDER})
         check("another backend: warned, with its build",
               warn and "from another build" in warn and "6b6a083" in warn and "1:20" in warn, warn)
         check("the advice works for a reused backend", warn and "Task Manager" in warn, warn)
 
-        _, _, warn, _ = about(browser, dict(TEST, built="2026-12-23T09:00:00.000Z"), {"build": TEST})
+        _, _, warn, _ = about(app, dict(TEST, built="2026-12-23T09:00:00.000Z"), {"build": TEST})
         check("same commit, built again: still another build", warn, warn)
 
-        _, _, warn, _ = about(browser, TEST, {"status": "ok"})
+        _, _, warn, _ = about(app, TEST, {"status": "ok"})
         check("a backend without a stamp: warned", warn and "older than 0.4.5" in warn, warn)
 
-        h, line, warn, err = about(browser, None, {"build": TEST})
+        h, line, warn, err = about(app, None, {"build": TEST})
         check("from source: Development build, no line or warning",
               h.endswith("Development build") and line is None and warn is None and not err, (h, line, warn, err))
 
@@ -241,13 +253,13 @@ def main():
                             ("missing", "is missing. Reinstall"), (None, None)):
             got = []
             st = state and {"state": state, "build": PIN["build"], "commit": PIN["commit"], "path": "x"}
-            _, _, _, err = about(browser, TEST, {"build": TEST}, mpv=st, player=got)
+            _, _, _, err = about(app, TEST, {"build": TEST}, mpv=st, player=got)
             check(f"video player, {state or 'an older backend'}",
                   (got[0] is None if want is None else want in got[0]) and not err
                   and got[1] is (state in ("other", "missing")), (got, err))
 
         nasty = dict(TEST, branch="<img src=x onerror=boom()>&\"'")
-        _, line, _, err = about(browser, nasty, {"build": nasty})
+        _, line, _, err = about(app, nasty, {"build": nasty})
         check("a branch name is shown as text", line.startswith("<img src=x") and not err, (line, err))
         browser.close()
     failed = [r for r in results if not r[1]]
