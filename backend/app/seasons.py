@@ -8,6 +8,10 @@ seasons. docs/plan-v0.4.0.md has the survey behind the rule used here.
 Display only: watch progress, sync, downloads and the source cache all keep
 TMDB's (season, episode). A layout is the conversion table between the two.
 
+It also knows the shows whose episode numbers run on from season to season
+(season_starts, v0.5.0): everything that turns TMDB's episode counts into
+episode numbers goes through it.
+
 Used by routers/tmdb.py (the title response carries `layout`,
 `layout_choices` and `layout_choice`), routers/library.py (Continue
 Watching labels) and the downloads router (file names).
@@ -57,6 +61,61 @@ def is_anime(details: dict) -> bool:
     return ANIMATION in genres and japanese
 
 
+# How far TMDB's episode_count may trail the last aired episode before that
+# means anything (season_starts).
+COUNT_LAG = 2
+
+
+def regular_seasons(details: dict) -> list[tuple[int, int]]:
+    """(season number, episode_count) of TMDB's seasons in order, specials
+    (season 0) left out."""
+    return sorted((s["season_number"], s.get("episode_count") or 0)
+                  for s in details.get("seasons") or []
+                  if isinstance(s, dict) and isinstance(s.get("season_number"), int)
+                  and s["season_number"] > 0)
+
+
+def season_starts(details: dict) -> dict[int, int]:
+    """{season: its first episode's number}, specials left out.
+
+    1 for nearly every show. For a few TMDB numbers the episodes straight
+    through (Naruto: S1E1-52, S2E53-104, S3E105-158, S4E159-220): 8 of the
+    330 anime in the survey, where a season starts at 1 + the episodes of
+    the seasons before it. The details only have counts, so the last aired
+    episode tells: its number is too high for its season's own count, and
+    fits where the season would be if the numbers ran on. S4E220 of 62
+    episodes, after 158 others.
+
+    Both tests allow for a count that trails by COUNT_LAG: 13 aired of "12"
+    is a normal show (S2E13 after a 12-episode season would fit "running on"
+    too). A number that fits neither way counts as normal, and so does a
+    running show until its last season passes its own count: S1 of 12, then
+    S2E13-36, reads as normal up to S2E26. desktop/src/watched.js
+    (seasonStart) has the same rule: change both."""
+    counts = regular_seasons(details)
+    starts, before = {}, 0
+    for n, count in counts:
+        starts[n] = before + 1
+        before += count
+    last = details.get("last_episode_to_air") or {}
+    last_s, last_e = last.get("season_number"), last.get("episode_number")
+    count = dict(counts).get(last_s)
+    if (count and isinstance(last_e, int) and starts[last_s] > 1
+            and last_e > count + COUNT_LAG
+            and starts[last_s] <= last_e < starts[last_s] + count + COUNT_LAG):
+        return starts
+    return {n: 1 for n in starts}
+
+
+def real_number(starts: dict[int, int], season: int, episode: int) -> int:
+    """TMDB's number for a season's episode. Only differs for a number below
+    the season's first, which TMDB doesn't have: before v0.5.0 the app
+    counted every season from 1, so Naruto's S3E1 was the third season's
+    first episode. That is S3E105."""
+    first = starts.get(season, 1)
+    return episode if episode >= first else first + episode - 1
+
+
 def aired_episodes(details: dict) -> list[tuple[int, int]]:
     """Regular episodes (no specials) that have aired, in TMDB order, from
     the show details: every episode of the seasons before
@@ -65,15 +124,13 @@ def aired_episodes(details: dict) -> list[tuple[int, int]]:
     last_s, last_e = last.get("season_number"), last.get("episode_number")
     if not isinstance(last_s, int) or not isinstance(last_e, int):
         return []
+    starts = season_starts(details)
     out = []
-    for s in sorted((s for s in details.get("seasons") or []
-                     if isinstance(s, dict) and isinstance(s.get("season_number"), int)),
-                    key=lambda s: s["season_number"]):
-        n = s["season_number"]
-        if n < 1 or n > last_s:
+    for n, count in regular_seasons(details):
+        if n > last_s:
             continue
-        count = last_e if n == last_s else (s.get("episode_count") or 0)
-        out += [(n, e) for e in range(1, count + 1)]
+        end = last_e if n == last_s else starts[n] + count - 1
+        out += [(n, e) for e in range(starts[n], end + 1)]
     return out
 
 
@@ -226,15 +283,14 @@ def to_tmdb(layout: dict | None, season: int, episode: int) -> tuple[int, int] |
 def absolute_number(details: dict, season: int, episode: int) -> int | None:
     """An episode's place in the whole show (specials left out), from TMDB's
     season episode counts: what anime releases often number by ("- 26").
-    None when TMDB doesn't list that season."""
+    The number itself for a show numbered straight through. None when TMDB
+    doesn't list that season."""
+    starts = season_starts(details)
     total = 0
-    for s in sorted((s for s in details.get("seasons") or []
-                     if isinstance(s, dict) and isinstance(s.get("season_number"), int)
-                     and s["season_number"] > 0),
-                    key=lambda s: s["season_number"]):
-        if s["season_number"] == season:
-            return total + episode
-        total += s.get("episode_count") or 0
+    for n, count in regular_seasons(details):
+        if n == season:
+            return total + real_number(starts, season, episode) - starts[n] + 1
+        total += count
     return None
 
 

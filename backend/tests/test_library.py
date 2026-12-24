@@ -4,6 +4,7 @@ These exercise the DB-direct code path (no TMDB / network), so the library
 works with no internet.
 """
 
+import json
 import sqlite3
 from pathlib import Path
 
@@ -235,6 +236,23 @@ def test_watch_complete_whole_season(tmp_path):
         assert rows[1][2] == 0 and rows[2][2] == 0
 
 
+def test_watch_complete_whole_season_when_numbers_run_on(tmp_path):
+    """The season's own numbers, from the TMDB details cached when the show
+    was opened (Naruto season 3: E105-158)."""
+    db = _mark_db(tmp_path)
+    conn = sqlite3.connect(db)
+    conn.execute("INSERT INTO tmdb_cache (path, payload, created_at, ttl_seconds) "
+                 "VALUES ('tv/46260', ?, 0, 1)", (json.dumps(NARUTO),))
+    conn.commit()
+    conn.close()
+    with TestClient(app) as client:
+        app.state.db_path = str(db)
+        r = client.post("/watch/complete", json={"title_id": 46260, "type": "tv", "season": 3,
+                                                 "whole_season": True, "episode_count": 54})
+        assert r.json() == {"completed": 54}
+        assert client.get("/watch/progress/46260/watched").json() == {"3": list(range(105, 159))}
+
+
 def test_delete_library_title(tmp_path):
     from app.downloads import DownloadManager
 
@@ -360,6 +378,32 @@ def test_next_aired_none_without_last_aired_or_seasons():
                                                        "episode_number": 5}}, 1, 1) is None
 
 
+# Real numbers (the owner's anime survey): TMDB runs them on from season to
+# season (seasons.season_starts).
+NARUTO = _show({0: 5, 1: 52, 2: 52, 3: 54, 4: 62}, (4, 220))
+HUNTER = _show({1: 62, 2: 74, 3: 12}, (3, 148))
+
+
+def test_next_aired_when_numbers_run_on():
+    assert next_aired_episode(NARUTO, 1, 52) == (2, 53)
+    assert next_aired_episode(NARUTO, 2, 53) == (2, 54)
+    assert next_aired_episode(NARUTO, 2, 104) == (3, 105)
+    assert next_aired_episode(NARUTO, 4, 219) == (4, 220)
+    assert next_aired_episode(NARUTO, 4, 220) is None
+    assert next_aired_episode(HUNTER, 2, 136) == (3, 137)
+    assert next_aired_episode(HUNTER, 3, 148) is None
+    # A row from before v0.5.0 ("S3E1") counts from the season's start.
+    assert next_aired_episode(NARUTO, 3, 1) == (3, 106)
+    assert next_aired_episode(NARUTO, 3, 54) == (4, 159)
+
+
+def test_next_aired_every_step_of_a_show_that_runs_on():
+    at, seen = (1, 1), [(1, 1)]
+    while (at := next_aired_episode(NARUTO, *at)) is not None:
+        seen.append(at)
+    assert [e for _, e in seen] == list(range(1, 221))
+
+
 def _watch_items(tmp_path, rows, details):
     db_path = tmp_path / "nu.db"
     init_db(db_path)
@@ -393,6 +437,16 @@ def test_watch_list_next_up_after_completed_episode(tmp_path):
     assert (card["season"], card["episode"]) == (8, 10)
     assert card["position_ms"] == 0 and card["completed"] is False
     assert card["title"] == "Show"
+
+
+def test_watch_list_next_up_when_numbers_run_on(tmp_path):
+    by_id = _watch_items(tmp_path, [(46260, "tv", 1, 52, 1, 1, 1), (46298, "tv", 2, 63, 1, 1, 1),
+                                    (31910, "tv", 3, 71, 1, 1, 1)],
+                         {46260: NARUTO, 46298: HUNTER,
+                          31910: _show({1: 32, 2: 21, 3: 18}, (3, 71))})
+    assert (by_id[46260]["season"], by_id[46260]["episode"]) == (2, 53)
+    assert (by_id[46298]["season"], by_id[46298]["episode"]) == (2, 64)
+    assert 31910 not in by_id, "caught up"
 
 
 def test_watch_list_finished_and_caught_up_shows_drop_out(tmp_path):

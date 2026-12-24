@@ -15,7 +15,7 @@ import time
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel
 
-from app import seasons, watch
+from app import library, seasons, watch
 from app.sync import normalize_ts, push_key_for
 from app.title_identity import TYPES, resolve_type_db
 
@@ -28,7 +28,8 @@ def next_aired_episode(details: dict, season: int, episode: int):
     """The episode after (season, episode) that has already aired, or None.
 
     Uses a TMDB tv details payload: `seasons` (episode_count per season;
-    specials, season 0, skipped) and `last_episode_to_air`. episode_count
+    specials, season 0, skipped; a season's numbers don't always start at 1,
+    seasons.season_starts) and `last_episode_to_air`. episode_count
     includes announced episodes, so the aired check is what stops a card for
     an episode that isn't out yet. Without last_episode_to_air nothing counts
     as aired.
@@ -37,23 +38,18 @@ def next_aired_episode(details: dict, season: int, episode: int):
     last_s, last_e = last.get("season_number"), last.get("episode_number")
     if not isinstance(last_s, int) or not isinstance(last_e, int):
         return None
-    seasons = sorted(
-        (s for s in (details.get("seasons") or [])
-         if isinstance(s, dict) and isinstance(s.get("season_number"), int)
-         and s["season_number"] > 0 and (s.get("episode_count") or 0) > 0),
-        key=lambda s: s["season_number"],
-    )
+    starts = seasons.season_starts(details)
     candidate = None
-    for s in seasons:
-        n = s["season_number"]
-        if n < season:
+    for n, count in seasons.regular_seasons(details):
+        if n < season or not count:
             continue
         if n == season:
-            if episode < s["episode_count"]:
-                candidate = (n, episode + 1)
+            nxt = seasons.real_number(starts, season, episode) + 1
+            if nxt < starts[n] + count:
+                candidate = (n, nxt)
                 break
             continue
-        candidate = (n, 1)
+        candidate = (n, starts[n])
         break
     if candidate is None or candidate > (last_s, last_e):
         return None
@@ -347,7 +343,8 @@ class MarkRequest(BaseModel):
 
     A movie: title_id (+ type). One episode: season + episode. Several
     episodes of a season ("up to here", a season's aired episodes): season +
-    episodes. whole_season: season + episode_count marks 1..episode_count;
+    episodes. whole_season: season + episode_count marks that many from the
+    season's first (seasons.season_starts, from the cached TMDB details);
     unmarking a whole season or show clears every row it has.
     """
     title_id: int
@@ -358,6 +355,18 @@ class MarkRequest(BaseModel):
     whole_season: bool = False
     whole_show: bool = False
     episode_count: int | None = None
+
+
+def _season_start(db: str, title_id: int, season: int) -> int:
+    """The number of a season's first episode, from the TMDB details cached
+    when the show was opened; 1 without them."""
+    conn = sqlite3.connect(db)
+    conn.row_factory = sqlite3.Row
+    try:
+        details = library._cached_details(conn, title_id, "tv")
+    finally:
+        conn.close()
+    return seasons.season_starts(details or {}).get(season, 1)
 
 
 def _schedule_push(request: Request, db: str, title_id: int, media_type: str) -> None:
@@ -386,7 +395,8 @@ def complete(req: MarkRequest, request: Request):
         count = len(eps)
     elif req.whole_season and req.season is not None:
         count = req.episode_count or 0
-        for ep in range(1, count + 1):
+        first = _season_start(db, req.title_id, req.season)
+        for ep in range(first, first + count):
             watch.upsert_complete(db, req.title_id, req.season, ep, media_type)
     elif req.season is not None and req.episode is not None:
         watch.upsert_complete(db, req.title_id, req.season, req.episode, media_type)
@@ -497,16 +507,7 @@ def aired_episode_count(details: dict) -> int | None:
     last_s, last_e = last.get("season_number"), last.get("episode_number")
     if not isinstance(last_s, int) or not isinstance(last_e, int) or last_s < 1:
         return None
-    total = 0
-    for s in details.get("seasons") or []:
-        if not isinstance(s, dict) or not isinstance(s.get("season_number"), int):
-            continue
-        n, count = s["season_number"], s.get("episode_count") or 0
-        if 0 < n < last_s:
-            total += count
-        elif n == last_s:
-            total += last_e
-    return total
+    return len(seasons.aired_episodes(details))
 
 
 class StatusTitle(BaseModel):
@@ -593,7 +594,11 @@ async def watch_status(req: StatusRequest, request: Request):
         last_ep = (last["season_number"], last["episode_number"])
         eps = [r for r in trows if r["season"] is not None and r["episode"] is not None
                and r["season"] > 0 and (r["season"], r["episode"]) <= last_ep]
-        watched = len({(r["season"], r["episode"]) for r in eps if r["completed"]})
+        # real_number: a row from before v0.5.0 and the real one for the same
+        # episode count once.
+        starts = seasons.season_starts(details)
+        watched = len({(r["season"], seasons.real_number(starts, r["season"], r["episode"]))
+                       for r in eps if r["completed"]})
         started = [r for r in eps if not r["completed"] and (r["duration_ms"] or 0) > 0]
         part = 0.0
         if started:
