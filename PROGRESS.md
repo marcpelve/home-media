@@ -313,8 +313,10 @@ Also in the release: the Drive panel's pending count and Sync now refresh
       create (reading every remote doc every 5 minutes: done in 0.4.3)
 - [x] Review 2026-12-19: For You per tab (§1), record our own pushes'
       Drive version (§2): done in 0.4.4
-- [ ] Review 2026-12-23: releases wait for the tests (§2), a new install
-      without a TMDB key (§3)
+- [x] Review 2026-12-23: releases wait for the tests (§2), a new install
+      without a TMDB key (§3): done in 0.5.0
+- [ ] Review 2026-12-24 (docs/review-2026-12-24-v0.5.0.md): the Downloads
+      highlight, the port check, TorBox's 404 warnings, narrow windows
 
 ## Legend
 
