@@ -21,7 +21,7 @@ from fastapi.responses import JSONResponse
 from app.config import load_config
 from app.db import init_db
 from app.drive_auth import make_cloud_backend
-from app import build_info, memtrace
+from app import build_info, memtrace, mpv_build
 from app.sync import (BUSY, SHUTDOWN_FLUSH_BUDGET_S, SHUTDOWN_HTTP_TIMEOUT_S,
                       ProgressPusher, read_counts, run_full_sync,
                       startup_pull)
@@ -160,7 +160,8 @@ async def lifespan(app: FastAPI):
     app.state.download_dir = _config.download_dir
     app.state.poster_dir = _config.poster_dir
     # mpv is spawned lazily on the first /play; stopped on shutdown.
-    app.state.mpv = MpvClient(mpv_path=_config.mpv_path)
+    app.state.mpv = MpvClient(mpv_path=_config.mpv_path,
+                              config_dir=str(Path(_config.db_path).resolve().parent / "mpv"))
     # Saves watch progress while mpv plays (started per play by /play). The
     # pusher is created further down, so it is looked up when needed.
     # Switches the display to HDR for HDR videos (Windows only), and undoes
@@ -343,6 +344,13 @@ app.include_router(settings_router)
 def health():
     # build: Settings > About compares it with the app's own (build_info.py).
     return {"status": "ok", "app": "home-media", "build": build_info.BUILD}
+
+
+@app.get("/mpv")
+def mpv_status():
+    """Settings > About: which mpv is here, and if it's the one this version
+    was built with (mpv_build.py)."""
+    return mpv_build.status(app.state.mpv.mpv_path)
 
 
 @app.post("/startup-timing")

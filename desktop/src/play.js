@@ -310,12 +310,8 @@ async function pickSource(d, source, season, episode, mode, reporter, signal) {
     const shown = shownSE(d, season, episode);
     const label = (source.title || d.title || d.name) + (episode ? ` S${shown.season}E${shown.episode}` : "");
     const start = await savedStartSeconds(d.id, season, episode, d._type);
-    await api("/play", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ url: resolved.download_url, file_path: label, start_seconds: start,
-                             title_id: d.id, type: d._type, season, episode }),
-    });
+    await apiPlay({ url: resolved.download_url, file_path: label, start_seconds: start,
+                    title_id: d.id, type: d._type, season, episode });
     r.done();
     navPush("nowplaying", { id: d.id, type: d._type, source, season, episode });
     return { ok: true };

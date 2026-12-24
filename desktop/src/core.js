@@ -24,6 +24,17 @@ async function api(path, opts) {
   return res.json();
 }
 
+// POST /play. 503 means the player itself is missing, and the backend says
+// what to do about it.
+async function apiPlay(body) {
+  const res = await fetch(API + "/play", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  if (res.ok) return res.json();
+  const said = res.status === 503 ? await res.json().catch(() => null) : null;
+  throw new Error((said && said.detail) || `${res.status} ${res.statusText}`);
+}
+
 console.log("[DEBUG] __TAURI__:", typeof window.__TAURI__);
 console.log("[DEBUG] __TAURI_INTERNALS__:", typeof window.__TAURI_INTERNALS__);
 console.log("[DEBUG] __TAURI_INTERNALS__.invoke:", typeof window.__TAURI_INTERNALS__?.invoke);

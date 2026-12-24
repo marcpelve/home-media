@@ -33,7 +33,10 @@ import threading
 import time
 from collections import deque
 from ctypes import wintypes
+from pathlib import Path
 from typing import Protocol
+
+from app import mpv_build
 
 log = logging.getLogger("app.mpv")
 
@@ -88,7 +91,7 @@ class _OVERLAPPED(ctypes.Structure):
     ]
 
 
-# Arguments every launch gets (they override a user mpv.conf).
+# Arguments every launch gets.
 # - hwdec=auto-safe: hardware decoding (d3d11va here) when it's known to work.
 # - fs: start fullscreen.
 BASE_ARGS = [
@@ -140,7 +143,18 @@ class MpvError(RuntimeError):
     """Raised when mpv replies with an error, times out, or IPC fails."""
 
 
+class MpvMissing(MpvError):
+    """There's no mpv to start. The message is shown to the user."""
+
+
 def default_mpv_path() -> str:
+    """For running from source: the pinned mpv if it was downloaded
+    (desktop/scripts/mpv.cjs, any local build does it), else what's there."""
+    pin = mpv_build.PIN
+    pinned = (Path(__file__).resolve().parents[2] / "desktop" / ".mpv"
+              / f"{pin['build']}-{pin['commit']}" / "mpv.exe")
+    if os.name == "nt" and pinned.is_file():
+        return str(pinned)
     found = shutil.which("mpv")
     if found:
         return found
@@ -285,11 +299,13 @@ class MpvClient:
         socket_name: str = "",
         extra_args: list[str] | None = None,
         transport: Transport | None = None,
+        config_dir: str = "",
     ) -> None:
         self._mpv_path = mpv_path or default_mpv_path()
         self._socket_name = socket_name or f"hm-mpv-{os.getpid()}"
         self._pipe_path = f"\\\\.\\pipe\\{self._socket_name}"
         self._extra_args = list(extra_args or [])
+        self._config_dir = config_dir
         # Monitor index mpv was launched on (None = mpv's default).
         self._screen: int | None = None
         self._mode = DEFAULT_MODE
@@ -323,6 +339,8 @@ class MpvClient:
             self._transport.connect()
             self._running = True
             self._fresh_start_reason = None
+            if self._proc is not None:
+                self._log_version()
 
     def ensure_running(self, screen: int | None = None,
                        mode: str | None = None) -> None:
@@ -367,6 +385,12 @@ class MpvClient:
         args = [self._mpv_path, "--idle",
                 f"--input-ipc-server={self._pipe_path}", *BASE_ARGS,
                 *PLAYBACK_MODES[self._mode]]
+        if self._config_dir:
+            # The app's own folder, normally empty, instead of the user's
+            # %APPDATA%\mpv: a mpv.conf, keys or scripts there changed
+            # playback in ways nobody saw (until 0.5.0). Not --no-config,
+            # which also turns off mpv's shader cache; this keeps it.
+            args.append(f"--config-dir={self._config_dir}")
         if self._screen is not None:
             # --screen alone: mpv places the window on that monitor before
             # going fullscreen, and fullscreen follows whichever monitor the
@@ -404,13 +428,30 @@ class MpvClient:
         """The mpv executable this client will launch (after fallbacks)."""
         return self._mpv_path
 
+    def _log_version(self) -> None:
+        try:
+            version = self.command(["get_property", "mpv-version"], timeout=3).get("data")
+        except MpvError as e:
+            log.warning("couldn't read mpv's version: %s", e)
+            return
+        mpv_build.log_version(version)
+
     def _spawn_process(self) -> None:
+        if self._config_dir:
+            try:
+                os.makedirs(self._config_dir, exist_ok=True)
+            except OSError as e:  # mpv runs without it
+                log.warning("couldn't create %s: %s", self._config_dir, e)
         try:
             self._proc = subprocess.Popen(
                 self.launch_args(),
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
+        except FileNotFoundError as e:
+            log.error("no mpv at %r: %s", self._mpv_path, e)
+            raise MpvMissing("The video player (mpv.exe) is missing. "
+                             "Reinstall Home Media to put it back.") from e
         except OSError as e:
             log.error("could not start mpv at %r: %s", self._mpv_path, e)
             raise

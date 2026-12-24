@@ -616,6 +616,29 @@ async function showBackendBuild(panel, build) {
   box.style.display = "";
 }
 
+// The video player: the mpv this version was built with, or a warning when
+// it's another one or gone (backend/app/mpv_build.py).
+function mpvLine(st) {
+  if (!st || !st.state) return null;
+  const pinned = "mpv " + st.build + " (" + st.commit + ")";
+  if (st.state === "pinned") return { text: "Video player: " + pinned };
+  if (st.state === "missing") {
+    return { warn: true, text: "\u26a0 The video player (mpv.exe) is missing. Reinstall Home Media to put it back." };
+  }
+  return { warn: true, text: "\u26a0 This isn't the video player this version was built with, " + pinned +
+    ". Playback may differ. Reinstall Home Media to put it back." };
+}
+
+async function showMpv(panel) {
+  let line;
+  try { line = mpvLine(await api("/mpv")); } catch (e) { return; }  // an older backend
+  const box = panel.querySelector("#upd-mpv");
+  if (!line || !box) return;
+  box.textContent = line.text;
+  box.classList.toggle("muted", !line.warn);
+  box.style.display = "";
+}
+
 /* Settings > About: the version and build, and app updates (Tauri updater via
    GitHub Releases). */
 async function loadUpdatesStatus() {
@@ -635,11 +658,12 @@ async function loadUpdatesStatus() {
       (kind ? ' <span class="muted build-kind">\u00b7 ' + kind + '</span>' : '') + '</h2>' +
     (build ? '<p class="muted" id="upd-build">' + buildLines(build).map(esc).join("<br>") + '</p>' : '') +
     '<p id="upd-backend" style="display:none"></p>' +
+    '<p class="muted" id="upd-mpv" style="display:none"></p>' +
     '<button class="btn" id="upd-check">Check for updates</button>' +
     '<p class="muted" id="upd-status"></p>' +
     '<button class="btn" id="upd-install" style="display:none">Install update &amp; restart</button>';
   panel.querySelector("#upd-check").addEventListener("click", () => checkForUpdate(panel));
-  await showBackendBuild(panel, build);
+  await Promise.all([showBackendBuild(panel, build), showMpv(panel)]);
 }
 
 async function checkForUpdate(panel) {

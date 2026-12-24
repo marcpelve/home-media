@@ -44,6 +44,24 @@ jobs:
       - name: Test
         run: python -m pytest tests -q -p no:cacheprovider
 
+  # The tests above fake mpv. This starts the pinned mpv.exe itself, so a new
+  # one that drops an option or breaks play next's buttons can't slip in.
+  player:
+    name: Player (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Download the pinned mpv
+        run: node desktop/scripts/mpv.cjs
+      - name: Check it with the app's code
+        run: |
+          python -m pip install -r backend/requirements.txt
+          python backend/check_mpv.py
+
   browser:
     name: Browser (Linux)
     runs-on: ubuntu-latest

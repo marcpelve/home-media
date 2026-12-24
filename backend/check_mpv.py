@@ -1,0 +1,135 @@
+"""Starts the real pinned mpv.exe with the app's own code and options.
+
+The tests fake mpv, so an option a newer mpv dropped, a changed property or a
+script that stops working wouldn't show there. GitHub runs this on Windows on
+every push and before a release (tests.yml). Smoothness and colours it can't
+judge: that needs the PCs (AGENTS.md, "mpv").
+
+Only runs on GitHub: it opens a window and writes a mpv.conf of its own to
+%APPDATA%\\mpv, to see that the app's mpv ignores it.
+"""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from app import mpv_build  # noqa: E402
+from app.hdr_lowspec import COUNTERS  # noqa: E402
+from app.mpv import BASE_ARGS, PLAYBACK_MODES, MpvClient, default_mpv_path  # noqa: E402
+
+CLIP = "av://lavfi:testsrc2=size=1280x720:rate=24:duration=60"
+# Read for playback, HDR and play next; missing ones would only be logged.
+PROPERTIES = ("video-params", "track-list", "chapter-list", "display-names", "osd-dimensions",
+              "idle-active", "display-fps", *COUNTERS)
+failed = 0
+
+
+def check(name: str, ok, detail="") -> None:
+    global failed
+    failed += not ok
+    print(("PASS " if ok else "FAIL ") + name + (f"  [{detail}]" if detail != "" else ""), flush=True)
+
+
+def options_of(args: list[str]) -> dict[str, str]:
+    pairs = (a.removeprefix("--").partition("=") for a in args)
+    return {name: value or "yes" for name, _, value in pairs}
+
+
+def run_mode(path: str, mode: str, config_dir: str) -> None:
+    print(f"--- {mode}", flush=True)
+    # A software renderer: these machines have no graphics card.
+    client = MpvClient(mpv_path=path, config_dir=config_dir, socket_name=f"check-{mode}",
+                       extra_args=["--ao=null", "--d3d11-warp=yes"])
+    client.start(mode=mode)  # an option mpv doesn't know ends it here
+    try:
+        version = client.get_property("mpv-version")
+        check("it's the pinned mpv", mpv_build.is_pinned_version(version), version)
+        for name, want in options_of(BASE_ARGS + PLAYBACK_MODES[mode]).items():
+            got = client.get_property(f"options/{name}")
+            got = {True: "yes", False: "no"}.get(got, got) if isinstance(got, bool) else got
+            got = ",".join(got) if isinstance(got, list) else got
+            check(f"--{name}={want}", str(got) == want, got)
+        check("a personal mpv.conf is ignored", client.get_property("volume") == 100,
+              client.get_property("volume"))
+        check("languages", client.set_track_prefs(["ja", "en"], ["en"]) == [])
+        client.play(CLIP)
+        check("a file loads", client.wait_loaded())
+        time.sleep(3)
+        first = client.read_position()["time_pos"]
+        time.sleep(1)
+        second = client.read_position()["time_pos"]
+        check("it plays", first is not None and second is not None and second > first, f"{first} -> {second}")
+        check("it draws with gpu-next", client.get_property("current-vo") == "gpu-next",
+              client.get_property("current-vo"))
+        for name in PROPERTIES:
+            try:
+                client.get_property(name)
+                ok = True
+            except Exception as e:
+                ok = e
+            check(f"property {name}", ok is True, "" if ok is True else ok)
+
+        # Play next's countdown (home_media.lua), through to its answer.
+        client.drain_events()
+        client.command(["script-message", "hm-offer", json.dumps(
+            {"id": 7, "caption": "Next: S1 E2", "next": "Play next", "dismiss": "Cancel", "seconds": 1})])
+        answer, until = None, time.monotonic() + 10
+        while answer is None and time.monotonic() < until:
+            time.sleep(0.25)
+            for e in client.read_state()["events"]:
+                if e.get("event") == "client-message" and e.get("args", [""])[0] == "hm-choice":
+                    answer = e["args"]
+        check("play next's countdown answers", answer == ["hm-choice", "7", "next", "countdown"], answer)
+
+        # Low spec's switch (hdr_lowspec.py).
+        client.set_property("vo", "gpu")
+        check("the fast profile", client.command(["apply-profile", "fast"]).get("error") == "success")
+        time.sleep(2)
+        check("Low spec draws with gpu", client.get_property("current-vo") == "gpu",
+              client.get_property("current-vo"))
+        check("still alive", client.is_alive())
+    finally:
+        client.stop()
+
+
+def main() -> int:
+    if os.name != "nt" or not os.environ.get("GITHUB_ACTIONS"):
+        print(__doc__)
+        return 2
+    path = default_mpv_path()
+    check("the file is the pinned one", mpv_build.status(path)["state"] == "pinned", path)
+    personal = Path(os.environ["APPDATA"]) / "mpv" / "mpv.conf"
+    personal.parent.mkdir(parents=True, exist_ok=True)
+    personal.write_text("volume=37\n")
+    # That it would count: the same mpv, started the way it was until 0.5.0.
+    bare = MpvClient(mpv_path=path, socket_name="check-bare", extra_args=["--vo=null", "--ao=null"])
+    bare.start()
+    check("(without the app's folder it isn't)", bare.get_property("volume") == 37, bare.get_property("volume"))
+    bare.stop()
+
+    cache = Path(os.environ["LOCALAPPDATA"]) / "mpv" / "cache"
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        for mode in PLAYBACK_MODES:
+            try:
+                run_mode(path, mode, str(Path(tmp) / "mpv"))
+            except Exception as e:
+                check(f"{mode} ran", False, repr(e))
+    files = sum(1 for f in cache.rglob("*") if f.is_file()) if cache.exists() else 0
+    check("mpv keeps its shader cache", files > 0, f"{files} files in {cache}")
+    print(f"{failed} failed", flush=True)
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    try:
+        code = main()
+    finally:
+        subprocess.run(["taskkill", "/f", "/im", "mpv.exe"], capture_output=True) \
+            if os.environ.get("GITHUB_ACTIONS") and os.name == "nt" else None
+    sys.exit(code)

@@ -4,6 +4,7 @@ Two parts: scripts/build.cjs stamps the app and the staged backend (run with
 node on a copy of desktop/ in a throwaway git repo), and About shows it, with
 a warning when the backend comes from another build.
 """
+import hashlib
 import json
 import os
 import re
@@ -18,6 +19,7 @@ from playwright.sync_api import sync_playwright
 
 FRONTEND = os.environ.get("HM_FRONTEND", "http://127.0.0.1:5199/index.html")
 DESKTOP = Path(__file__).resolve().parents[1]
+PIN = json.loads((DESKTOP.parent / "backend" / "app" / "mpv_pin.json").read_text(encoding="utf-8"))
 STUB = """
 window.__TAURI_INTERNALS__ = {
   invoke: (cmd) => Promise.resolve(cmd === "app_get_version" ? "0.4.4" : null),
@@ -46,7 +48,18 @@ def stamping():
         (desk / "src-tauri").mkdir()
         (desk / "src-tauri" / "tauri.conf.json").write_text('{"version": "9.8.7"}')
         (desk / "package.json").write_text('{"type": "module"}')
-        (repo / ".gitignore").write_text("dist/\nresources/\n")
+        (repo / ".gitignore").write_text("dist/\nresources/\n.mpv/\n")
+        # A small stand-in for mpv, already downloaded, so nothing is fetched.
+        exe, dll = b"the pinned mpv", b"the dll"
+        sha = lambda b: hashlib.sha256(b).hexdigest()  # noqa: E731
+        pin = {"build": "20990101", "commit": "abc1234567", "url": "http://127.0.0.1:9/x/mpv.7z",
+               "sha256": "0" * 64, "files": {"mpv.exe": sha(exe), "d3dcompiler_43.dll": sha(dll)}}
+        (repo / "backend" / "app").mkdir(parents=True)
+        (repo / "backend" / "app" / "mpv_pin.json").write_text(json.dumps(pin))
+        cache = desk / ".mpv" / "20990101-abc1234567"
+        cache.mkdir(parents=True)
+        (cache / "mpv.exe").write_bytes(exe)
+        (cache / "d3dcompiler_43.dll").write_bytes(dll)
         env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "GITHUB_", "DRIVE_"))}
 
         def git(*args):
@@ -82,6 +95,20 @@ def stamping():
         check("a detached checkout finds its branch", got["branch"] == "v0.4.5/round-1", got)
         check("the staged backend has the same stamp",
               json.loads((staged / "build.json").read_text()) == got)
+
+        # The pinned mpv goes next to the backend (0.5.0).
+        check("the pinned mpv is bundled", (staged / "mpv.exe").read_bytes() == exe
+              and (staged / "d3dcompiler_43.dll").read_bytes() == dll and "20990101" in output[-1])
+        (staged / "mpv.exe").write_bytes(b"some other mpv")  # as an older build-test.bat stages
+        build()
+        check("another mpv there is replaced", (staged / "mpv.exe").read_bytes() == exe)
+        (staged / "mpv.exe").write_bytes(b"some other mpv")
+        (cache / "mpv.exe").write_bytes(b"half a download")
+        failed = subprocess.run(["node", "scripts/build.cjs"], cwd=desk, env=env, capture_output=True, text=True)
+        check("no pinned mpv to be had: the build fails and says why",
+              failed.returncode != 0 and "no mpv for this build" in failed.stderr
+              and "127.0.0.1:9" in failed.stderr, failed.stderr[-300:])
+        (cache / "mpv.exe").write_bytes(exe)
 
         # The Google client for Drive sign-in, from the environment (v0.4.5).
         client = staged / "drive-client.json"
@@ -127,8 +154,9 @@ def stamping():
 
 # --- Settings > About ---------------------------------------------------------
 
-def about(browser, app_build, health):
-    """(heading, build line, backend warning, its page errors)"""
+def about(browser, app_build, health, mpv=None, player=None):
+    """(heading, build line, backend warning, its page errors). player: a
+    list that gets the video player line and whether it's a warning."""
     page = browser.new_page(viewport={"width": 1920, "height": 1080}, timezone_id="America/New_York")
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
@@ -145,6 +173,8 @@ def about(browser, app_build, health):
         path = r.request.url.split("8790", 1)[1].split("?")[0]
         if path == "/health":
             return r.fulfill(json=health)
+        if path == "/mpv":
+            return r.fulfill(json=mpv) if mpv else r.fulfill(status=404, json={"detail": "Not Found"})
         if path in ("/tmdb/status", "/sources/status"):
             return r.fulfill(json={"configured": True})
         if path in ("/tmdb/popular", "/tmdb/latest"):
@@ -162,6 +192,9 @@ def about(browser, app_build, health):
       document.body.replaceChildren(d); await loadUpdatesStatus(); }""")
     line = page.query_selector("#upd-build")
     warn = page.query_selector("#upd-backend")
+    if player is not None:
+        box = page.query_selector("#upd-mpv")
+        player += [box.inner_text(), "muted" not in box.get_attribute("class")] if box.is_visible() else [None, False]
     out = (page.inner_text("#updates-panel h2"), line.inner_text() if line else None,
            warn.inner_text() if warn.is_visible() else None, errors)
     page.close()
@@ -202,6 +235,16 @@ def main():
         h, line, warn, err = about(browser, None, {"build": TEST})
         check("from source: Development build, no line or warning",
               h.endswith("Development build") and line is None and warn is None and not err, (h, line, warn, err))
+
+        name = f"mpv {PIN['build']} ({PIN['commit']})"
+        for state, want in (("pinned", f"Video player: {name}"), ("other", "Playback may differ"),
+                            ("missing", "is missing. Reinstall"), (None, None)):
+            got = []
+            st = state and {"state": state, "build": PIN["build"], "commit": PIN["commit"], "path": "x"}
+            _, _, _, err = about(browser, TEST, {"build": TEST}, mpv=st, player=got)
+            check(f"video player, {state or 'an older backend'}",
+                  (got[0] is None if want is None else want in got[0]) and not err
+                  and got[1] is (state in ("other", "missing")), (got, err))
 
         nasty = dict(TEST, branch="<img src=x onerror=boom()>&\"'")
         _, line, _, err = about(browser, nasty, {"build": nasty})
