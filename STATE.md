@@ -1057,6 +1057,16 @@ Full design: PLAN.md. This file tracks multi-session progress.
   v0.5.0/close-button. The Back button waits for the mini player.
   After the user's first look: smaller (72 to 60) and a 0.5 s fade. If the
   fade is good, the play next buttons may get it too.
+- (2026-12-24) Skip intro (branch v0.5.0/skip-intro), from the file's chapters
+  only. The rule was tried on 145 real episodes' chapter lists: 106 of 110
+  openings found (the rest are under 10 s), nothing that was story. Many files
+  have no named chapters; backend.log lists the first ones for each episode
+  ("skip intro: no intro among the chapters"), which shows how often.
+- (2026-12-24) AniSkip looked at and left out: its data of 2026-12-21 has two
+  submissions for the same length for 4,845 episodes, and they agree within
+  3 s for 48%. It also needs a TMDB-to-MyAnimeList table (Fribb/anime-lists,
+  by TVDB season). TheIntroDB, IntroDB and SkipDB are free for other shows,
+  and contradict each other too.
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 

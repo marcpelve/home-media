@@ -87,6 +87,16 @@ def run_mode(path: str, mode: str, config_dir: str) -> None:
                     answer = e["args"]
         check("play next's countdown answers", answer == ["hm-choice", "7", "next", "countdown"], answer)
 
+        # Skip intro: Enter jumps to its end. Enter only does that while the
+        # button shows, which it does by itself when the intro starts.
+        client.command(["script-message", "hm-skip", json.dumps(
+            {"from": 0, "to": 40, "text": "Skip intro", "show": 20})])
+        time.sleep(1)
+        client.command(["keypress", "ENTER"])
+        time.sleep(1.5)
+        at = client.read_position()["time_pos"]
+        check("skip intro jumps to its end", at is not None and 39 < at < 45, at)
+
         # Low spec's switch (hdr_lowspec.py).
         client.set_property("vo", "gpu")
         check("the fast profile", client.command(["apply-profile", "fast"]).get("error") == "success")

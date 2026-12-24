@@ -9,11 +9,19 @@
 --         script-message hm-button <json>   one button that shows only while
 --                          the mouse moves: {id, caption, next, busy}
 --         script-message hm-button-off      no longer
+--         script-message hm-skip <json>     this file's intro, once its times
+--                          are known: {from, to, text, show}, in seconds
 --   out:  script-message hm-choice <id> next|dismiss key|mouse|countdown
+--         script-message hm-skipped key|mouse
 -- seconds: count down on the first button and choose it at 0 (stands still
 --   while paused). Without it the buttons wait.
 -- An offer covers the mouse button; once answered "dismiss" or cleared, the
 -- mouse button works again, until the file ends or hm-button-off.
+--
+-- Skip intro shows by itself for the first "show" seconds of the intro, and on
+-- mouse movement until it ends. It jumps to the end right here, without the
+-- backend. It shares the mouse button's place: an intro is over long before
+-- the next episode comes up.
 --
 -- The close button, top right, needs no message: it shows on any mouse
 -- movement while something plays, and quits mpv like its q key does. The
@@ -33,6 +41,9 @@ local overlay = mp.create_osd_overlay("ass-events")
 -- offer: what's on screen now. quiet: the button that waits for the mouse.
 local offer, quiet, buttons, selected, left, message = nil, nil, {}, 1, nil, nil
 local ticker, hider, bound, clicks = nil, nil, {}, false
+-- skip: the intro and its button. in_skip: playing it now. skip_until: shown
+-- without the mouse until then (mp.get_time).
+local skip, in_skip, skip_until, skip_timer = nil, false, 0, nil
 -- The close button: its size and distance to the edges.
 local CLOSE, CLOSE_MARGIN = 60, 40
 local close_overlay = mp.create_osd_overlay("ass-events")
@@ -244,6 +255,13 @@ end
 local function choose(id, how)
     if not offer or message then return end
     release()
+    if offer == skip then
+        mp.commandv("seek", tostring(skip.to), "absolute+exact")
+        mp.commandv("script-message", "hm-skipped", how)
+        quiet = nil -- in_skip stays until the position has moved on
+        clear()
+        return
+    end
     mp.commandv("script-message", "hm-choice", tostring(offer.id), id, how)
     if id == "next" and offer.busy then
         message = offer.busy -- stays until the next file starts
@@ -294,7 +312,35 @@ end
 local function show_quiet()
     if offer ~= quiet then show(quiet) end
     if hider then hider:kill() end
-    hider = mp.add_timeout(hit() and HIDE_HOVER_S or HIDE_S, clear)
+    local wait = hit() and HIDE_HOVER_S or HIDE_S
+    if quiet == skip then wait = math.max(wait, skip_until - mp.get_time()) end
+    hider = mp.add_timeout(wait, clear)
+end
+
+local function check_skip()
+    local t = mp.get_property_number("time-pos")
+    -- Not in its last second: nothing left to skip.
+    local now_in = t ~= nil and t >= skip.from and t < skip.to - 1
+    if now_in == in_skip then return end
+    in_skip = now_in
+    if now_in then
+        if offer and offer == quiet and not message then clear() end
+        quiet = skip
+        skip_until = mp.get_time() + skip.show
+        if not offer then show_quiet() end
+    elseif quiet == skip then
+        if offer == skip then clear() end
+        quiet = nil
+    end
+end
+
+local function forget_skip()
+    if skip_timer then skip_timer:kill(); skip_timer = nil end
+    if skip and quiet == skip then
+        if offer == skip then clear() end
+        quiet = nil
+    end
+    skip, in_skip = nil, false
 end
 
 mp.register_script_message("hm-offer", function(json)
@@ -311,14 +357,24 @@ mp.register_script_message("hm-button", function(json)
     quiet = o
 end)
 mp.register_script_message("hm-button-off", function()
+    if quiet == skip then return end -- that one isn't play next's
     if offer and offer == quiet then clear() end
     quiet = nil
+end)
+mp.register_script_message("hm-skip", function(json)
+    local o = utils.parse_json(json or "")
+    if type(o) ~= "table" or not (tonumber(o.from) and tonumber(o.to) and o.text) then return end
+    forget_skip()
+    skip = { id = "skip", next = o.text, from = o.from, to = o.to, show = tonumber(o.show) or 0 }
+    skip_timer = mp.add_periodic_timer(0.25, check_skip)
+    check_skip()
 end)
 
 mp.observe_property("mouse-pos", "native", function(_, m)
     if not m then return end
     if m.hover == false then -- on another screen
-        if offer and offer == quiet and not message then clear() end
+        if offer and offer == quiet and not message
+            and not (quiet == skip and mp.get_time() < skip_until) then clear() end
         hide_close()
         return
     end
@@ -343,4 +399,4 @@ mp.observe_property("osd-dimensions", "native", function()
     if close_fade.level > 0 then draw_close() end
 end)
 -- Another file (the next episode, or anything else) starts clean.
-mp.register_event("start-file", function() quiet = nil; clear(); hide_close(); close_fade.off() end)
+mp.register_event("start-file", function() quiet = nil; forget_skip(); clear(); hide_close(); close_fade.off() end)

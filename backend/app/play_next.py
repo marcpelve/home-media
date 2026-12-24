@@ -59,7 +59,10 @@ EOF_WAIT_S = 20.0
 LINK_GOOD_S = 2 * 3600.0
 
 _CREDITS = re.compile(r"\b(credits?|outro|ending|closing|ed)\b", re.I)
-_NOT_CREDITS = re.compile(r"\b(opening|intro|op|start)\b", re.I)
+_NOT_CREDITS = re.compile(r"\b(opening|intro|op)\b", re.I)
+# Some files mark both ends: "Ending Start" and "Ending End". What follows the
+# second is a chapter of its own.
+_CREDITS_END = re.compile(r"\b(credits?|outro|ending|closing|ed)\W+end\W*$", re.I)
 _PREVIEW = re.compile(r"\b(preview|next|trailer|teaser)\b", re.I)
 # A chapter after the credits shorter than this isn't a scene.
 _SCENE_S = 20.0
@@ -90,13 +93,15 @@ def offer_times(chapters: list[dict] | None, duration: float) -> tuple[float, fl
         # An opening's credits come early; the end's are in the last third.
         if c["time"] < 0.66 * duration or c["time"] > end:
             continue
-        if not _CREDITS.search(title) or _NOT_CREDITS.search(title):
+        if (not _CREDITS.search(title) or _NOT_CREDITS.search(title)
+                or _CREDITS_END.search(title)):
             continue
         for j in range(i + 1, len(chapters)):
             until = chapters[j + 1]["time"] if j + 1 < len(chapters) else duration
             if (until - chapters[j]["time"] >= _SCENE_S
                     and not _PREVIEW.search(chapters[j].get("title") or "")
-                    and not _CREDITS.search(chapters[j].get("title") or "")):
+                    and (not _CREDITS.search(chapters[j].get("title") or "")
+                         or _CREDITS_END.search(chapters[j].get("title") or ""))):
                 break  # a scene after the credits: don't skip it
         else:
             return min(BUTTON_AT * duration, c["time"]), c["time"]
@@ -268,6 +273,10 @@ class PlayNext:
         run = self._starting
         if run is not None:
             run.cancelled.set()
+
+    def someone_is_there(self) -> None:
+        """A button was used: "Still watching?" starts counting again."""
+        self._in_a_row = 0
 
     def info(self) -> dict:
         """For GET /play/position."""

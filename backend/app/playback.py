@@ -105,6 +105,8 @@ class PlaybackWatcher:
         # the next one (there's no session, and HDR stays on for it).
         self.play_next = play_next
         self._handover = False
+        # SkipIntro (app/skip_intro.py) or None; main.py sets it.
+        self.skip_intro = None
 
     @staticmethod
     def _blank_state() -> dict:
@@ -176,6 +178,8 @@ class PlaybackWatcher:
             self._subs_checked = not self._slang
             if self.play_next is not None:
                 self.play_next.on_start(session)
+            if self.skip_intro is not None:
+                self.skip_intro.on_start(session)
             stop_evt = threading.Event()
             self._stop_evt = stop_evt
             self._thread = threading.Thread(
@@ -285,6 +289,8 @@ class PlaybackWatcher:
         if tp is not None and (self._last_saved_pos is None
                                or abs(tp - self._last_saved_pos) >= self._save_every_s):
             self._save(session)
+        if self.skip_intro is not None and self.skip_intro.on_tick(st) and self.play_next:
+            self.play_next.someone_is_there()
         if self.play_next is not None and self.play_next.on_tick(st):
             self._advance(session)
 

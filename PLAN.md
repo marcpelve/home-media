@@ -1103,6 +1103,11 @@ Tag v0.4.5 on e94e02c; PRs #48-#52. v0.4.4 (PRs #46-#47) is under S20.
   /play/position adds `playing_now`, `next` and `source`. /play/progress now
   saves what the watcher is playing, not the caller's episode.
 - **Setting:** `auto_play_next` ("1" by default).
+- **Skip intro** (`app/skip_intro.py`): `intro_times` finds the opening among
+  the file's chapters, or nothing. mpv gets the times once (`hm-skip`), and
+  home_media.lua shows the button, by itself for 8 s and then on mouse
+  movement, and jumps. "Intro" counts only when no chapter names the opening,
+  because in some files it's the story before it.
 - **Checked with a real mpv** (Linux, no display): four episodes in a row,
   the question after two, stopping after the last aired one.
 

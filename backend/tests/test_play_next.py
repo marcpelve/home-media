@@ -43,6 +43,10 @@ LINK = Prepared("https://cdn/e4.mkv", {"quality": "1080p", "size": 3.1, "provide
     ([{"title": "ED", "time": 1290}, {"title": "Preview", "time": 1380}], 1420, (1249.6, 1290)),
     ([{"title": "ED", "time": 1240}, {"title": "Part C", "time": 1330}], 1420, (1249.6, 1408)),
     ([{"title": "ED", "time": 1290}, {"title": "End", "time": 1410}], 1420, (1249.6, 1290)),
+    # Both ends marked: nothing, or a scene, after the ending.
+    ([{"title": "Ending Start", "time": 1320}, {"title": "Ending End", "time": 1410}], 1420, (1249.6, 1320)),
+    ([{"title": "Ending Start", "time": 1270}, {"title": "Ending End", "time": 1360}], 1420, (1249.6, 1408)),
+    ([{"title": "End Credits Start", "time": 2580}], 2700, (2376, 2580)),
 ])
 def test_when_to_offer(chapters, duration, want):
     assert offer_times(chapters, duration) == pytest.approx(want)
