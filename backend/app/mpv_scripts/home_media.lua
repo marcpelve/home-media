@@ -15,6 +15,10 @@
 -- An offer covers the mouse button; once answered "dismiss" or cleared, the
 -- mouse button works again, until the file ends or hm-button-off.
 --
+-- The close button, top right, needs no message: it shows on any mouse
+-- movement while something plays, and quits mpv like its q key does. The
+-- backend saves the position when mpv is gone (playback.py).
+--
 -- Left clicks are taken only while the pointer is on a button: mpv's own seek
 -- bar shows on the same mouse movement and needs them.
 --
@@ -29,6 +33,10 @@ local overlay = mp.create_osd_overlay("ass-events")
 -- offer: what's on screen now. quiet: the button that waits for the mouse.
 local offer, quiet, buttons, selected, left, message = nil, nil, {}, 1, nil, nil
 local ticker, hider, bound, clicks = nil, nil, {}, false
+-- The close button: its size and distance to the edges; shown now?
+local CLOSE, CLOSE_MARGIN = 72, 40
+local close_overlay = mp.create_osd_overlay("ass-events")
+local close_shown, close_hider = false, nil
 
 -- The mouse button goes this long after the last movement (mpv hides the
 -- pointer after 1 s too), or a bit later with the pointer on it.
@@ -115,8 +123,67 @@ local function take_clicks(on)
     end
 end
 
+local function pointer()
+    local m, d = mp.get_property_native("mouse-pos"), mp.get_property_native("osd-dimensions")
+    if not m or not d or d.h == 0 or m.hover == false then return nil end
+    return m.x * H / d.h, m.y * H / d.h
+end
+
+-- Which offered button the pointer is on.
+local function hit()
+    local x, y = pointer()
+    if not x or not offer or message then return nil end
+    for i, b in ipairs(buttons) do
+        if b.x and x >= b.x and x <= b.x + b.w and y >= b.y and y <= b.y + BUTTON_H then return i end
+    end
+end
+
+-- On the close button, or between it and the corner: easy to hit by pushing
+-- the mouse into it.
+local function on_close()
+    local x, y = pointer()
+    local reach = CLOSE_MARGIN + CLOSE
+    return close_shown and x ~= nil and x >= width() - reach and y <= reach
+end
+
+-- After anything that shows, hides or moves a button, or the pointer.
+local function aim() take_clicks(on_close() or hit() ~= nil) end
+
+local function draw_close()
+    if not close_shown then close_overlay:remove(); return end
+    local on = on_close()
+    local x, y = width() - CLOSE_MARGIN - CLOSE, CLOSE_MARGIN
+    local cx, cy, out = x + CLOSE / 2, y + CLOSE / 2, {}
+    out[1] = rect(x, y, CLOSE, CLOSE, on and "FFFFFF" or "202020", on and "00" or "30")
+    -- An X of two bars; a font's could be missing or off centre.
+    local long, thick = 17, 3
+    for _, s in ipairs({ 1, -1 }) do
+        out[#out + 1] = string.format(
+            "{\\an7\\pos(0,0)\\bord0\\shad0\\1c&H%s&\\p1}m %d %d l %d %d %d %d %d %d{\\p0}",
+            on and "101010" or "FFFFFF",
+            cx - long + thick, cy - s * long - s * thick, cx + long + thick, cy + s * long - s * thick,
+            cx + long - thick, cy + s * long + s * thick, cx - long - thick, cy - s * long + s * thick)
+    end
+    close_overlay.res_x, close_overlay.res_y = math.floor(width()), H
+    close_overlay.data = table.concat(out, "\n")
+    close_overlay:update()
+end
+
+local function hide_close()
+    if close_hider then close_hider:kill(); close_hider = nil end
+    close_shown = false
+    draw_close()
+    aim()
+end
+
+-- The mouse moved: show it, or keep it, and hide it soon.
+local function show_close()
+    close_shown = true
+    if close_hider then close_hider:kill() end
+    close_hider = mp.add_timeout(on_close() and HIDE_HOVER_S or HIDE_S, hide_close)
+end
+
 local function release()
-    take_clicks(false)
     if ticker then ticker:kill(); ticker = nil end
     if hider then hider:kill(); hider = nil end
     for _, k in ipairs(bound) do mp.remove_key_binding("hm-" .. k) end
@@ -127,6 +194,7 @@ local function clear()
     release()
     offer, message, left = nil, nil, nil
     draw()
+    aim()
 end
 
 local function choose(id, how)
@@ -136,17 +204,9 @@ local function choose(id, how)
     if id == "next" and offer.busy then
         message = offer.busy -- stays until the next file starts
         draw()
+        aim()
     else
         clear()
-    end
-end
-
-local function hit()
-    local m, d = mp.get_property_native("mouse-pos"), mp.get_property_native("osd-dimensions")
-    if not m or not d or d.h == 0 then return nil end
-    local x, y = m.x * H / d.h, m.y * H / d.h
-    for i, b in ipairs(buttons) do
-        if b.x and x >= b.x and x <= b.x + b.w and y >= b.y and y <= b.y + BUTTON_H then return i end
     end
 end
 
@@ -170,7 +230,7 @@ local function show(o)
         bind("ESC", function() choose("dismiss", "key") end)
     end
     draw()
-    take_clicks(hit() ~= nil)
+    aim()
     if left then
         ticker = mp.add_periodic_timer(1, function()
             if mp.get_property_bool("pause") then return end
@@ -181,6 +241,7 @@ local function show(o)
 end
 
 on_click = function()
+    if on_close() then mp.command("quit"); return end
     local i = hit()
     if i then choose(buttons[i].id, "mouse") end
 end
@@ -214,7 +275,7 @@ mp.observe_property("mouse-pos", "native", function(_, m)
     if not m then return end
     if m.hover == false then -- on another screen
         if offer and offer == quiet and not message then clear() end
-        take_clicks(false)
+        hide_close()
         return
     end
     local d = mp.get_property_native("osd-dimensions")
@@ -224,14 +285,18 @@ mp.observe_property("mouse-pos", "native", function(_, m)
     -- The first position mpv reports is where the pointer was, not a move.
     local first = last_x == nil
     if moved then last_x, last_y = m.x, m.y end
-    if message then return end
-    if moved and not first and quiet and (offer == nil or offer == quiet) then show_quiet() end
-    if offer then
-        local i = hit()
-        take_clicks(i ~= nil)
-        if i and i ~= selected then selected = i; draw() end
+    if moved and not first then
+        show_close()
+        if quiet and not message and (offer == nil or offer == quiet) then show_quiet() end
     end
+    local i = hit()
+    if i and i ~= selected then selected = i; draw() end
+    if close_shown then draw_close() end
+    aim()
 end)
-mp.observe_property("osd-dimensions", "native", function() if offer then draw() end end)
+mp.observe_property("osd-dimensions", "native", function()
+    if offer then draw() end
+    if close_shown then draw_close() end
+end)
 -- Another file (the next episode, or anything else) starts clean.
-mp.register_event("start-file", function() quiet = nil; clear() end)
+mp.register_event("start-file", function() quiet = nil; clear(); hide_close() end)

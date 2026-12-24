@@ -226,8 +226,8 @@ decoding. Settings -> Playback -> Fullscreen mode picks how it shows video:
   different refresh rates.
 
 Press `f` in mpv to leave or enter fullscreen. If you move mpv's window to
-another monitor first, fullscreen follows it. Closing mpv (`q`) saves your
-position, like Stop. mpv's stats overlay (`i`) shows the refresh rate and
+another monitor first, fullscreen follows it. Closing mpv saves your position,
+like Stop: move the mouse and click the **X** at the top right, or press `q`. mpv's stats overlay (`i`) shows the refresh rate and
 dropped or mistimed frames. Why the modes look the way they do (and how Kodi
 compares) is in `docs/playback-smoothness.md`.
 
