@@ -18,7 +18,7 @@ const PIN = path.join(root, "..", "backend", "app", "mpv_pin.json");
 const CACHE = path.join(root, ".mpv");
 // Our own copy (mpv-mirror.yml): shinchiro deletes builds after some weeks.
 const MIRROR = "https://github.com/marcpelve/home-media/releases/download/mpv-builds/";
-// Unpacks .7z on a PC without 7-Zip.
+// Unpacks the .7z on Windows, so no PC needs 7-Zip installed.
 const SEVENZR = {
   url: "https://github.com/ip7z/7zip/releases/download/26.02/7zr.exe",
   sha256: "56b8cc9f4971cef253644fafe54063ed7fdca551d4dee0f8c6baa81b855acd72",
@@ -68,10 +68,7 @@ async function getArchive(pin, folder) {
 }
 
 async function sevenZip() {
-  for (const exe of ["7z", "C:\\Program Files\\7-Zip\\7z.exe"]) {
-    try { execFileSync(exe, ["i"], { stdio: "ignore" }); return exe; } catch (e) { /* not this one */ }
-  }
-  if (process.platform !== "win32") throw new Error("7z is needed to unpack mpv");
+  if (process.platform !== "win32") return "7z";
   const exe = path.join(CACHE, "7zr.exe");
   if (!isGood(exe, SEVENZR.sha256)) await download([SEVENZR.url], SEVENZR.sha256, exe);
   return exe;

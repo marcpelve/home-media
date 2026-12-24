@@ -1,0 +1,53 @@
+# Home Media - once a month: did mpv change in ways that matter to us?
+#
+# mpv is pinned (backend/app/mpv_pin.json), so nothing changes by itself. This
+# compares the pin with the newest build, and keeps one issue with the commits
+# that touch timing, HDR, the window, the pipe, sound or defaults
+# (scripts/mpv_news.py). Run it by hand from the Actions tab at any time.
+name: mpv news
+
+on:
+  schedule:
+    - cron: "23 14 1 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TITLE: "mpv: changes since the build we ship"
+    steps:
+      - uses: actions/checkout@v7
+      - name: Compare
+        run: |
+          NAME=$(gh api repos/shinchiro/mpv-winbuild-cmake/releases/latest \
+            --jq '[.assets[].name | select(test("^mpv-x86_64-[0-9]{8}-git-[0-9a-f]+\\.7z$"))][0] // ""')
+          [ -n "$NAME" ] || { echo "::error::no mpv-x86_64 build in the newest release"; exit 1; }
+          echo "newest: $NAME"
+          git clone -q --filter=blob:none --no-checkout https://github.com/mpv-player/mpv.git "$RUNNER_TEMP/mpv"
+          python3 scripts/mpv_news.py "$RUNNER_TEMP/mpv" "$NAME" > "$RUNNER_TEMP/news.md"
+          cat "$RUNNER_TEMP/news.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep one issue up to date
+        run: |
+          OPEN=$(gh issue list --state open --author "app/github-actions" --limit 50 --json number,title \
+            --jq '[.[] | select(.title == env.TITLE) | .number][0] // ""')
+          if [ ! -s "$RUNNER_TEMP/news.md" ]; then
+            echo "nothing that matters to us"
+          elif [ -n "$OPEN" ]; then
+            gh issue view "$OPEN" --json body --jq .body | tr -d '\r' > "$RUNNER_TEMP/old.md"
+            # Only the commits: a newer build with nothing for us isn't news.
+            if ! diff -q <(grep '^- \[' "$RUNNER_TEMP/old.md") <(grep '^- \[' "$RUNNER_TEMP/news.md") > /dev/null; then
+              gh issue edit "$OPEN" --body-file "$RUNNER_TEMP/news.md"
+              # An edit alone notifies nobody.
+              gh issue comment "$OPEN" --body "New commits since the last check. The list above is up to date."
+            fi
+          else
+            gh issue create --title "$TITLE" --body-file "$RUNNER_TEMP/news.md"
+          fi
