@@ -95,7 +95,8 @@ Playback design and the Kodi comparison: docs/playback-smoothness.md.
   target\release\bundle\nsis\Home Media_<version>_x64-setup.exe.
 - A release candidate measured against a release (measure.ps1 on the HTPC)
   has the same mpv as CI since 0.5.0 (every build does, "mpv" below).
-  On the HTPC, install with "Do not uninstall", and install the official
+  On the HTPC, install with "Do not uninstall" ("Add/Reinstall components"
+  when the version number is the same), and install the official
   setup by hand after the release (same version: the updater won't). Files
   and logs go over SSH: "Testing on the HTPC" below.
 - desktop.exe REUSES anything already on 127.0.0.1:8790. "Works on the dev
