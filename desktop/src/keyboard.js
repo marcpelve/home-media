@@ -7,6 +7,13 @@
 let focusRows = [];
 let focusRow = 0;
 let focusCol = 0;
+// The page whose highlighted item went away with nothing highlighted in its
+// place: Enter does nothing until an arrow key picks what's next to the gap.
+// focusRow is then the row that moved up into it.
+let focusGap = null;
+// Set by a page about to change under a highlight that is out of view: the
+// next rebuild keeps the highlight without scrolling to it.
+let focusNoScroll = false;
 // Pointer-moved discriminator: a card only grabs focus on hover if the mouse
 // physically moved there. When a row scrolls into view, a different card ends
 // up under the stationary cursor; without this guard that card's mouseenter
@@ -33,6 +40,8 @@ function buildFocusMap() {
   // Watching row updating) - each of those used to yank focus back to the first
   // card mid-navigation, so Up "went nowhere".
   const prev = currentFocus();
+  const noScroll = focusNoScroll;
+  focusNoScroll = false;
   const els = focusables();
   const rows = [];
   const inGrid = new Set();
@@ -72,6 +81,11 @@ function buildFocusMap() {
   // Drop empty rows so Up from the first populated row reaches the tabs (an
   // empty "Continue Watching" row used to swallow the keypress).
   focusRows = top.concat(rows).concat([...byRow.values()]).filter((r) => r.length > 0);
+  if (focusGap && focusGap.isConnected) {
+    focusRow = Math.min(focusRow, focusRows.length);
+    return;
+  }
+  focusGap = null;
   // Restore focus to the previous element if it's still in the map; else default.
   let restore = null;
   if (prev) {
@@ -89,6 +103,10 @@ function buildFocusMap() {
       if (c !== -1) { restore = [r, c]; break; }
     }
   }
+  if (restore && noScroll) {
+    [focusRow, focusCol] = restore;
+    return;
+  }
   focusRow = 0;
   focusCol = 0;
   if (restore) setFocus(restore[0], restore[1]);
@@ -97,6 +115,10 @@ function buildFocusMap() {
 
 function setFocus(row, col) {
   if (!focusRows.length) return null;
+  if (focusGap) {
+    if (row > focusRow) row--; // Down: the row right after the gap
+    focusGap = null;
+  }
   focusRow = Math.max(0, Math.min(row, focusRows.length - 1));
   const r = focusRows[focusRow] || [];
   focusCol = Math.max(0, Math.min(col, r.length - 1));
@@ -149,14 +171,18 @@ function setFocus(row, col) {
   return el;
 }
 
-function currentFocus() { return (focusRows[focusRow] || [])[focusCol] || null; }
+function currentFocus() { return focusGap ? null : (focusRows[focusRow] || [])[focusCol] || null; }
+
+// For a page about to remove the highlighted item, when the default (the
+// first item on the page) would be the wrong thing to press next.
+function leaveFocusGap(page) { focusGap = page; }
 
 // Move focus to a card when the mouse hovers it, so keyboard nav picks up
 // from there. Looks the card up in the focus map and calls setFocus.
 function focusFromHover(cardEl) {
   for (let r = 0; r < focusRows.length; r++) {
     const c = focusRows[r].indexOf(cardEl);
-    if (c !== -1) { setFocus(r, c); return; }
+    if (c !== -1) { focusGap = null; setFocus(r, c); return; } // a place, not a step
   }
 }
 
