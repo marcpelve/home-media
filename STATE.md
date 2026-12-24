@@ -1080,6 +1080,16 @@ Full design: PLAN.md. This file tracks multi-session progress.
   from the old file, tracking ended); closing mpv during the hand-over opened
   a new one or waited 15 s; a press lost with auto-play off. Left: the buttons
   are too wide for a window under about 700 px.
+- (2026-12-24) Shows TMDB numbers straight through (Naruto S2 = E53-104) use
+  their real numbers. The app assumed 1..episode_count for every season, so
+  Continue Watching and play next offered episodes that don't exist, marking
+  and season downloads missed the real ones, posters never got their
+  checkmark, and searches used the wrong absolute number. One rule per side:
+  `seasons.season_starts` and `seasonStart` (watched.js); change both. Run over
+  the survey's 330 anime: it finds all 8 such shows and no other. Crayon
+  Shin-chan is still one off (TMDB's season 1 count). Known limit: a running
+  show reads as normal until its last season passes its own count. Old rows
+  stay, and are read as a position in the season (S3E1 = S3E105).
 - (2026-12-24) Small leftovers from the old reviews (branch
   v0.5.0/small-fixes): TMDB images are fetched without our token, saved whole
   or not at all, only into the poster folder, and a failed refresh keeps the
