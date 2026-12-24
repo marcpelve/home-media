@@ -1,10 +1,11 @@
 """Headless browser test of the card context menu, Enter-hold and mark/unmark.
 
-What it checks (38 checks): poster-card and episode-card menus, opening by
+What it checks: poster-card and episode-card menus, opening by
 right-click / Menu key / holding Enter (and that a short Enter still
 activates, on release), keyboard navigation in the menu, Mark/Unmark labels
 following the selection, ticks updating straight away, "Mark watched up to
-here", season marking, and Play from a Continue Watching card.
+here", season marking, Play from a Continue Watching card, and a show card's
+menu when TMDB can't be reached.
 
 Fully faked: TMDB, Continue Watching and every /watch read and write are
 answered in the browser from an in-memory watch store (FakeWatch), so no
@@ -101,9 +102,14 @@ WATCH = {"items": [
 ]}
 
 
+tmdb_up = True
+
+
 def route(r):
     url = r.request.url
     path = url.split("8790", 1)[1].split("?")[0]
+    if path.startswith("/tmdb/title/") and not tmdb_up:
+        return r.fulfill(status=503, body="")  # no TMDB key, say
     if path.startswith("/tmdb/title/79744"):
         return r.fulfill(json=ROOKIE)
     if path.startswith("/tmdb/title/872585"):
@@ -348,6 +354,23 @@ with sync_playwright() as p:
     sel = pg.evaluate("document.querySelector('.ep-card.selected') && document.querySelector('.ep-card.selected').dataset.ep")
     check("Play from card opens S8E10 sources", pg.locator(".overlay").count() == 1 and sel == "10", sel)
     check("history autoplay cleared", pg.evaluate("history.state.params.autoplay") is False)
+
+    # --- A show card's menu without TMDB: only the watched item needs it ---
+    pg.keyboard.press("Escape")
+    pg.evaluate("() => { navHome(); dataCache.clear(); }")
+    pg.wait_for_selector(".row .card", timeout=8000)
+    tmdb_up = False
+    pg.locator(".row").filter(has_text="Continue Watching").locator(".card").nth(0).click(button="right")
+    labels = menu_labels(pg)
+    check("show card menu without TMDB", labels == [
+        "Play S8 E10", "Choose source\u2026", "Download", "Open details",
+        "Mark show watched (off)", "Remove from Continue Watching"], labels)
+    posts.clear()
+    item = pg.locator(".ctx-menu .ctx-item", has_text="Remove from Continue Watching")
+    if item.count():
+        item.click()
+        pg.wait_for_timeout(500)
+    check("Remove works without TMDB", any(path == "/watch/hide" for path, _ in posts), posts)
 
     check("page errors", not errs, errs)
     check("no alerts", not alerts, alerts)

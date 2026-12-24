@@ -605,6 +605,47 @@ class TmdbClient:
             return None
         return f"https://image.tmdb.org/t/p/{size}{path}"
 
+    async def _saved_image(self, path: str, size: str, dest: Path) -> Path | None:
+        """The image saved at dest, downloaded first when it's missing or
+        older than TTL_POSTER. When that fails, the old copy, else None (the
+        route answers 404): raising logged a whole traceback per poster while
+        the PC was offline."""
+        if dest.parent != self._poster_dir:
+            return None  # a name like "../x" (names come from the request)
+        old = dest if dest.exists() else None
+        if old and time.time() - old.stat().st_mtime < TTL_POSTER:
+            return old
+        client = self._client
+        if client is None:
+            return old
+        # TMDB's image server needs no key, so it doesn't get ours (the
+        # client adds it to every request by default).
+        req = client.build_request("GET", f"https://image.tmdb.org/t/p/{size}{path}")
+        req.headers.pop("Authorization", None)
+        try:
+            resp = await client.send(req)
+            resp.raise_for_status()
+        except httpx.HTTPStatusError as e:
+            log.warning("TMDB image %s%s failed: HTTP %s", size, path, e.response.status_code)
+            return old
+        except httpx.HTTPError as e:
+            # Offline: a page has dozens of posters, and _fetch warns already.
+            log.debug("TMDB image %s%s failed: %s", size, path, type(e).__name__)
+            return old
+        # Written aside, then moved into place: a file cut off by a crash or
+        # a full disk was served as the poster for the next 6 months.
+        tmp = dest.with_name(dest.name + ".tmp")
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            tmp.write_bytes(resp.content)
+            tmp.replace(dest)
+        except OSError as e:
+            # Also Windows refusing to replace a file that's being read.
+            log.warning("couldn't save %s: %s", dest.name, e)
+            tmp.unlink(missing_ok=True)
+            return old
+        return dest
+
     async def get_poster(self, tmdb_id: int, poster_path: str | None, size: str = "w342", media_type: str | None = None) -> Path | None:
         """Download + cache a poster to disk. Returns the local file path.
 
@@ -622,24 +663,7 @@ class TmdbClient:
         if dest is None:
             return None
 
-        # Serve from disk cache if fresh
-        if dest.exists():
-            age = time.time() - dest.stat().st_mtime
-            if age < TTL_POSTER:
-                return dest
-
-        # Download
-        url = f"https://image.tmdb.org/t/p/{size}{poster_path}"
-        client = self._client
-        if client is None:
-            return None
-        resp = await client.get(
-            url, headers={"Authorization": f"Bearer {self._effective_key()}"}
-        )
-        resp.raise_for_status()
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(resp.content)
-        return dest
+        return await self._saved_image(poster_path, size, dest)
 
     async def get_image(self, path: str | None, key: str, size: str = "w300") -> Path | None:
         """Download + cache an arbitrary TMDB image (e.g. an episode still).
@@ -654,18 +678,4 @@ class TmdbClient:
         dest = (self._poster_dir / f"{key}-{size}{ext}") if self._poster_dir else None
         if dest is None:
             return None
-        if dest.exists():
-            age = time.time() - dest.stat().st_mtime
-            if age < TTL_POSTER:
-                return dest
-        client = self._client
-        if client is None:
-            return None
-        resp = await client.get(
-            f"https://image.tmdb.org/t/p/{size}{path}",
-            headers={"Authorization": f"Bearer {self._effective_key()}"},
-        )
-        resp.raise_for_status()
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(resp.content)
-        return dest
+        return await self._saved_image(path, size, dest)

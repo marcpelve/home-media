@@ -135,10 +135,25 @@ fn app_get_version(app: tauri::AppHandle) -> Result<String, String> {
     Ok(app.package_info().version.to_string())
 }
 
-/// Open a URL in the default browser.
+/// Open a web page in the default browser, or a folder in Explorer (the
+/// "Open ... folder" buttons in Settings).
 #[tauri::command]
 fn open_url(url: String) -> Result<(), String> {
+    if !may_open(&url) {
+        shell_log(&format!("refused to open {url:?}"));
+        return Err("not a web page or a folder".to_string());
+    }
     open::that(&url).map_err(|e| e.to_string())
+}
+
+/// Web pages and existing folders only. open::that also starts programs,
+/// files and ms-*: links, so a bad address in something the app downloaded
+/// could have run one.
+fn may_open(target: &str) -> bool {
+    let lower = target.to_ascii_lowercase();
+    lower.starts_with("https://")
+        || lower.starts_with("http://")
+        || std::path::Path::new(target).is_dir()
 }
 
 /// Seconds since the epoch -> "YYYY-MM-DD HH:MM:SS UTC" (no chrono dependency;
@@ -335,4 +350,24 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::may_open;
+
+    #[test]
+    fn opens_web_pages_and_folders_only() {
+        assert!(may_open("https://www.themoviedb.org/settings/api"));
+        assert!(may_open("HTTP://trakt.tv/activate"));
+        let dir = std::env::temp_dir();
+        assert!(may_open(dir.to_str().unwrap()));
+
+        let file = std::env::current_exe().unwrap(); // a program that exists
+        assert!(!may_open(file.to_str().unwrap()));
+        assert!(!may_open(dir.join("no-such-folder-hm").to_str().unwrap()));
+        for target in ["ms-settings:display", "file:///C:/Windows/System32/calc.exe", "calc.exe", ""] {
+            assert!(!may_open(target), "{target}");
+        }
+    }
 }

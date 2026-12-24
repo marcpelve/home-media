@@ -834,6 +834,8 @@ def pending_push_count(db_path, pusher: "ProgressPusher | None" = None) -> int:
     - it has a row from this device newer than the last full sync that the
       pusher hasn't pushed since (a change from before this launch, say a
       crash before the close sync, or one made without scheduling a push).
+    At least as many as the last full sync couldn't push: that sync's time
+    is stored as the last push, so the row check misses them.
     """
     keys: set[str] = set()
     pushed_at: dict[str, str] = {}
@@ -842,8 +844,9 @@ def pending_push_count(db_path, pusher: "ProgressPusher | None" = None) -> int:
         pushed_at = pusher.pushed_at
     conn = _conn(db_path)
     try:
-        row = conn.execute("SELECT last_push_at FROM sync_status").fetchone()
+        row = conn.execute("SELECT last_push_at, pending_count FROM sync_status").fetchone()
         last_push = normalize_ts((row[0] if row else None) or "")
+        failed = row[1] if row else 0
         rows = conn.execute(
             f"SELECT title_id, type, MAX({_NORM_SQL}) AS ts FROM watch_progress "
             f"WHERE device = ? AND {_NORM_SQL} > ? GROUP BY title_id, type",
@@ -857,7 +860,8 @@ def pending_push_count(db_path, pusher: "ProgressPusher | None" = None) -> int:
         key = make_key(r["type"], r["title_id"]) if r["type"] else f"?:{r['title_id']}"
         if pushed_at.get(key, "") < r["ts"]:
             keys.add(key)
-    return len(keys)
+    # Not added up: a title can be in both.
+    return max(len(keys), failed)
 
 
 def sync_all_cloud(backend, db_path) -> dict:
@@ -948,8 +952,7 @@ def sync_all_cloud(backend, db_path) -> dict:
                 errors.append(f"push {key}: {type(e).__name__}: {e}")
 
     error = "; ".join(errors) if errors else None
-    # Everything that needed pushing was pushed, so nothing is pending.
-    record_sync_status(db_path, 0, error)
+    record_sync_status(db_path, len(to_push) - pushed, error)
     return {"pushed": pushed, "pulled": pulled, "error": error,
             "read": len(remote_docs), "skipped": len(skipped)}
 

@@ -261,7 +261,6 @@ class TorboxClient:
         self._base_url = base_url
         self._client = client
         self._owns_client = client is None
-        self._locks: dict[str, asyncio.Lock] = {}
 
     async def __aenter__(self) -> "TorboxClient":
         if self._client is None:
@@ -555,26 +554,6 @@ class TorboxClient:
                 if isinstance(v, str) and v.startswith("http"):
                     return v
         return None
-
-    async def create_stream(self, torrent_id: int, file_id: int) -> str | None:
-        """Get a presigned token for streaming a file."""
-        data = await self._get(
-            "/v1/api/stream/createstream",
-            params={"id": torrent_id, "file_id": file_id},
-        )
-        if isinstance(data, dict):
-            return data.get("token") or data.get("presigned_token")
-        if isinstance(data, str):
-            return data
-        return None
-
-    async def get_stream_data(self, presigned_token: str) -> dict:
-        """Resolve a presigned token to stream data."""
-        data = await self._get(
-            "/v1/api/stream/getstreamdata",
-            params={"token": self._effective_key(), "presigned_token": presigned_token},
-        )
-        return data if isinstance(data, dict) else {}
 
     # -- high-level resolve --------------------------------------------------
 

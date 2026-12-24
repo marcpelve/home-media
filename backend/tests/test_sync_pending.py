@@ -12,7 +12,7 @@ import sqlite3
 from app.db import init_db
 from app.routers.settings import view
 from app.storage import LocalFolderBackend
-from app.sync import ProgressPusher, pending_push_count
+from app.sync import ProgressPusher, pending_push_count, sync_all_cloud
 
 LAST_PUSH = "2026-12-15 09:30:27"
 
@@ -175,3 +175,26 @@ def test_a_failed_push_stays_pending(tmp_path):
     count, pushed_at = asyncio.run(run())
     assert count == 1
     assert pushed_at == {}
+
+
+def test_a_title_the_full_sync_couldnt_push_is_pending(tmp_path):
+    """Sync now with one failed write showed its error next to "pending: 0"
+    (review 2026-11-28 §1.7): the sync's own time counts as the last push."""
+    class FlakyBackend(LocalFolderBackend):
+        down = True
+
+        def write_title(self, key, data, **kw):
+            if self.down and key == "tv:1399":
+                raise RuntimeError("Drive API 500")
+            return super().write_title(key, data, **kw)
+
+    db = _db(tmp_path)
+    _watch(db, 603, "movie", "2026-12-15 10:00:00", "dev-pc")
+    _watch(db, 1399, "tv", "2026-12-15 10:00:00", "dev-pc", 1, 1)
+    backend = FlakyBackend(tmp_path / "remote")
+    result = sync_all_cloud(backend, db)
+    assert result["pushed"] == 1 and "tv:1399" in result["error"]
+    assert pending_push_count(db) == 1
+    backend.down = False
+    assert sync_all_cloud(backend, db)["error"] is None
+    assert pending_push_count(db) == 0

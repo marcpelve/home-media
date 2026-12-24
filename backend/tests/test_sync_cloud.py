@@ -510,9 +510,10 @@ def test_record_and_pending(tmp_path):
     assert row["pending_count"] == 3
     assert row["last_push_at"] is not None
 
-    # Pin last_push_at to a controlled value so the pending count is exact.
+    # Pin last_push_at to a controlled value so the pending count is exact,
+    # with nothing left over from that sync (test_sync_pending.py has that).
     conn = _conn(db)
-    conn.execute("UPDATE sync_status SET last_push_at = '2026-01-02 00:00:00'")
+    conn.execute("UPDATE sync_status SET last_push_at = '2026-01-02 00:00:00', pending_count = 0")
     conn.commit()
     conn.close()
 
