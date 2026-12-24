@@ -294,7 +294,7 @@ Also in the release: the Drive panel's pending count and Sync now refresh
 - [x] HTPC on the official 0.3.0; HDR switching works on the TV too (2026-12-08)
 - [x] Publish the Google OAuth consent screen (Testing -> In production) to
       stop the 7-day sign-in expiry (2026-12-10, with drive.file)
-- [ ] Try the 20261210 mpv build on both PCs (branch v0.5.0/mpv-20261210)
+- [x] mpv 20261210, compared with 20261111 on both PCs (2026-12-24)
 - [ ] Known: intermittent ctypes access violation when seeking during playback
       (mpv.py). v0.3.0 added the mpv command lock (round 1), the likely
       cause; recheck and close if it doesn't come back
