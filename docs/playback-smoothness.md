@@ -74,6 +74,11 @@ references to mpv-player/mpv master @ `2a10615` (both 2026-12-05).
   monitor (`windowing/windows/VideoSyncD3D.cpp`), never from the compositor.
 
 ## 3. What mpv does
+*(2026-12-24: this describes mpv's source of 2026-12-05, which is newer than
+the mpv that was tested here and shipped until now. The vsync grid came on
+2026-11-19 (`329c6eb61`, `2fe406569`); our build is from 2026-11-10 and doesn't
+have it. The measurements in §4 are of the older one.)*
+
 - **With a flip-model swapchain,** `d3d11_get_vsync` (`video/out/d3d11/context.c`)
   reads `IDXGISwapChain::GetFrameStatistics` and reports when frames were
   displayed. `vo.c` uses that report for its presentation delay, its vsync
