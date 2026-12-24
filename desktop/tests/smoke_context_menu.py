@@ -22,8 +22,11 @@ every check passes.
 """
 import os
 import sys
+from contextlib import contextmanager
 
 from playwright.sync_api import sync_playwright
+
+from hm_fakes import freeze, settle, wait_until
 
 FRONTEND = os.environ.get("HM_FRONTEND", "http://127.0.0.1:5173/index.html")
 results = []
@@ -149,13 +152,27 @@ def route(r):
 
 def menu_labels(pg):
     pg.wait_for_function("() => { const m = document.querySelector('.ctx-menu'); "
-                         "return m && !m.textContent.includes('Loading'); }", timeout=5000)
+                         "return m && !m.textContent.includes('Loading'); }")
     return pg.eval_on_selector_all(".ctx-menu .ctx-item",
                                    "els => els.map(e => e.textContent + (e.classList.contains('disabled') ? ' (off)' : ''))")
 
 
 def click_item(pg, label):
     pg.locator(".ctx-menu .ctx-item", has_text=label).first.click()
+
+
+@contextmanager
+def hold_enter(pg):
+    """Hold Enter on a clock only this test moves (HOLD_MS is 1400), so a slow
+    PC can't make it a shorter or longer hold. The body runs just before the
+    menu is due, and Enter is still down afterwards."""
+    freeze(pg)
+    pg.keyboard.down("Enter")
+    pg.clock.run_for(1300)
+    yield
+    pg.clock.run_for(100)
+    pg.wait_for_selector(".ctx-menu")
+    pg.clock.resume()
 
 
 def seed():
@@ -175,11 +192,11 @@ with sync_playwright() as p:
     pg.on("dialog", lambda d: (alerts.append(d.message), d.dismiss()))
     posts = []
     pg.on("request", lambda rq: posts.append((rq.url.split("8790")[1], rq.post_data))
-          if rq.method == "POST" else None)
+          if rq.method == "POST" and ":8790/" in rq.url else None)
     pg.route("http://127.0.0.1:8790/**", route)
+    pg.clock.install()
     pg.goto(FRONTEND)
-    # Generous: the first page of a browser started next to three others.
-    pg.wait_for_selector(".row .card", timeout=30000)
+    pg.wait_for_selector(".row .card")
 
     # --- Home: show card menu (right-click) ---
     cards = pg.locator(".row").filter(has_text="Continue Watching").locator(".card")
@@ -204,16 +221,14 @@ with sync_playwright() as p:
     # --- Home: movie card menu, hold Enter (keyboard) ---
     movie = cards.nth(1)
     pg.evaluate("() => focusFromHover(document.querySelectorAll('.row .card')[1])")
-    pg.keyboard.down("Enter")
-    pg.wait_for_timeout(600)
-    check("hold shows progress bar", movie.evaluate("e => e.classList.contains('holding')"))
-    check("no menu before 2 s", pg.locator(".ctx-menu").count() == 0)
-    pg.wait_for_timeout(1700)
+    with hold_enter(pg):
+        check("hold shows progress bar", movie.evaluate("e => e.classList.contains('holding')"))
+        check("no menu before 1.4 s", pg.locator(".ctx-menu").count() == 0)
     labels = menu_labels(pg)
     check("movie card menu via Enter hold", labels == ["Play", "Choose source\u2026", "Download", "Open details",
                                                         "Mark watched", "Remove from Continue Watching"], labels)
     pg.keyboard.up("Enter")
-    pg.wait_for_timeout(200)
+    settle(pg)
     check("menu stays open after releasing Enter", pg.locator(".ctx-menu").count() == 1)
     check("release didn't navigate", pg.locator(".detail").count() == 0)
     # Mark watched from the menu (keyboard: down four times, Enter).
@@ -222,7 +237,8 @@ with sync_playwright() as p:
     pg.keyboard.press("ArrowDown")
     pg.keyboard.press("ArrowDown")
     pg.keyboard.press("Enter")
-    pg.wait_for_timeout(500)
+    wait_until(pg, lambda: fake.movies[872585])
+    settle(pg)  # Continue Watching is asked for again, and redrawn
     check("movie marked via menu", backend("/watch/progress/872585?type=movie").get("completed") is True)
     pg.evaluate("() => focusFromHover(document.querySelectorAll('.row .card')[1])")
     pg.keyboard.press("ContextMenu")
@@ -233,20 +249,20 @@ with sync_playwright() as p:
     # --- Short Enter tap still activates (on release) ---
     pg.evaluate("() => focusFromHover(document.querySelectorAll('.row .card')[1])")
     pg.keyboard.press("Enter")
-    pg.wait_for_selector(".detail", timeout=5000)
+    pg.wait_for_selector(".detail")
     check("Enter tap opens details", pg.locator(".detail h1").inner_text() == "Oppenheimer")
     mbtn = pg.locator(".btn-row .btn", has_text="watched")
-    pg.wait_for_timeout(400)
+    wait_until(pg, lambda: mbtn.inner_text() == "Unmark watched")
     check("movie button reflects state", mbtn.inner_text() == "Unmark watched", mbtn.inner_text())
     mbtn.click()
-    pg.wait_for_timeout(500)
+    wait_until(pg, lambda: mbtn.inner_text() == "Mark as watched")
     check("movie unmarked via button", mbtn.inner_text() == "Mark as watched"
           and backend("/watch/progress/872585?type=movie").get("completed") is False, mbtn.inner_text())
 
     # --- TV detail page ---
     pg.evaluate("() => navPush('detail', {id: 79744, type: 'tv', season: 8, episode: 10})")
-    pg.wait_for_selector(".ep-card[data-ep='18']", timeout=8000)
-    pg.wait_for_timeout(600)
+    pg.wait_for_selector(".ep-card[data-ep='18']")
+    settle(pg)
     def checked():
         return pg.eval_on_selector_all(".ep-card", "els => els.filter(e => e.querySelector('.card-check')).map(e => +e.dataset.ep)")
     check("E1-9 ticked on load", checked() == list(range(1, 10)), checked())
@@ -258,12 +274,15 @@ with sync_playwright() as p:
           [t.inner_text() for t in toggles.all()])
     check("no Mark episode button", pg.locator(".ep-picker button", has_text="episode").count() == 0)
     check("Play names E10", play.inner_text() == "Play S8 E10", play.inner_text())
-    # Hover selects only once the mouse rests (crossing a card doesn't).
+    # Hover selects only once the mouse rests for 250 ms (crossing a card
+    # doesn't).
+    freeze(pg)
     pg.mouse.move(5, 5)
     pg.locator(".ep-card[data-ep='9']").hover()
-    pg.wait_for_timeout(100)
+    pg.clock.run_for(200)
     check("crossing E9 doesn't select it", play.inner_text() == "Play S8 E10", play.inner_text())
-    pg.wait_for_timeout(400)
+    pg.clock.run_for(50)
+    pg.clock.resume()
     check("resting on E9 selects it; Play says so", play.inner_text() == "Play S8 E9", play.inner_text())
     watch_toggle = toggles.nth(1)
     watch_toggle.click()
@@ -301,9 +320,20 @@ with sync_playwright() as p:
                                      "Mark episode watched",
                                      "Mark watched up to here", "Mark season watched"], labels)
     # Hovering other cards with the menu open must not move the selection.
-    sel_before = pg.evaluate("document.querySelector('.ep-card.selected').dataset.ep")
+    selected = lambda: pg.evaluate("document.querySelector('.ep-card.selected').dataset.ep")
+    sel_before = selected()
+    other = pg.evaluate("""(sel) => {
+        for (const c of document.querySelectorAll('.ep-card')) {
+          const r = c.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2;
+          if (![sel, '12'].includes(c.dataset.ep) && c.contains(document.elementFromPoint(x, y))) return [x, y];
+        }
+    }""", sel_before)
+    pg.mouse.move(*other, steps=5)  # the page ignores a card the mouse didn't move onto
+    pg.clock.run_for(300)
+    check("hovering a card under an open menu doesn't select it", selected() == sel_before,
+          (sel_before, selected()))
     click_item(pg, "Mark watched up to here")
-    pg.wait_for_timeout(500)
+    wait_until(pg, lambda: checked() == list(range(1, 13)))
     check("up to here ticks E10-12", checked() == list(range(1, 13)), checked())
     check("backend has 1-12", backend("/watch/progress/79744/watched") == {"8": list(range(1, 13))})
     # Unmark E5 from its menu.
@@ -311,46 +341,46 @@ with sync_playwright() as p:
     labels = menu_labels(pg)
     check("E5 menu says Unmark", labels[4] == "Unmark episode watched", labels)
     click_item(pg, "Unmark episode watched")
-    pg.wait_for_timeout(500)
+    wait_until(pg, lambda: 5 not in checked())
     check("E5 unticked", 5 not in checked() and 4 in checked(), checked())
     # Watched > Season 8 marks all aired.
     watch_toggle.click()
     season_btn.click()
-    pg.wait_for_timeout(800)
+    wait_until(pg, lambda: season_btn.inner_text() == "Unmark season 8")
     check("season marked", checked() == list(range(1, 19)), checked())
     check("season label flips", season_btn.inner_text() == "Unmark season 8", season_btn.inner_text())
     check("show still Mark (S7 unwatched)", show_btn.inner_text() == "Show", show_btn.inner_text())
     check("the group stays open after marking", pg.locator(".ep-picker .btn-group.open").count() == 1)
     # Hold Enter on a focused episode card.
     pg.locator(".ep-card[data-ep='3']").focus()
-    pg.keyboard.down("Enter")
-    pg.wait_for_timeout(2200)
+    with hold_enter(pg):
+        pass
     labels = menu_labels(pg)
     check("Enter hold on episode", labels[0] == "Play E3" and "Unmark season watched" in labels, labels)
     pg.keyboard.up("Enter")
     # Keyboard: go to "Unmark season watched" with End, Enter.
     pg.keyboard.press("End")
     pg.keyboard.press("Enter")
-    pg.wait_for_timeout(600)
+    wait_until(pg, lambda: checked() == [])
     check("season unmarked from menu", checked() == [], checked())
     check("backend season cleared", backend("/watch/progress/79744/watched") == {})
     check("focus back on the card", pg.evaluate("document.activeElement.dataset.ep") == "3",
           pg.evaluate("document.activeElement.className"))
     # A short Enter tap on an episode card plays it (source picker opens).
     pg.keyboard.press("Enter")
-    pg.wait_for_timeout(500)
+    pg.wait_for_selector(".overlay .picker")
     check("Enter tap on episode plays", pg.locator(".overlay").count() == 1)
     pg.keyboard.press("Escape")
 
     # --- Autoplay from the CW card menu, and back doesn't replay ---
     pg.evaluate("() => navHome()")
-    pg.wait_for_selector(".row .card", timeout=8000)
+    pg.wait_for_selector(".row .card")
     pg.locator(".row").filter(has_text="Continue Watching").locator(".card").nth(0).click(button="right")
     menu_labels(pg)
     click_item(pg, "Play S8 E10")
     # One-click Play shows its status box first, then (no sources in the
     # fake) hands over to the source list: wait for the list itself.
-    pg.wait_for_selector(".overlay .picker", timeout=8000)
+    pg.wait_for_selector(".overlay .picker")
     sel = pg.evaluate("document.querySelector('.ep-card.selected') && document.querySelector('.ep-card.selected').dataset.ep")
     check("Play from card opens S8E10 sources", pg.locator(".overlay").count() == 1 and sel == "10", sel)
     check("history autoplay cleared", pg.evaluate("history.state.params.autoplay") is False)
@@ -358,7 +388,7 @@ with sync_playwright() as p:
     # --- A show card's menu without TMDB: only the watched item needs it ---
     pg.keyboard.press("Escape")
     pg.evaluate("() => { navHome(); dataCache.clear(); }")
-    pg.wait_for_selector(".row .card", timeout=8000)
+    pg.wait_for_selector(".row .card")
     tmdb_up = False
     pg.locator(".row").filter(has_text="Continue Watching").locator(".card").nth(0).click(button="right")
     labels = menu_labels(pg)
@@ -369,7 +399,8 @@ with sync_playwright() as p:
     item = pg.locator(".ctx-menu .ctx-item", has_text="Remove from Continue Watching")
     if item.count():
         item.click()
-        pg.wait_for_timeout(500)
+        wait_until(pg, lambda: any(path == "/watch/hide" for path, _ in posts))
+        settle(pg)
     check("Remove works without TMDB", any(path == "/watch/hide" for path, _ in posts), posts)
 
     check("page errors", not errs, errs)

@@ -23,6 +23,8 @@ from datetime import date, timedelta
 
 from playwright.sync_api import sync_playwright
 
+from hm_fakes import wait_for_home
+
 FRONTEND = os.environ.get("HM_FRONTEND", "http://127.0.0.1:5173/index.html")
 results = []
 
@@ -79,9 +81,7 @@ def open_show(browser, tz):
 
     page.route("http://127.0.0.1:8790/**", route)
     page.goto(FRONTEND)
-    page.wait_for_selector("#power")
-    # #power is in index.html; main.js (the last file) may not have run yet (a loaded PC).
-    page.wait_for_function("typeof boot === 'function'")
+    wait_for_home(page)
     page.evaluate("""(show) => {
       cacheSet(detailKey(show.id, "tv"), show);
       navPush("detail", { id: show.id, type: "tv", season: 1, episode: 1 });
@@ -121,16 +121,14 @@ def main():
             check(f"{tz}: tomorrow says Airs", got.get(5) == "Airs " + fmt(tomorrow), str(got.get(5)))
             check(f"{tz}: date sits between name and overview",
                   cards[1]["order"] == ["ep-name", "ep-date", "ep-overview"], str(cards[1]["order"]))
+            if tz == "America/New_York":
+                # Styling (once will do): muted, small, one line.
+                style = page.evaluate("""() => {
+                  const s = getComputedStyle(document.querySelector(".ep-card .ep-date"));
+                  return { size: s.fontSize, ws: s.whiteSpace };
+                }""")
+                check("style: ~12px on one line", style == {"size": "12px", "ws": "nowrap"}, str(style))
             ctx.close()
-
-        # Styling: muted, small, one line.
-        ctx, page, _ = open_show(browser, "America/New_York")
-        style = page.evaluate("""() => {
-          const s = getComputedStyle(document.querySelector(".ep-card .ep-date"));
-          return { size: s.fontSize, ws: s.whiteSpace };
-        }""")
-        check("style: ~12px on one line", style == {"size": "12px", "ws": "nowrap"}, str(style))
-        ctx.close()
         browser.close()
 
     failed = [r for r in results if not r[1]]

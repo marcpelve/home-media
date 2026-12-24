@@ -32,6 +32,8 @@ import sys
 
 from playwright.sync_api import sync_playwright
 
+from hm_fakes import settle, wait_for_home, wait_until
+
 FRONTEND = os.environ.get("HM_FRONTEND", "http://127.0.0.1:5173/index.html")
 results = []
 
@@ -111,12 +113,22 @@ def open_app(browser, update="null", tmdb_ok=True, drive_reconnect=False, clock=
 
     page.route("http://127.0.0.1:8790/**", route)
     page.goto(FRONTEND)
-    page.wait_for_selector("#power")
-    # #power is in index.html; main.js (the last file) may not have run yet (a loaded PC).
-    page.wait_for_function("typeof boot === 'function'")
+    wait_for_home(page)
     page._errors = errors
     page._puts = puts
     return page, gets, warnings
+
+
+def wait_puts(page, *want):
+    """Wait until the last settings saved are these, and the page has shown it."""
+    wait_until(page, lambda: page._puts[-len(want):] == list(want))
+    settle(page)
+
+
+def wait_update_check(page):
+    """Home is drawn before the update check answers."""
+    page.wait_for_function("window.__invokes.some(i => i.cmd === 'check_for_update')")
+    settle(page)
 
 
 def active_cat(page):
@@ -134,10 +146,9 @@ def main():
 
         # --- Categories, lazy loading, keyboard ---------------------------
         page, gets, _ = open_app(browser)
-        page.wait_for_timeout(500)
         page.keyboard.press("s")
         page.wait_for_selector(".settings .set-rail")
-        page.wait_for_timeout(400)
+        settle(page)
         cats = page.eval_on_selector_all(".set-cat", "els => els.map(e => e.dataset.cat)")
         check("five categories", cats == ["playback", "language", "accounts", "storage", "about"], cats)
         check("opens on Playback", active_cat(page) == "playback", active_cat(page))
@@ -176,7 +187,6 @@ def main():
         page.keyboard.press("ArrowLeft")
         check("Left goes to the previous card", focused(page) == "dl-open", focused(page))
         page.keyboard.press("Enter")
-        page.wait_for_timeout(200)
         opened = page.evaluate("window.__invokes.filter(i => i.cmd === 'open_url').map(i => i.args.url)")
         check("Enter opens the downloads folder", opened == ["C:\\HM\\downloads"], opened)
         page.keyboard.press("ArrowLeft")
@@ -195,12 +205,11 @@ def main():
         # Accounts: typing in a field stays in the field.
         page.keyboard.press("ArrowUp")
         page.keyboard.press("ArrowUp")
-        page.wait_for_timeout(400)
+        settle(page)  # all four cards are filled in
         check("Up x2 to Accounts", active_cat(page) == "accounts", active_cat(page))
         titles = page.eval_on_selector_all(".set-pane h2", "els => els.map(e => e.textContent)")
         check("Accounts sections", titles == ["Torbox", "TMDB", "Google Drive", "Trakt"], titles)
         # Cards in a grid: Down past a card's last control goes to the card below.
-        page.wait_for_timeout(300)
         below = page.evaluate("""() => {
           const cards = settingsCards();
           const r0 = cards[0].getBoundingClientRect();
@@ -220,8 +229,9 @@ def main():
         check("Backspace from a card goes to the rail", focused(page) == "cat:accounts", focused(page))
 
         page.keyboard.press("Backspace")
-        page.wait_for_timeout(400)
-        check("Backspace on the rail goes back", page.locator(".settings").count() == 0)
+        gone = lambda: page.locator(".settings").count() == 0
+        wait_until(page, gone)
+        check("Backspace on the rail goes back", gone())
         page.keyboard.press("s")
         page.wait_for_selector(".settings .set-rail")
         check("reopens the last category", active_cat(page) == "accounts", active_cat(page))
@@ -264,7 +274,7 @@ def main():
         page.keyboard.press("ArrowDown")
         check("Down reaches the second choice", focused(page) == "Always show the source list", focused(page))
         page.keyboard.press("Enter")
-        page.wait_for_timeout(300)
+        wait_puts(page, {"play_button": "list"})
         check("Always show the list saves play_button=list", page._puts[-1:] == [{"play_button": "list"}], page._puts)
         check("If it fails is hidden for the list",
               not page.locator("#playbutton-panel .set-sub").is_visible())
@@ -280,23 +290,23 @@ def main():
         check("Left comes back to the Play button card",
               focused(page) == "Play the top source", focused(page))
         page.keyboard.press("Enter")
-        page.wait_for_timeout(300)
+        wait_puts(page, {"play_button": "top"})
         page.keyboard.press("ArrowDown")
         page.keyboard.press("ArrowDown")
         page.keyboard.press("ArrowDown")
         check("If it fails shows again for top", focused(page) == "Try the next source (up to 3)", focused(page))
         page.keyboard.press("Enter")
-        page.wait_for_timeout(300)
+        wait_puts(page, {"play_fallback": "next"})
         check("fallback saves play_fallback=next",
               page._puts[-2:] == [{"play_button": "top"}, {"play_fallback": "next"}], page._puts)
         hdr_on = page.eval_on_selector_all("#hdr-panel > :not(.set-sub) .btn:not(.btn-ghost)",
                                            "els => els.map(e => e.textContent)")
         check("HDR switching defaults to on", hdr_on == ["Switch to HDR for HDR videos"], hdr_on)
         page.click("#hdr-panel .btn:has-text('Leave the display')")
-        page.wait_for_timeout(300)
+        wait_puts(page, {"hdr_auto_switch": ""})
         check("HDR off saves hdr_auto_switch=''", page._puts[-1:] == [{"hdr_auto_switch": ""}], page._puts)
         page.click("#playnext-panel .btn:has-text('Only show a button')")
-        page.wait_for_timeout(200)
+        wait_puts(page, {"auto_play_next": ""})
         check("Next episode: button only saves auto_play_next=''",
               page._puts[-1:] == [{"auto_play_next": ""}], page._puts)
         # On an SDR screen (v0.4.3, low spec HDR): Best quality by default,
@@ -309,7 +319,7 @@ def main():
               "Low spec" in controls
               and controls.index("Low spec") > controls.index("Leave the display as it is"), controls)
         page.click("#hdr-panel .btn:has-text('Low spec')")
-        page.wait_for_timeout(300)
+        wait_puts(page, {"hdr_sdr_mode": "low_spec"})
         check("Low spec saves hdr_sdr_mode=low_spec",
               page._puts[-1:] == [{"hdr_sdr_mode": "low_spec"}], page._puts)
         sdr_on = page.eval_on_selector_all("#hdr-panel .set-sub .btn:not(.btn-ghost)",
@@ -328,6 +338,7 @@ def main():
         check("the list looks like the season selector",
               page.evaluate("document.querySelector('#lang-audio').classList.contains('season-btn')"))
         page.keyboard.press("ArrowDown")
+        settle(page)
         check("Down moves on, it doesn't change the language",
               focused(page) == "lang-sub" and not page._puts[-1:] == [{"audio_lang": "es"}], focused(page))
         page.keyboard.press("ArrowUp")
@@ -339,7 +350,7 @@ def main():
             "document.querySelector('#lang-audio + .season-list').classList.contains('open')"))
         page.keyboard.press("ArrowDown")
         page.keyboard.press("Enter")
-        page.wait_for_timeout(300)
+        wait_puts(page, {"audio_lang": "es"})
         check("Down + Enter picks the next language", page._puts[-1:] == [{"audio_lang": "es"}], page._puts)
         check("the button shows it, focus back on it",
               page.inner_text("#lang-audio") == "Spanish" and focused(page) == "lang-audio",
@@ -349,18 +360,19 @@ def main():
         page.keyboard.press("ArrowDown")
         page.keyboard.press("ArrowDown")
         page.keyboard.press("Escape")
+        settle(page)
         check("Escape closes without saving", page._puts[-1:] == [{"audio_lang": "es"}]
               and focused(page) == "lang-sub", page._puts)
         page.keyboard.press("Enter")
         page.keyboard.press("ArrowDown")
         page.keyboard.press("ArrowDown")
         page.keyboard.press("Enter")
-        page.wait_for_timeout(300)
+        wait_puts(page, {"sub_lang": "ja"})
         check("Subtitle language saves", page._puts[-1:] == [{"sub_lang": "ja"}], page._puts)
         page.keyboard.press("ArrowDown")
         page.keyboard.press("ArrowDown")
         page.keyboard.press("Enter")
-        page.wait_for_timeout(300)
+        wait_puts(page, {"prefer_original_audio": ""})
         check("Original audio Off saves ''", page._puts[-1:] == [{"prefer_original_audio": ""}], page._puts)
         page.keyboard.press("ArrowLeft")
         check("Left from the only card reaches the rail", focused(page) == "cat:language", focused(page))
@@ -376,7 +388,6 @@ def main():
         page.click("#lang-audio")
         opened = page.evaluate("document.querySelector('#lang-audio + .season-list').classList.contains('open')")
         page.mouse.click(5, 5)
-        page.wait_for_timeout(100)
         closed = page.evaluate("""() => {
             const l = document.querySelector('#lang-audio + .season-list');
             return !l.classList.contains('open')
@@ -390,50 +401,53 @@ def main():
         page, gets, _ = open_app(browser, tmdb_ok=False, drive_reconnect=True)
         page.wait_for_selector(".svc-dot")
         page.evaluate("document.querySelector('.svc-fix[data-panel=\"sync-panel\"]').click()")
-        page.wait_for_selector("#sync-panel.panel-highlight", timeout=3000)
+        page.wait_for_selector("#sync-panel.panel-highlight")
         check("dot's Open Settings lands on Accounts", active_cat(page) == "accounts", active_cat(page))
-        page.wait_for_timeout(300)
+        settle(page)
         flags = page.eval_on_selector_all(".set-cat.has-flag", "els => els.map(e => e.dataset.cat)")
         check("bad /tmdb/status flags Accounts only", flags == ["accounts"], flags)
         page.close()
 
         # --- Update bubble -------------------------------------------------
         page, _, _ = open_app(browser, update='{"version": "9.9.9", "notes": ""}')
-        page.wait_for_selector(".svc-dot-update", timeout=3000)
+        page.wait_for_selector(".svc-dot-update")
         tip = page.inner_text(".svc-dot-update .svc-tip")
         check("update bubble names the version", "Home Media 9.9.9 is ready to install" in tip, tip)
         color = page.evaluate("getComputedStyle(document.querySelector('.svc-dot-update')).backgroundColor")
         check("update bubble is amber", color == "rgb(224, 161, 58)", color)
         page.evaluate("navPush('settings', {cat: 'playback'})")
         page.wait_for_selector(".set-rail")
-        page.wait_for_timeout(300)
+        settle(page)
         flags = page.eval_on_selector_all(".set-cat.has-flag", "els => els.map(e => e.dataset.cat)")
         check("an update flags About", flags == ["about"], flags)
         page.evaluate("document.querySelector('.svc-dot-update .svc-fix').click()")
-        page.wait_for_selector("#updates-panel.panel-highlight", timeout=3000)
+        page.wait_for_selector("#updates-panel.panel-highlight")
         check("its Open Settings lands on About", active_cat(page) == "about", active_cat(page))
         page.close()
 
         page, _, _ = open_app(browser, update="null")
-        page.wait_for_timeout(800)
+        wait_update_check(page)
         check("no update: no bubble", page.locator(".svc-dot-update").count() == 0)
         page.close()
 
         page, _, warnings = open_app(browser, update='"reject"')
-        page.wait_for_timeout(800)
+        wait_update_check(page)
         check("failed check: no bubble", page.locator(".svc-dot-update").count() == 0)
         check("failed check: a warning", any("update check failed" in w for w in warnings), warnings)
         page.close()
 
         page, _, _ = open_app(browser, update="null", clock=True)
-        page.wait_for_timeout(800)
+        wait_update_check(page)
         n = lambda: page.evaluate("window.__invokes.filter(i => i.cmd === 'check_for_update').length")
         first = n()
         page.evaluate("window.__update = {version: '9.9.10'}")
-        page.clock.run_for(11 * 3600 * 1000)
+        # fast_forward runs a timer that came due once, like a PC waking up.
+        # run_for ran each: 4,000 polls for the downloads badge, 20 s.
+        page.clock.fast_forward(11 * 3600 * 1000)
+        settle(page)
         mid = n()
-        page.clock.run_for(1 * 3600 * 1000 + 5000)
-        page.wait_for_timeout(300)
+        page.clock.fast_forward(1 * 3600 * 1000 + 5000)
+        settle(page)
         check("re-checks after 12 h, not before", (first, mid, n()) == (1, 1, 2), (first, mid, n()))
         check("a later update shows the bubble", page.locator(".svc-dot-update").count() == 1)
         page.close()

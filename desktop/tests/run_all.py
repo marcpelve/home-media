@@ -13,16 +13,24 @@ A test that needs a real dev backend declares `REQUIRES_DEV_BACKEND = True`
 and is skipped here. Each test gets TEST_TIMEOUT_S; a hung test is killed
 and counted as a failure.
 
-Tests run JOBS at a time (each is its own browser): one after another they
-took ~2.5 min of every build-test.bat run. HM_TEST_JOBS=1 runs them one by
-one again (to rule out interference when chasing a flaky test).
+Several tests run at a time, each with its own browser: half the logical
+cores, at most 8, and at least 4 (or every core, on a PC with fewer than 4).
+Half, because a test hardly waits any more and is Python, Node and several
+Chromium processes, so it needs more than one core: on 2 cores the whole run
+took 59 s one at a time, 45 s with 2 and 47 s with 4 (2026-12-24). It also
+leaves the PC usable meanwhile. More than 8 gains little: by then the longest
+test decides when the run ends. HM_TEST_JOBS sets another number: 1 runs them
+one by one, to rule out interference when chasing a flaky test.
 
-Several tests wait fixed times (debounces, the 1.4 s hold), so with four
-browsers at once a loaded PC can make one miss: smoke_context_menu did on
-the dev PC (2026-12-09), smoke_settings here with six. A test that fails in
-the parallel run is run again on its own; passing then counts, and the
-summary names it as "passed alone" so a test that keeps needing it can be
-fixed. A real regression fails both times.
+The longest tests start first (LONGEST_FIRST), so that one doesn't start last
+and run on alone.
+
+The tests wait for things to happen, not for fixed times (hm_fakes.py says
+how): with four browsers at once on a loaded PC, tests with fixed waits missed
+them (2026-12-09). In case one still does, a test that fails in the parallel
+run is run again on its own; passing then counts, and the summary names it as
+"only when run alone" so a test that keeps needing it can be fixed. A real
+regression fails both times.
 
 Needs Playwright once per Python:
   python -m pip install playwright
@@ -45,7 +53,38 @@ from pathlib import Path
 TESTS_DIR = Path(__file__).resolve().parent
 SRC_DIR = TESTS_DIR.parent / "src"
 TEST_TIMEOUT_S = 120
-JOBS = max(1, int(os.environ.get("HM_TEST_JOBS") or min(4, os.cpu_count() or 1)))
+
+# By time alone (2026-12-24). A test that isn't listed starts before these:
+# nobody knows yet how long it takes. Being out of date only costs some time.
+LONGEST_FIRST = (
+    "smoke_one_click",
+    "smoke_settings",
+    "smoke_leaving_pages",
+    "smoke_build_info",
+    "smoke_quit",
+    "smoke_context_menu",
+    "smoke_play_feedback",
+    "smoke_picker_keys",
+    "smoke_continued_numbers",
+    "smoke_source_cache",
+    "smoke_nowplaying",
+    "smoke_sync_panel",
+    "smoke_recommendations",
+    "smoke_anime_seasons",
+    "smoke_anime_tab",
+    "smoke_downloads",
+    "smoke_airdates",
+    "smoke_card_status",
+    "smoke_startup",
+)
+
+
+def default_jobs(cores: int) -> int:
+    return min(8, max(cores // 2, min(4, cores)))
+
+
+def start_order(path: Path) -> int:
+    return LONGEST_FIRST.index(path.stem) if path.stem in LONGEST_FIRST else -1
 
 
 class _QuietHandler(http.server.SimpleHTTPRequestHandler):
@@ -104,13 +143,14 @@ def main(argv: list[str]) -> int:
     if not tests:
         print("No smoke tests found.")
         return 1
+    jobs = min(len(tests), max(1, int(os.environ.get("HM_TEST_JOBS") or default_jobs(os.cpu_count() or 1))))
     server, url = serve()
-    print(f"Serving {SRC_DIR} at {url}, {JOBS} test(s) at a time")
+    print(f"Serving {SRC_DIR} at {url}, {jobs} test(s) at a time")
     results = []
     started = time.monotonic()
     try:
-        with ThreadPoolExecutor(max_workers=JOBS) as pool:
-            futures = {pool.submit(run_one, t, url): t for t in tests}
+        with ThreadPoolExecutor(max_workers=jobs) as pool:
+            futures = {pool.submit(run_one, t, url): t for t in sorted(tests, key=start_order)}
             for fut in as_completed(futures):
                 t = futures[fut]
                 status, summary, secs, out = fut.result()
@@ -121,7 +161,7 @@ def main(argv: list[str]) -> int:
                     shown = [ln for ln in out.splitlines() if not ln.startswith("PASS ")]
                     print("      " + "\n      ".join(shown[-40:]), flush=True)
         retry = [t for t in tests if (t.stem, "fail") in results]
-        if retry and JOBS > 1:
+        if retry and jobs > 1:
             print(f"Running {len(retry)} failed test(s) again, one at a time:", flush=True)
             for t in retry:
                 status, summary, secs, out = run_one(t, url)
