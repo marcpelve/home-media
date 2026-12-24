@@ -94,6 +94,26 @@ def run_mode(path: str, mode: str, config_dir: str) -> None:
         check("Low spec draws with gpu", client.get_property("current-vo") == "gpu",
               client.get_property("current-vo"))
         check("still alive", client.is_alive())
+
+        # The close button (home_media.lua): a click on it quits, one
+        # elsewhere doesn't.
+        size = client.get_property("osd-dimensions")
+        unit = size["h"] / 1080
+        client.command(["mouse", 300, 300])
+        client.command(["mouse", 340, 340])
+        client.command(["keypress", "MBTN_LEFT"])
+        time.sleep(0.5)
+        check("a click elsewhere doesn't close it", client.is_alive())
+        client.command(["mouse", int(size["w"] - 70 * unit), int(70 * unit)])
+        time.sleep(0.2)
+        try:
+            client.command(["keypress", "MBTN_LEFT"], timeout=2)
+        except Exception:
+            pass  # gone before it answered
+        until = time.monotonic() + 5
+        while client.is_alive() and time.monotonic() < until:
+            time.sleep(0.1)
+        check("the close button quits mpv", not client.is_alive())
     finally:
         client.stop()
 

@@ -1079,6 +1079,12 @@ Tag v0.4.5 on e94e02c; PRs #48-#52. v0.4.4 (PRs #46-#47) is under S20.
   1 s after it stops, 3 s with the pointer on it), also after Cancel and after
   seeking back. It never comes up by itself: that early it could disturb the
   episode. Clicks are taken only on a button, so mpv's seek bar keeps working.
+- **The close button** (X, top right): on any mouse movement the whole time,
+  also with a countdown up. It quits mpv like `q`, so the watcher saves the
+  position as it always did. Its click area reaches into the corner. It fades
+  in and out over 0.5 s (`new_fade`, made to be used by the other buttons
+  too, if the user likes it). A Back
+  button, top left, waits for the mini player (the user, 2026-12-24).
 - **The countdown** (`offer_times`): 10 s, at a credits chapter (Credits,
   Outro, Ending, ED) in the last third. Without one, or with a scene of 20 s
   or more after the credits, over the last 12 s. Files differ within a season:

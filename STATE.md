@@ -1045,7 +1045,18 @@ Full design: PLAN.md. This file tracks multi-session progress.
   and the installed app fell back to any mpv on the PC without a word. Now
   About and backend.log say which mpv it is, a missing one is an error, a
   personal mpv.conf is ignored, and GitHub runs the real mpv.exe on every
-  push. Kept apart: a newer mpv, to compare on both PCs.
+  push. Kept apart: a newer mpv, to compare on both PCs. Tested on the dev PC:
+  About right, playback as before. PR #55.
+- (2026-12-24) mpv 20261210 on the dev PC (branch v0.5.0/mpv-20261210): HDR
+  with switching, without (Best quality), and Low spec all look good and
+  normal to the user in Exclusive fullscreen, and so does HDR in Fullscreen
+  window. HTPC, Exclusive fullscreen: Low spec HDR and an SDR title look good;
+  Best quality HDR lags as before (what Low spec is for). Both logs clean.
+- (2026-12-24) A close button over the video (X, top right, on mouse
+  movement), for people who don't use the keyboard: the same as `q`. Branch
+  v0.5.0/close-button. The Back button waits for the mini player.
+  After the user's first look: smaller (72 to 60) and a 0.5 s fade. If the
+  fade is good, the play next buttons may get it too.
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 
