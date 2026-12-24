@@ -1049,7 +1049,8 @@ Full design: PLAN.md. This file tracks multi-session progress.
   About right, playback as before. PR #55.
 - (2026-12-24) mpv 20261210 on the dev PC (branch v0.5.0/mpv-20261210): HDR
   with switching, without (Best quality), and Low spec all look good and
-  normal to the user. The HTPC is still to be tested.
+  normal to the user. All in Exclusive fullscreen: Fullscreen window and the
+  HTPC are still to be tested.
 - (2026-12-24) A close button over the video (X, top right, on mouse
   movement), for people who don't use the keyboard: the same as `q`. Branch
   v0.5.0/close-button. The Back button waits for the mini player.
