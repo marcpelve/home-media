@@ -47,6 +47,11 @@ LINK = Prepared("https://cdn/e4.mkv", {"quality": "1080p", "size": 3.1, "provide
     ([{"title": "Ending Start", "time": 1320}, {"title": "Ending End", "time": 1410}], 1420, (1249.6, 1320)),
     ([{"title": "Ending Start", "time": 1270}, {"title": "Ending End", "time": 1360}], 1420, (1249.6, 1408)),
     ([{"title": "End Credits Start", "time": 2580}], 2700, (2376, 2580)),
+    # Scenes named after the credits aren't credits.
+    ([{"title": "End Credits", "time": 2500}, {"title": "Post-Credits Scene", "time": 2600}], 2700, (2376, 2688)),
+    ([{"title": "Credits", "time": 2500}, {"title": "Mid-Credits Scene", "time": 2560},
+      {"title": "Credits", "time": 2600}], 2700, (2376, 2600)),
+    ([{"title": "Post Credits", "time": 2600}], 2700, (2376, 2688)),
 ])
 def test_when_to_offer(chapters, duration, want):
     assert offer_times(chapters, duration) == pytest.approx(want)
@@ -125,6 +130,12 @@ class Env:
                 self.w._tick(self.w._session)
         if settle:
             time.sleep(0.05)  # the loop's thread does the lookups
+
+    def ended_at(self, tp):
+        """mpv says the file is over, and home_media.lua where it was."""
+        self.mpv.events += [{"event": "client-message", "args": ["hm-ended", str(tp)]},
+                            {"event": "end-file", "reason": "eof"}]
+        self.tick(None, idle=True)
 
     def to_the_end(self, tp=2689):
         self.tick(100)
@@ -348,12 +359,84 @@ def test_stop_while_the_next_one_is_on_its_way(tmp_path, loop):
     env = Env(tmp_path, loop, prepare=None)
     env.tick(100)
     env.tick(2650)
-    env.tick(None, idle=True)
+    env.ended_at(2699.9)
     st = env.w.state()
     assert st["playing"] and not st["ended"] and env.nxt.info()["next"]["starting"]
     env.nxt.cancel()
     env.w.end()
     assert not env.w.state()["playing"] and env.played == []
+
+
+def test_a_lost_connection_is_not_the_end(tmp_path, loop):
+    """mpv plays what it has loaded and then says "eof". The episode was
+    marked watched and the next one started, with minutes left."""
+    env = Env(tmp_path, loop)
+    env.to_the_end(2280)  # 84%, and the next one is ready
+    assert env.prepares == 1
+    env.ended_at(2290)
+    st, row = env.w.state(), env.row()
+    assert st["ended"] and not st["playing"] and env.played == []
+    assert row["completed"] == 0 and row["position_ms"] == 2290_000  # can be resumed
+
+
+def test_jumping_to_the_end_is_the_end(tmp_path, loop):
+    """The last look at the position was before the jump."""
+    env = Env(tmp_path, loop)
+    env.tick(100)
+    env.tick(2170)
+    env.tick(2180)
+    env.ended_at(2699.9)
+    env.wait_played()
+    assert env.row()["completed"] == 1
+
+
+def test_a_press_counts_when_the_file_ends_first(tmp_path, loop):
+    """With auto-play off, Next episode pressed just before the end was lost."""
+    env = Env(tmp_path, loop, prepare=None, autoplay=False)
+    env.tick(100)
+    env.tick(2690)
+    assert env.nxt.press()
+    env.ended_at(2699.9)
+    assert env.w.state()["playing"] and env.nxt.info()["next"]["starting"]
+    env.nxt.cancel()
+
+
+def test_a_press_when_its_ready_doesnt_look_again(tmp_path, loop):
+    env = Env(tmp_path, loop)
+    env.tick(100)
+    env.tick(2170)  # asked for, and ready before the next poll
+    assert env.nxt.press()
+    env.tick(2172)
+    env.wait_played()
+    assert env.prepares == 1
+
+
+def test_stop_in_the_moment_of_the_hand_over(tmp_path, loop):
+    """Stop's own cancel() came while the tick that starts the next episode
+    was still running: nothing to cancel yet, and it played after the Stop."""
+    env = Env(tmp_path, loop)
+    env.to_the_end()
+    seen = []
+    env.nxt._play = lambda n, p, cancelled: (time.sleep(0.2), seen.append(cancelled.is_set()))
+    env.nxt.cancel()
+    env.tick(2699, answer=("next", "countdown"), settle=False)
+    env.w.end()
+    time.sleep(0.4)
+    assert seen in ([], [True]) and not env.w.state()["playing"]
+
+
+def test_a_failed_lookup_takes_the_message_away(tmp_path, loop):
+    """The link was too old, and the new lookup failed after the press."""
+    env = Env(tmp_path, loop)
+    env.to_the_end()
+    env.nxt._run.prepared_at -= pn.LINK_GOOD_S + 1
+    env.prepare = RuntimeError("no sources")
+    env.tick(2690, answer=("next", "key"))
+    env.tick(2691)
+    env.tick(2692)
+    assert env.nxt.info()["next"]["error"] == "no sources"
+    assert [c[1] for c in env.mpv.sent if c[1].startswith("hm-")][-1] in ("hm-clear", "hm-button-off")
+    assert "hm-clear" in [c[1] for c in env.mpv.sent]
 
 
 def test_a_next_episode_that_wont_start_says_so(tmp_path, loop):
@@ -501,3 +584,43 @@ def test_the_setting(tmp_path):
     assert settings.view(db)["auto_play_next"] is False and not settings.auto_play_next(db)
     with pytest.raises(ValueError):
         settings.update(db, {"auto_play_next": "maybe"})
+
+
+# --- mpv closed (X or q) in the middle of it ---------------------------------------
+
+@pytest.mark.parametrize("when", ["before", "while opening"])
+def test_closing_mpv_as_the_next_one_starts(monkeypatch, when):
+    """It opened a new mpv, or said the next episode couldn't be started."""
+    from types import SimpleNamespace
+
+    from app.routers import play as play_router
+    alive, ended, started = [when != "before"], [], []
+
+    def start(*a, **k):
+        started.append(a)
+        alive[0] = False
+        raise mpv_mod.MpvError("failed writing to the mpv IPC pipe")
+
+    monkeypatch.setattr(play_router, "start_playback", start)
+    monkeypatch.setattr(play_router, "saved_start_seconds", lambda *a: 0.0)
+    state = SimpleNamespace(
+        db_path="x", mpv=SimpleNamespace(is_alive=lambda: alive[0], stop=lambda: None),
+        watcher=SimpleNamespace(end=lambda save=True: ended.append(save)))
+    play_router.play_next_episode(state, NEXT, LINK, threading.Event())
+    assert ended == [False] and len(started) == (0 if when == "before" else 1)
+
+
+def test_a_real_failure_is_still_said(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.routers import play as play_router
+
+    def start(*a, **k):
+        raise RuntimeError("no disk")
+
+    monkeypatch.setattr(play_router, "start_playback", start)
+    monkeypatch.setattr(play_router, "saved_start_seconds", lambda *a: 0.0)
+    state = SimpleNamespace(db_path="x", mpv=SimpleNamespace(is_alive=lambda: True),
+                            watcher=SimpleNamespace(end=lambda save=True: None))
+    with pytest.raises(RuntimeError):
+        play_router.play_next_episode(state, NEXT, LINK, threading.Event())

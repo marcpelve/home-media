@@ -36,6 +36,9 @@ class FakeMpv:
     def set_position(self, seconds):
         self.calls.append(("set_position", seconds))
 
+    def resume(self):
+        self.calls.append(("resume",))
+
     def wait_loaded(self, timeout: float = 15.0):
         self.calls.append(("wait_loaded",))
         return True
@@ -154,7 +157,7 @@ def test_play_uses_the_saved_playback_mode(monkeypatch, tmp_path):
         assert r.status_code == 200
         assert r.json()["playback_mode"] == "windowed-resample"
         client.post("/play", json={"url": "http://x/v.mkv"})
-        assert fake.calls[-3] == ("ensure_running", None, "windowed-resample")
+        assert fake.calls[-4] == ("ensure_running", None, "windowed-resample")
 
 
 def test_invalid_playback_mode_is_rejected(tmp_path):

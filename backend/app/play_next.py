@@ -55,6 +55,8 @@ MAX_TRIES = 3
 # How long a file that ended waits for a next episode still being prepared
 # (someone skipped to the end).
 EOF_WAIT_S = 20.0
+# A file that stops with more than this left didn't get to its end.
+EOF_LEFT_S = 30.0
 # A link this old may have expired (paused for hours near the end).
 LINK_GOOD_S = 2 * 3600.0
 
@@ -64,6 +66,8 @@ _NOT_CREDITS = re.compile(r"\b(opening|intro|op)\b", re.I)
 # second is a chapter of its own.
 _CREDITS_END = re.compile(r"\b(credits?|outro|ending|closing|ed)\W+end\W*$", re.I)
 _PREVIEW = re.compile(r"\b(preview|next|trailer|teaser)\b", re.I)
+# "Post-Credits Scene": a scene, not credits.
+_SCENE = re.compile(r"\b(?:post|mid|after)\W*(?:end\W*)?credits?\b|\bscene\b", re.I)
 # A chapter after the credits shorter than this isn't a scene.
 _SCENE_S = 20.0
 
@@ -83,6 +87,11 @@ class Prepared:
     source: dict     # for Now Playing: {"quality", "size", "provider"}
 
 
+def _is_credits(title: str) -> bool:
+    return bool(_CREDITS.search(title)) and not (
+        _NOT_CREDITS.search(title) or _CREDITS_END.search(title) or _SCENE.search(title))
+
+
 def offer_times(chapters: list[dict] | None, duration: float) -> tuple[float, float]:
     """(from when the mouse brings up the button, when to start the
     countdown), in seconds."""
@@ -93,19 +102,17 @@ def offer_times(chapters: list[dict] | None, duration: float) -> tuple[float, fl
         # An opening's credits come early; the end's are in the last third.
         if c["time"] < 0.66 * duration or c["time"] > end:
             continue
-        if (not _CREDITS.search(title) or _NOT_CREDITS.search(title)
-                or _CREDITS_END.search(title)):
+        if not _is_credits(title):
             continue
         for j in range(i + 1, len(chapters)):
             until = chapters[j + 1]["time"] if j + 1 < len(chapters) else duration
+            after = chapters[j].get("title") or ""
             if (until - chapters[j]["time"] >= _SCENE_S
-                    and not _PREVIEW.search(chapters[j].get("title") or "")
-                    and (not _CREDITS.search(chapters[j].get("title") or "")
-                         or _CREDITS_END.search(chapters[j].get("title") or ""))):
-                break  # a scene after the credits: don't skip it
+                    and not _PREVIEW.search(after) and not _is_credits(after)):
+                break  # a scene after these credits: don't skip it
         else:
             return min(BUTTON_AT * duration, c["time"]), c["time"]
-        break
+        # There may be more credits after that scene.
     return min(BUTTON_AT * duration, end), end
 
 
@@ -231,13 +238,25 @@ class PlayNext:
             self._offer_end(run, duration - tp)
         return False
 
-    def on_eof(self) -> bool:
-        """The file ended by itself. True: the next one takes over."""
+    def on_eof(self, time_pos: float | None = None, duration: float | None = None) -> bool:
+        """The file ended by itself, last seen at time_pos. True: the next
+        one takes over."""
         run = self._run
-        if (run is None or run.next is None or run.dismissed or run.offer == "ask"
-                or not self._autoplay() or self._in_a_row >= ASK_AFTER):
+        if run is None or run.next is None:
             return False
         if run.prepared is None and (run.error or run.preparing is None):
+            return False
+        if run.asked_for:
+            return True  # Next episode was pressed while it was on its way
+        if (run.dismissed or run.offer == "ask" or not self._autoplay()
+                or self._in_a_row >= ASK_AFTER):
+            return False
+        # mpv also says "eof" when the connection is lost and what it had
+        # loaded has played. That isn't the end: keep the place instead.
+        if not time_pos or not duration or time_pos < min(
+                duration - EOF_LEFT_S, run.times[1] if run.times else duration):
+            log.warning("play next: the file stopped at %.0f s of %.0f s; not going on",
+                        time_pos or 0, duration or 0)
             return False
         self._in_a_row += 1
         return True
@@ -260,7 +279,9 @@ class PlayNext:
             return False
         self._in_a_row = 0
         run.error = None
-        if run.preparing is not None and run.preparing.done() and run.prepared is None:
+        done = run.preparing
+        if run.prepared is None and done is not None and done.done() and (
+                done.cancelled() or done.exception()):
             run.preparing = None  # failed before: try again
         run.asked_for = True
         return True
@@ -320,7 +341,9 @@ class PlayNext:
             if run.error is None:
                 run.error = str(e) or type(e).__name__
                 log.warning("play next: couldn't get %s: %s", run.next.label, run.error)
-            run.asked_for = False
+            if run.asked_for:
+                run.asked_for = False
+                self._send("hm-clear")  # "Starting ..." is still on the video
 
     def _chapters(self) -> list[dict]:
         try:

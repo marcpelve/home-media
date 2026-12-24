@@ -186,7 +186,7 @@ def test_switching_off_or_unavailable_plays_as_before(env):
     mpv, sw = FakeMpv("pq"), FakeSwitcher(can=False)
     _setup(mpv, sw)
     _play(env)
-    assert mpv.calls == ["play"]  # no pause, no wait
+    assert mpv.calls == ["play", "resume"]  # no pause, no wait
     assert app.state.watcher.started[0][1] is False
 
 

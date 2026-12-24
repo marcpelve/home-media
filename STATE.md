@@ -1067,6 +1067,19 @@ Full design: PLAN.md. This file tracks multi-session progress.
   3 s for 48%. It also needs a TMDB-to-MyAnimeList table (Fribb/anime-lists,
   by TVDB season). TheIntroDB, IntroDB and SkipDB are free for other shows,
   and contradict each other too.
+- (2026-12-24) The X tested on the dev PC: good, and the user wants the fade
+  on the other buttons too. Done.
+- (2026-12-24) A review of 0.5.0 by an agent that didn't write it, each point
+  proven with the real mpv or a test. Fixed (branch v0.5.0/round-2, which has
+  everything of 0.5.0 together): a lost connection in the last 20% marked the
+  episode watched and started the next one; "Post-Credits Scene" chapters were
+  taken for credits; Next episode while paused loaded the next one paused; Low
+  spec's fallback was 8 times as sensitive while a button was up; Stop in the
+  moment of the hand-over didn't stop it; after loadfile the old file's
+  duration and "eof" could still be read (resume point ignored, HDR decided
+  from the old file, tracking ended); closing mpv during the hand-over opened
+  a new one or waited 15 s; a press lost with auto-play off. Left: the buttons
+  are too wide for a window under about 700 px.
 - (2026-12-24) Small leftovers from the old reviews (branch
   v0.5.0/small-fixes): TMDB images are fetched without our token, saved whole
   or not at all, only into the poster folder, and a failed refresh keeps the

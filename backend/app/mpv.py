@@ -500,7 +500,11 @@ class MpvClient:
 
     def play(self, url_or_path: str) -> None:
         self.last_position = None
-        self.command(["loadfile", url_or_path, "replace"])
+        with self._lock:
+            self.command(["loadfile", url_or_path, "replace"])
+            # Up to here they are about the file before: its "eof" ended the
+            # tracking of this one.
+            self._events.clear()
 
     def set_position(self, seconds: float) -> None:
         self.command(["set_property", "time-pos", seconds])
@@ -531,11 +535,18 @@ class MpvClient:
         return f"{(current or {}).get('title') or 'none'} -> {best.get('title') or best['id']}"
 
     def wait_loaded(self, timeout: float = 15.0) -> bool:
-        # A seek before the file loads is a no-op, so wait for duration.
+        """After play(): wait until the file is open. A seek before that is a
+        no-op. The duration alone isn't enough: right after loadfile it can
+        still be the previous file's, and so were the resume point and the
+        HDR check now and then. file-loaded is about the new one (play()
+        forgets older events)."""
         deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
+        while time.monotonic() < deadline and self.is_alive():
             try:
-                if self.get_property("duration") is not None:
+                duration = self.get_property("duration")
+                with self._lock:
+                    loaded = any(e.get("event") == "file-loaded" for e in self._events)
+                if loaded and duration is not None:
                     return True
             except MpvError:
                 pass
