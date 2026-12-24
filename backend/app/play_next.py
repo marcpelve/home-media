@@ -8,17 +8,19 @@ this decides what to show, and mpv_scripts/home_media.lua shows it:
 2. PREPARE_AT of the way through, or a minute before the credits: get it
    ready, so it starts at once. A downloaded file if there is one, else the
    source list and Torbox, like one-click Play (cached first, MAX_TRIES).
-3. The offer. With a credits chapter, there: buttons and a COUNTDOWN_S
-   countdown. Without one, a quiet button at BUTTON_AT for a while, and the
-   countdown over the last seconds: 90% can be minutes before the end, and
-   counting down there would cut the episode off. The same when something
+3. From BUTTON_AT to the end: a Play next button that shows only while the
+   mouse moves, as often as it does. It can be too early for the episode, so
+   it never comes up by itself (the user's choice, 2026-12-24).
+4. The countdown, COUNTDOWN_S long, at the credits chapter if the file has
+   one. Without one, over the last seconds: nothing says where the credits
+   start, and too early would cut the episode off. The same when something
    follows the credits (a scene after an anime's ending).
-4. Countdown over, or the file ended: the next one plays, marked watched as
+5. Countdown over, or the file ended: the next one plays, marked watched as
    with a press. After ASK_AFTER episodes in a row that nobody touched, it
    asks "Still watching?" and waits.
 
-"Cancel" is for this episode only. With auto-play off (Settings > Playback)
-the button is still there, without a countdown.
+"Cancel" stops the countdown for this episode; the mouse button stays. With
+auto-play off (Settings > Playback) the buttons come without a countdown.
 
 Threads: on_tick/on_eof run on the watcher's thread, under its lock, so they
 never wait. Finding sources is async code: it runs on the app's event loop.
@@ -41,14 +43,13 @@ from app.mpv import MpvError
 
 log = logging.getLogger("app.play")
 
-PREPARE_AT = 0.85
-BUTTON_AT = 0.90
+PREPARE_AT = 0.80
+BUTTON_AT = 0.85
 # Ready at least this long before the button is due.
 PREPARE_LEAD_S = 60.0
 COUNTDOWN_S = 10
 # Without a credits chapter the countdown starts this long before the end.
 END_LEAD_S = 12.0
-BUTTON_SHOWN_S = 15
 ASK_AFTER = 2
 MAX_TRIES = 3
 # How long a file that ended waits for a next episode still being prepared
@@ -80,8 +81,8 @@ class Prepared:
 
 
 def offer_times(chapters: list[dict] | None, duration: float) -> tuple[float, float]:
-    """(when to show the button, when to start the countdown), in seconds.
-    Equal when a credits chapter ends the episode."""
+    """(from when the mouse brings up the button, when to start the
+    countdown), in seconds."""
     end = max(0.0, duration - END_LEAD_S)
     chapters = [c for c in chapters or [] if isinstance(c.get("time"), (int, float))]
     for i, c in enumerate(chapters):
@@ -96,8 +97,10 @@ def offer_times(chapters: list[dict] | None, duration: float) -> tuple[float, fl
             if (until - chapters[j]["time"] >= _SCENE_S
                     and not _PREVIEW.search(chapters[j].get("title") or "")
                     and not _CREDITS.search(chapters[j].get("title") or "")):
-                return c["time"], end  # a scene after the credits: don't skip it
-        return c["time"], c["time"]
+                break  # a scene after the credits: don't skip it
+        else:
+            return min(BUTTON_AT * duration, c["time"]), c["time"]
+        break
     return min(BUTTON_AT * duration, end), end
 
 
@@ -112,10 +115,9 @@ class _Run:
     prepared_at: float = 0.0
     error: str | None = None
     times: tuple[float, float] | None = None
-    offer: str | None = None           # None | "button" | "countdown" | "ask"
+    offer: str | None = None           # None | "countdown" | "ask"
     offer_id: int = 0
-    offered_at: float = 0.0
-    button_done: bool = False          # the quiet button had its turn
+    button_id: int = 0                 # the mouse button's; 0: not there
     dismissed: bool = False
     asked_for: bool = False            # a press: as soon as it's ready
     cancelled: threading.Event = field(default_factory=threading.Event)
@@ -161,7 +163,8 @@ class PlayNext:
     def quick(self) -> bool:
         """Poll often: buttons are up, so an answer can come any moment."""
         run = self._run
-        return run is not None and (run.offer is not None or run.asked_for)
+        return run is not None and (run.offer is not None or run.asked_for
+                                    or run.button_id != 0)
 
     def on_tick(self, st: dict) -> bool:
         """One poll. True: the next episode should start now."""
@@ -185,8 +188,6 @@ class PlayNext:
         now = time.monotonic()
         if run.prepared is not None and now - run.prepared_at > LINK_GOOD_S:
             run.prepared = run.preparing = None
-        if run.offer == "button" and now - run.offered_at > BUTTON_SHOWN_S + 1:
-            run.offer = None  # it went away by itself
         if answer == "dismiss":
             run.dismissed, run.offer, run.asked_for = True, None, False
             log.info("play next: dismissed %s", run.next.label)
@@ -203,25 +204,26 @@ class PlayNext:
         if tp is None or not duration:
             return False
         if run.times is None:
-            run.times = offer_times(self._chapters(), duration)
-            log.info("play next: %s, button at %.0f s, countdown at %.0f s of %.0f s",
+            chapters = self._chapters()
+            run.times = offer_times(chapters, duration)
+            log.info("play next: %s, button from %.0f s, countdown at %.0f s of %.0f s",
                      run.next.label, *run.times, duration)
+            if run.times[1] >= duration - END_LEAD_S:
+                # Why it isn't at the credits: what the file does say.
+                log.info("play next: no credits chapter; the last ones: %s", ", ".join(
+                    f"{c.get('title') or '?'} at {c.get('time') or 0:.0f} s"
+                    for c in chapters[-3:]) or "none")
         button_at, countdown_at = run.times
         if (run.preparing is None and run.error is None
                 and tp >= min(PREPARE_AT * duration, button_at - PREPARE_LEAD_S)):
             run.preparing = self._submit(self._prepare(run.next))
-        if tp < button_at - 5 and (run.offer or run.button_done):
+        if tp < countdown_at - 2:
             self._clear(run)  # sought back
-            run.button_done = False
-        if run.dismissed or run.prepared is None:
-            return False
-        if tp >= countdown_at:
-            if run.offer in (None, "button"):
-                self._offer_end(run, duration - tp)
-        elif tp >= button_at and run.offer is None and not run.button_done:
-            run.button_done = True
-            self._offer(run, "button", {"caption": f"Next: {run.next.label}",
-                                        "next": "Play next", "hide_after": BUTTON_SHOWN_S})
+        if (tp >= button_at and run.prepared is not None) != (run.button_id != 0):
+            self._mouse_button(run, run.button_id == 0)
+        if (tp >= countdown_at and run.prepared is not None and run.offer is None
+                and not run.dismissed):
+            self._offer_end(run, duration - tp)
         return False
 
     def on_eof(self) -> bool:
@@ -321,7 +323,8 @@ class PlayNext:
         for ev in events:
             args = ev.get("args") or []
             if (ev.get("event") == "client-message" and len(args) == 4
-                    and args[0] == "hm-choice" and args[1] == str(run.offer_id)):
+                    and args[0] == "hm-choice"
+                    and args[1] in (str(run.offer_id), str(run.button_id))):
                 log.info("play next: %s by %s", args[2], args[3])
                 if args[2] == "next":
                     return "countdown" if args[3] == "countdown" else "next"
@@ -344,21 +347,33 @@ class PlayNext:
 
     def _offer(self, run: _Run, kind: str, body: dict) -> None:
         run.offer, run.offer_id = kind, next(self._ids)
-        run.offered_at = time.monotonic()
-        body = {"id": run.offer_id, "busy": f"Starting {run.next.label}\u2026", **body}
         log.info("play next: offering %s (%s)", run.next.label, kind)
-        try:
-            self._client.command(["script-message", "hm-offer", json.dumps(body)])
-        except MpvError as e:
-            log.warning("play next: couldn't show the buttons: %s", e)
+        self._send("hm-offer", {"id": run.offer_id, "busy": self._busy(run), **body})
+
+    def _mouse_button(self, run: _Run, on: bool) -> None:
+        run.button_id = next(self._ids) if on else 0
+        log.info("play next: mouse button %s", "on" if on else "off")
+        if on:
+            self._send("hm-button", {"id": run.button_id, "busy": self._busy(run),
+                                     "caption": f"Next: {run.next.label}", "next": "Play next"})
+        else:
+            self._send("hm-button-off")
+
+    @staticmethod
+    def _busy(run: _Run) -> str:
+        return f"Starting {run.next.label}\u2026"
 
     def _clear(self, run: _Run) -> None:
         if run.offer is not None:
             run.offer = None
-            try:
-                self._client.command(["script-message", "hm-clear"])
-            except MpvError:
-                pass
+            self._send("hm-clear")
+
+    def _send(self, name: str, body: dict | None = None) -> None:
+        try:
+            self._client.command(["script-message", name] + (
+                [json.dumps(body)] if body is not None else []))
+        except MpvError as e:
+            log.warning("play next: %s didn't reach mpv: %s", name, e)
 
     def _switch(self, run: _Run) -> None:
         error = None

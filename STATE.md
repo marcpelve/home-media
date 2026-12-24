@@ -1029,6 +1029,12 @@ Full design: PLAN.md. This file tracks multi-session progress.
   all three rounds, both buttons sharp, no flicker. Review 2026-12-23 §1 done.
 - (2026-12-23) 0.5.0 play next built (branch v0.5.0/play-next; PLAN.md S22),
   with review 2026-12-23 §2 and §3 and the tests' own data folder.
+- (2026-12-24) Play next tested on the dev PC (Dexter: Resurrection E1-E7).
+  Worked: the countdown and a quick start, Cancel, Still watching? after two,
+  HDR kept from episode to episode and off afterwards, the setting. Fixed from
+  testing: the Play next button showed once for 15 s and never again; now it
+  comes up on mouse movement from 85% to the end. It also took every left
+  click while it was up, the seek bar's too.
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 
@@ -1282,6 +1288,10 @@ Resolved since the prior handoff:
   the client, which would stop sync on every PC.
 - (2026-12-23) 0.6.0 is UI/UX improvements; the refactor planned for it is
   in 0.4.5.
+- (2026-12-24) Now Playing: the user isn't sure the screen is still needed. It
+  was a placeholder for a player embedded in the app, which he no longer
+  wants (it could undo the playback tuning). Don't put work into it until he
+  decides.
 
 ## Already tried / didn't work
 - Delegating P0a to opencode: it wrote all files and passed 3 tests, but wedged

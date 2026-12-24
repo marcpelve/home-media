@@ -1071,15 +1071,20 @@ Tag v0.4.5 on e94e02c; PRs #48-#52. v0.4.4 (PRs #46-#47) is under S20.
   `app/mpv_scripts/home_media.lua` (draws the buttons, takes keys and the
   mouse, counts down), the watcher (`playback.py`) calling in on every poll,
   `routers/play.py` `start_playback` (shared by /play and play next).
-- **Messages** over mpv's pipe: `hm-offer <json>` and `hm-clear` in,
-  `hm-choice <offer id> next|dismiss key|mouse|countdown` out, as a
-  client-message event. The watcher polls every 0.25 s while buttons are up.
-- **When** (`offer_times`): at a credits chapter (Credits, Outro, Ending, ED)
-  in the last third, with a 10 s countdown there. Without one, or with a scene
-  of 20 s or more after the credits: a button for 15 s at 90% (or at the
-  credits), and the countdown over the last 12 s. Counting down at 90% would
-  cut off minutes of an episode.
-- **Getting it ready** at 85%, or a minute before the credits: a downloaded
+- **Messages** over mpv's pipe: `hm-offer <json>` and `hm-clear` (the
+  countdown, Still watching?), `hm-button <json>` and `hm-button-off` (the
+  mouse button) in; `hm-choice <id> next|dismiss key|mouse|countdown` out, as
+  a client-message event. The watcher polls every 0.25 s while either is on.
+- **The mouse button:** from 85% to the end, only while the mouse moves (gone
+  1 s after it stops, 3 s with the pointer on it), also after Cancel and after
+  seeking back. It never comes up by itself: that early it could disturb the
+  episode. Clicks are taken only on a button, so mpv's seek bar keeps working.
+- **The countdown** (`offer_times`): 10 s, at a credits chapter (Credits,
+  Outro, Ending, ED) in the last third. Without one, or with a scene of 20 s
+  or more after the credits, over the last 12 s. Files differ within a season:
+  of 7 Dexter: Resurrection episodes, 4 had the chapter (65-68 s before the
+  end) and 3 didn't. backend.log says which, with the file's last chapters.
+- **Getting it ready** at 80%, or a minute before the credits: a downloaded
   file, else /sources and /sources/resolve like one-click Play, cached first,
   up to 3 tries. A link older than 2 hours is fetched again.
 - **The hand-over:** the episode is saved as watched, the session ends without

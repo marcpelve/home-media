@@ -31,17 +31,18 @@ LINK = Prepared("https://cdn/e4.mkv", {"quality": "1080p", "size": 3.1, "provide
 # --- When -------------------------------------------------------------------
 
 @pytest.mark.parametrize("chapters,duration,want", [
-    # No chapters, or none that say: a button at 90%, a countdown at the end.
-    ([], 2700, (2430, 2688)),
-    ([{"title": "Chapter 7", "time": 2600}], 2700, (2430, 2688)),
-    ([{"title": "Part 2", "time": 1200}, {"title": "End Credits", "time": 2580}], 2700, (2580, 2580)),
-    ([{"title": "Credits", "time": 2580}], 2700, (2580, 2580)),
+    # No chapters, or none that say: the button from 85%, a countdown at the end.
+    ([], 2700, (2295, 2688)),
+    ([{"title": "Chapter 7", "time": 2600}], 2700, (2295, 2688)),
+    ([{"title": "Part 2", "time": 1200}, {"title": "End Credits", "time": 2580}], 2700, (2295, 2580)),
+    ([{"title": "Credits", "time": 2580}], 2700, (2295, 2580)),
+    ([{"title": "Credits", "time": 2200}], 2700, (2200, 2200)),
     # An opening's credits, and a word that only contains "ed".
-    ([{"title": "Opening Credits", "time": 60}, {"title": "Wedding", "time": 2000}], 2700, (2430, 2688)),
+    ([{"title": "Opening Credits", "time": 60}, {"title": "Wedding", "time": 2000}], 2700, (2295, 2688)),
     # Anime: a preview after the ending is skipped, a scene isn't.
-    ([{"title": "ED", "time": 1290}, {"title": "Preview", "time": 1380}], 1420, (1290, 1290)),
-    ([{"title": "ED", "time": 1240}, {"title": "Part C", "time": 1330}], 1420, (1240, 1408)),
-    ([{"title": "ED", "time": 1290}, {"title": "End", "time": 1410}], 1420, (1290, 1290)),
+    ([{"title": "ED", "time": 1290}, {"title": "Preview", "time": 1380}], 1420, (1207, 1290)),
+    ([{"title": "ED", "time": 1240}, {"title": "Part C", "time": 1330}], 1420, (1207, 1408)),
+    ([{"title": "ED", "time": 1290}, {"title": "End", "time": 1410}], 1420, (1207, 1290)),
 ])
 def test_when_to_offer(chapters, duration, want):
     assert offer_times(chapters, duration) == pytest.approx(want)
@@ -70,6 +71,11 @@ class Mpv:
 
     def offers(self):
         return [json.loads(c[2]) for c in self.sent if c[1] == "hm-offer"]
+
+    def button(self):
+        """The mouse button mpv has now, or None."""
+        last = [c for c in self.sent if c[1] in ("hm-button", "hm-button-off")][-1:]
+        return json.loads(last[0][2]) if last and last[0][1] == "hm-button" else None
 
 
 class Env:
@@ -103,13 +109,13 @@ class Env:
         self.nxt.watcher = self.w
         self.w.start(EP)
 
-    def tick(self, tp=None, answer=None, settle=True, **state):
+    def tick(self, tp=None, answer=None, settle=True, to=None, **state):
         if tp is not None:
             state["time_pos"] = tp
         self.mpv.state = state
         if answer:
             self.mpv.events.append({"event": "client-message", "args": [
-                "hm-choice", str(self.mpv.offers()[-1]["id"]), *answer]})
+                "hm-choice", str((to or self.mpv.offers()[-1])["id"]), *answer]})
         with self.w._lock:
             if self.w._session is not None:
                 self.w._tick(self.w._session)
@@ -118,8 +124,8 @@ class Env:
 
     def to_the_end(self, tp=2689):
         self.tick(100)
-        self.tick(2300)  # 85%: getting it ready
-        self.tick(2310)
+        self.tick(2170)  # 80%: getting it ready
+        self.tick(2180)
         self.tick(tp)
 
     def wait_played(self, n=1):
@@ -143,19 +149,20 @@ def loop():
     t.join(5)
 
 
-def test_button_then_countdown_then_the_next_episode(tmp_path, loop):
+def test_mouse_button_then_countdown_then_the_next_episode(tmp_path, loop):
     env = Env(tmp_path, loop)
     env.tick(100)
     env.tick(2000)
     assert env.prepares == 0
-    env.tick(2300)
-    assert env.prepares == 1 and env.mpv.offers() == []
-    env.tick(2435)
-    button = env.mpv.offers()[-1]
-    assert button["caption"] == "Next: S2 E4" and "seconds" not in button and "dismiss" not in button
+    env.tick(2170)
+    env.tick(2200)
+    assert env.prepares == 1 and env.mpv.button() is None
+    env.tick(2300)  # 85%
+    button = env.mpv.button()
+    assert button["caption"] == "Next: S2 E4" and env.mpv.offers() == []
     assert env.w._wait_s() == 0.25  # a press is answered at once
     env.tick(2500)
-    assert len(env.mpv.offers()) == 1
+    assert env.mpv.button() == button  # one, and it stays to the end
     env.tick(2689)
     last = env.mpv.offers()[-1]
     assert last["seconds"] == 10 and last["dismiss"] == "Cancel" and env.played == []
@@ -167,13 +174,38 @@ def test_button_then_countdown_then_the_next_episode(tmp_path, loop):
     assert env.prepares == 1
 
 
-def test_the_quiet_button_stops_the_quick_polling_once_it_hides(tmp_path, loop, monkeypatch):
+def test_the_mouse_button_plays_the_next_one(tmp_path, loop):
     env = Env(tmp_path, loop)
-    env.to_the_end(2435)
-    assert env.nxt.quick
-    monkeypatch.setattr(pn, "BUTTON_SHOWN_S", -2)
-    env.tick(2460)
-    assert not env.nxt.quick and len(env.mpv.offers()) == 1
+    env.to_the_end(2400)
+    env.tick(2410, answer=("next", "mouse"), to=env.mpv.button())
+    env.wait_played()
+    assert env.row()["completed"] == 1 and env.mpv.offers() == []
+
+
+def test_the_mouse_button_comes_back_after_seeking_and_cancelling(tmp_path, loop):
+    """It used to show once per episode (dev PC, 2026-12-24)."""
+    env = Env(tmp_path, loop)
+    env.to_the_end(2400)
+    env.tick(1000)
+    assert env.mpv.button() is None and not env.nxt.quick
+    env.tick(2400)
+    assert env.mpv.button() is not None
+    env.tick(2689)
+    env.tick(2690, answer=("dismiss", "key"))
+    env.tick(2500)
+    env.tick(2692)
+    assert len(env.mpv.offers()) == 1  # no second countdown
+    env.tick(2693, answer=("next", "mouse"), to=env.mpv.button())
+    env.wait_played()
+
+
+def test_a_file_that_doesnt_mark_its_credits_says_so_in_the_log(tmp_path, loop, caplog):
+    env = Env(tmp_path, loop)
+    env.mpv.chapters = [{"title": "Chapter 7", "time": 2400.0}, {"time": 2620.0}]
+    with caplog.at_level("INFO"):
+        env.tick(100)
+        env.tick(102)
+    assert "no credits chapter; the last ones: Chapter 7 at 2400 s, ? at 2620 s" in caplog.text
 
 
 def test_pressing_next_early_counts_as_watched(tmp_path, loop):
@@ -254,7 +286,7 @@ def test_seeking_back_takes_the_buttons_away(tmp_path, loop):
     env = Env(tmp_path, loop)
     env.to_the_end()
     env.tick(1000)
-    assert env.mpv.sent[-1] == ["script-message", "hm-clear"] and not env.nxt.quick
+    assert ["script-message", "hm-clear"] in env.mpv.sent and not env.nxt.quick
     env.tick(2689)
     assert len(env.mpv.offers()) == 2 and env.prepares == 1
 
@@ -264,7 +296,7 @@ def test_without_a_next_one_nothing_is_offered(tmp_path, loop, plan, prepare):
     env = Env(tmp_path, loop, plan=plan, prepare=prepare)
     env.to_the_end()
     env.tick(None, idle=True)
-    assert env.mpv.offers() == [] and env.w.state()["ended"]
+    assert env.mpv.offers() == [] and env.mpv.button() is None and env.w.state()["ended"]
 
 
 @pytest.mark.parametrize("session", [
@@ -372,7 +404,7 @@ def test_hdr_stays_on_for_the_next_hdr_episode(tmp_path, loop):
 def test_mpv_gets_the_script_and_both_sides_use_the_same_messages():
     lua = Path(mpv_mod.SCRIPT).read_text(encoding="utf-8")
     assert f"--script={mpv_mod.SCRIPT}" in mpv_mod.MpvClient(mpv_path="mpv").launch_args()
-    for name in ("hm-offer", "hm-clear", "hm-choice"):
+    for name in ("hm-offer", "hm-clear", "hm-button", "hm-button-off", "hm-choice"):
         assert f'"{name}"' in lua and f'"{name}"' in Path(pn.__file__).read_text(encoding="utf-8")
     spec = (Path(mpv_mod.SCRIPT).parents[2] / "backend.spec").read_text(encoding="utf-8")
     assert re.search(r'"app", "mpv_scripts"\), os\.path\.join\("app", "mpv_scripts"\)', spec)

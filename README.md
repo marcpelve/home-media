@@ -174,12 +174,11 @@ always open the list, or, when the top source fails, try the next ones (up
 to 3) instead of opening the list. Source lists are kept for 30 minutes per
 episode; **Refresh** in the list searches again.
 
-**Next episode** (since 0.5.0): near the end of an episode, buttons appear
-over the video. When the file marks where the credits start, that's where a
-10-second countdown to the next episode begins; otherwise a **Play next**
-button shows for a while at 90%, and the countdown runs over the last
-seconds. **Enter** or a click plays it, **Cancel** (or Esc) lets this one
-end. After two episodes in a row that you didn't touch, it asks if you're
+**Next episode** (since 0.5.0): from 85% of an episode, moving the mouse
+over the video brings up a **Play next** button; it goes again when the mouse
+stops. A 10-second countdown to the next episode starts at the credits when
+the file marks them, and otherwise over the last seconds. **Enter** or a
+click plays it at once, **Cancel** (or Esc) lets this one end. After two episodes in a row that you didn't touch, it asks if you're
 still watching. The next episode's source is found beforehand, so it starts
 at once, and a downloaded one is used first. The one you leave counts as
 watched. Now Playing has a **Next episode** button too, at any time.
