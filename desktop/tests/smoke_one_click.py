@@ -25,7 +25,7 @@ HM_FRONTEND overrides the frontend URL. Exit code 0 when every check passes.
 """
 from playwright.sync_api import sync_playwright
 
-from hm_fakes import Checks, FakeBackend, open_detail, open_page
+from hm_fakes import Checks, FakeBackend, open_detail, open_page, settle, wait_until
 
 check = Checks()
 M = "movie-100-None-None"
@@ -70,7 +70,7 @@ def main():
         check("label: Play (no /DL)", label == "Play", label)
         check("Sources button next to Play", page.query_selector(".sources-btn") is not None)
         page.click(".play-btn")
-        page.wait_for_selector(".nowplaying", timeout=8000)
+        page.wait_for_selector(".nowplaying")
         check("default: resolves sources[0]", be.resolved_hashes() == [f"{M}-h0"],
               str(be.resolved_hashes()))
         check("default: plays", len(be.posts("/play")) == 1, str(be.posts("/play")))
@@ -86,7 +86,7 @@ def main():
         # Default fallback (list): the top source fails.
         be, page, dialogs = start(browser, fail=(0,))
         page.click(".play-btn")
-        page.wait_for_selector(".src-row .src-error", timeout=8000)
+        page.wait_for_selector(".src-row .src-error")
         rows = page.query_selector_all(".src-row")
         err0 = rows[0].query_selector(".src-error")
         check("fallback list: row 1 shows its error",
@@ -97,7 +97,7 @@ def main():
         check("fallback list: status box gone", page.query_selector(".play-status") is None)
         # The list works from there: pick row 2.
         rows[1].click()
-        page.wait_for_selector(".nowplaying", timeout=8000)
+        page.wait_for_selector(".nowplaying")
         check("fallback list: row 2 then plays", be.resolved_hashes()[-1] == f"{M}-h1")
         page.close()
 
@@ -105,8 +105,8 @@ def main():
         be, page, dialogs = start(browser, settings={"play_fallback": "next"}, n_sources=4,
                                   fail=(0, 1, 2))
         page.click(".play-btn")
-        page.wait_for_selector(".src-row", timeout=8000)
-        page.wait_for_timeout(100)
+        page.wait_for_selector(".src-row")
+        settle(page)
         check("next: resolves hashes 0, 1, 2",
               be.resolved_hashes() == [f"{M}-h0", f"{M}-h1", f"{M}-h2"], str(be.resolved_hashes()))
         errs = [e.inner_text() for e in page.query_selector_all(".src-row .src-error")]
@@ -119,7 +119,7 @@ def main():
         # Fallback next: the 2nd source works.
         be, page, dialogs = start(browser, settings={"play_fallback": "next"}, fail=(0,))
         page.click(".play-btn")
-        page.wait_for_selector(".nowplaying", timeout=8000)
+        page.wait_for_selector(".nowplaying")
         check("next: a working 2nd source plays",
               be.resolved_hashes() == [f"{M}-h0", f"{M}-h1"] and not page.evaluate("window.__sawPicker"),
               str(be.resolved_hashes()))
@@ -128,21 +128,20 @@ def main():
         # play_button=list: the list at once; refreshPlayPrefs picks up a change.
         be, page, dialogs = start(browser, settings={"play_button": "list"})
         page.click(".play-btn")
-        page.wait_for_selector(".src-row", timeout=8000)
+        page.wait_for_selector(".src-row")
         check("list mode: list opens, nothing resolved", not be.resolved_hashes())
         page.keyboard.press("Escape")
         be.settings = {"play_button": "top"}
         page.evaluate("refreshPlayPrefs()")
-        page.wait_for_timeout(200)
         page.click(".play-btn")
-        page.wait_for_selector(".nowplaying", timeout=8000)
+        page.wait_for_selector(".nowplaying")
         check("refreshPlayPrefs: Play is one-click again", be.resolved_hashes() == [f"{M}-h0"])
         page.close()
 
         # No sources: the list says so.
         be, page, dialogs = start(browser, n_sources=0)
         page.click(".play-btn")
-        page.wait_for_selector(".picker-empty", timeout=8000)
+        page.wait_for_selector(".picker-empty")
         check("no sources: list says so", "No sources found" in page.inner_text(".picker-empty"))
         page.close()
 
@@ -156,11 +155,10 @@ def main():
         txt = page.inner_text(".play-status")
         check("status: Finding sources", "Finding sources" in txt, txt)
         page.keyboard.press("Escape")
-        page.wait_for_timeout(100)
         check("status: Escape closes it", page.query_selector(".overlay") is None)
         be.hold.discard("sources")
         be.release("sources", page)
-        page.wait_for_timeout(500)
+        settle(page)
         check("status: nothing resolved after cancel", not be.resolved_hashes())
         enabled = page.evaluate("() => !document.querySelector('.play-btn').disabled")
         check("status: Play enabled again", enabled)
@@ -169,7 +167,7 @@ def main():
         # Sources button: the list, with Download.
         be, page, dialogs = start(browser)
         page.click(".sources-btn")
-        page.wait_for_selector(".src-row", timeout=8000)
+        page.wait_for_selector(".src-row")
         check("Sources: opens the list with DL", page.query_selector(".mode-seg:has-text('DL')") is not None)
         check("Sources: nothing resolved", not be.resolved_hashes())
         page.close()
@@ -181,7 +179,7 @@ def main():
         lb = labels(page)
         check("episode menu: Play E2, Choose source...", lb[:2] == ["Play E2", CHOOSE], str(lb))
         page.click(f".ctx-item:has-text('{CHOOSE}')")
-        page.wait_for_selector(".src-row", timeout=8000)
+        page.wait_for_selector(".src-row")
         sub = page.inner_text(".picker .muted")
         check("episode menu: list for E2, with DL",
               "Episode 2" in sub and page.query_selector(".mode-seg:has-text('DL')") is not None, sub)
@@ -196,7 +194,8 @@ def main():
         check("episode menu: Download after Choose source...",
               lb[:3] == ["Play E2", CHOOSE, "Download"], str(lb))
         page.click(".ctx-item:has-text('Download')")
-        page.wait_for_timeout(1500)
+        wait_until(page, lambda: be.posts("/downloads"))
+        settle(page)
         dl = [c[2].get("hash") for c in be.posts("/downloads")]
         check("Download: adds the top source of E2", dl == ["tv-79744-1-2-h0"], str(dl))
         check("Download: nothing played", not be.posts("/play"))
@@ -213,7 +212,7 @@ def main():
         page = open_page(browser, be)
         page.evaluate("""async () => { const it = (await posterMenuItems({id: 100, type: 'movie'}, false))
                           .find(i => i.label === 'Download'); it.action(); }""")
-        page.wait_for_selector(".src-row .src-error", timeout=8000)
+        page.wait_for_selector(".src-row .src-error")
         mode = page.inner_text(".mode-seg.active")
         check("poster Download fails: list in DL mode with the error",
               mode == "DL" and "Torbox error for source 1" in page.inner_text(".src-row .src-error"), mode)
@@ -228,11 +227,11 @@ def main():
         check("movie card menu: Play, Choose source...", lb[:2] == ["Play", CHOOSE], str(lb))
         page.evaluate("""async () => { const it = (await posterMenuItems({id: 100, type: 'movie'}, false))
                           .find(i => i.label === 'Choose source…'); it.action(); }""")
-        page.wait_for_selector(".src-row", timeout=8000)
+        page.wait_for_selector(".src-row")
         check("movie card: Choose source opens the list", not be.resolved_hashes())
         page.keyboard.press("Escape")
         page.evaluate("navBack()")
-        page.wait_for_timeout(300)
+        page.wait_for_selector("#app .cat-tabs")
         lb = page.evaluate("async () => (await posterMenuItems({id: 79744, type: 'tv', season: 1,"
                            " episode: 2}, true)).filter(i => !i.separator).map(i => i.label)")
         check("continue card menu: Play S1 E2, Choose source...", lb[:2] == ["Play S1 E2", CHOOSE],
@@ -240,7 +239,7 @@ def main():
         page.evaluate("""async () => { const it = (await posterMenuItems({id: 79744, type: 'tv',
                           season: 1, episode: 2}, true)).find(i => i.label === 'Choose source…');
                           it.action(); }""")
-        page.wait_for_selector(".src-row", timeout=8000)
+        page.wait_for_selector(".src-row")
         sub = page.inner_text(".picker .muted")
         check("continue card: list for S1 E2", "Season 1, Episode 2" in sub, sub)
         check("continue card: nothing resolved", not be.resolved_hashes())

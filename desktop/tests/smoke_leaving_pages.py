@@ -6,7 +6,7 @@ then. Uses hm_fakes, with the slow calls held back by the test.
 """
 from playwright.sync_api import sync_playwright
 
-from hm_fakes import TITLES, Checks, FakeBackend, open_page
+from hm_fakes import TITLES, Checks, FakeBackend, freeze, open_page, settle, wait_until
 
 ROOKIE = {**TITLES[("tv", 79744)],
           "seasons": [{"season_number": s, "episode_count": 3} for s in (1, 2, 3)],
@@ -19,13 +19,16 @@ check = Checks()
 
 def start(browser):
     be = FakeBackend()
-    page = open_page(browser, be)
-    page.wait_for_timeout(300)
-    return page, be
+    return open_page(browser, be), be
 
 
 def go(page, view, params="{}"):
     page.evaluate(f"() => navPush('{view}', {params})")
+
+
+def back_home(page):
+    page.evaluate("() => navBack()")
+    page.wait_for_function("history.state.view === 'home'")
 
 
 def leaving(browser, name, url, view, params, answer, drawn):
@@ -34,15 +37,11 @@ def leaving(browser, name, url, view, params, answer, drawn):
     held = []
     page.route(url, lambda r: held.append(r))
     go(page, view, params)
-    for _ in range(50):
-        if held:
-            break
-        page.wait_for_timeout(50)
-    page.evaluate("() => navBack()")
-    page.wait_for_timeout(200)
+    wait_until(page, lambda: held)
+    back_home(page)
     for r in held:
         r.fulfill(json=answer)
-    page.wait_for_timeout(400)
+    settle(page)
     check(f"{name}: Back while it loads stays on Home",
           held and not page.query_selector(drawn) and page.evaluate("history.state.view") == "home")
     page.close()
@@ -64,17 +63,17 @@ def main():
         popular = {"movie": [{"id": 5, "title": "Five", "poster_path": "/p.jpg"}], "tv": []}
         page.route("**/tmdb/popular", lambda r: held.append(r))
         page.evaluate("() => { renderHome(); }")
-        page.wait_for_timeout(200)
+        wait_until(page, lambda: held)
         go(page, "downloads")
-        page.wait_for_timeout(200)
+        page.wait_for_selector(".downloads-view")
         held.pop(0).fulfill(json=popular)
-        page.wait_for_timeout(300)
+        settle(page)
         check("Home: its rows don't replace the next page",
               page.query_selector(".downloads-view") and not page.query_selector(".row"))
         page.unroute("**/tmdb/popular")
         page.route("**/tmdb/popular", lambda r: r.fulfill(json=popular))
         page.evaluate("() => navBack()")
-        page.wait_for_selector(".row", timeout=3000)
+        page.wait_for_selector(".row")
         check("Home: Back draws it", "Popular" in page.inner_text("#app"), page.inner_text("#app")[:80])
         page.close()
 
@@ -92,12 +91,14 @@ def main():
         page.route("**/tmdb/season/**", season)
         go(page, "detail", "{id: 79744, type: 'tv'}")
         page.wait_for_selector(".ep-card")
-        for n in (2, 3):
-            page.evaluate("(n) => document.querySelector(`.season-item[data-season='${n}']`).click()", n)
-            page.wait_for_timeout(250)
+        pick = "(n) => document.querySelector(`.season-item[data-season='${n}']`).click()"
+        page.evaluate(pick, 2)
+        wait_until(page, lambda: slow)
+        page.evaluate(pick, 3)
+        page.wait_for_selector(".ep-name:has-text('S3 ep')")
         for r, body in slow:
             r.fulfill(json=body)
-        page.wait_for_timeout(300)
+        settle(page)
         names = page.eval_on_selector_all(".ep-name", "(a) => a.map((x) => x.textContent)")
         check("season 3's episodes stay when season 2 answers late",
               slow and page.inner_text(".season-btn") == "Season 3"
@@ -113,19 +114,28 @@ def main():
         check("Now Playing names a title played from the Library",
               page.inner_text(".np-title") == "The Rookie", page.inner_text(".np-title"))
         go(page, "detail", "{id: 79744, type: 'tv'}")
-        page.wait_for_timeout(500)
-        check("and its page still has its episodes", len(page.query_selector_all(".ep-card")) == 3)
+        n_eps = lambda: page.locator(".ep-card").count()
+        wait_until(page, lambda: n_eps() == 3)
+        check("and its page still has its episodes", n_eps() == 3, n_eps())
         page.close()
 
         page, be = start(browser)
+        freeze(page)
+        asked = lambda: sum(1 for c in be.calls if c[1] == "/downloads")
         go(page, "downloads")
-        page.wait_for_timeout(300)
-        page.evaluate("() => navBack()")
-        before = len([c for c in be.calls if c[1] == "/downloads"])
-        page.wait_for_timeout(6500)
+        page.wait_for_selector(".downloads-view")
+        settle(page)
+        before = asked()
+        page.clock.run_for(3000)
+        settle(page)
+        polls = asked() - before
+        back_home(page)
+        before = asked()
+        page.clock.run_for(9000)
+        settle(page)
         # The badge asks every 10 s; the page asked every 3 s, for good.
-        extra = len([c for c in be.calls if c[1] == "/downloads"]) - before
-        check("the Downloads page stops asking when you leave it", extra <= 1, extra)
+        extra = asked() - before
+        check("the Downloads page stops asking when you leave it", polls >= 1 and extra <= 1, (polls, extra))
         page.close()
 
         # Play: the best cached source, not one that can't play.

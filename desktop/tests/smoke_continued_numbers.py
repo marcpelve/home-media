@@ -18,7 +18,7 @@ What it checks:
 """
 from playwright.sync_api import sync_playwright
 
-from hm_fakes import Checks, FakeBackend, open_page
+from hm_fakes import Checks, FakeBackend, open_page, settle, wait_until
 
 COUNTS = {1: 52, 2: 52, 3: 54, 4: 62}
 FIRST = {1: 1, 2: 53, 3: 105, 4: 159}
@@ -93,10 +93,8 @@ def main():
             page.locator(".ctx-menu .ctx-item", has_text=item).first.click()
 
         def wait_posts(path, n):
-            for _ in range(50):
-                if len(fake.posts(path)) >= n:
-                    break
-                page.wait_for_timeout(100)
+            wait_until(page, lambda: len(fake.posts(path)) >= n)
+            settle(page)  # and the page has shown it
             return [c[2] for c in fake.posts(path)]
 
         open_naruto()
@@ -110,13 +108,11 @@ def main():
         marks = wait_posts("/watch/complete", 1)
         check("up to here: E53-55", marks and marks[-1]["season"] == 2
               and marks[-1]["episodes"] == [53, 54, 55], marks)
-        page.wait_for_timeout(200)
         page.click(".ep-picker .group-toggle:has-text('Watched')")
         page.click(".ep-picker .btn-group.open .group-item:has-text('Season 2')")
         marks = wait_posts("/watch/complete", 2)
         check("Watched > Season 2: the rest, E56-104", len(marks) == 2 and marks[-1]["season"] == 2
               and marks[-1]["episodes"] == list(range(56, 105)), marks[-1:])
-        page.wait_for_timeout(200)
         texts = page.eval_on_selector_all(".group-item", "b => b.map((x) => x.textContent)")
         check("then it offers to unmark the season", "Unmark season 2" in texts, texts)
 

@@ -18,14 +18,14 @@ HM_FRONTEND overrides the frontend URL. Exit code 0 when every check passes.
 """
 from playwright.sync_api import sync_playwright
 
-from hm_fakes import Checks, FakeBackend, open_detail, open_page
+from hm_fakes import Checks, FakeBackend, open_detail, open_page, settle, wait_until
 
 check = Checks()
 SETTINGS = {"play_button": "list", "play_fallback": "list"}
 
 
 def list_text(page):
-    page.wait_for_selector(".src-row, .picker-empty", timeout=8000)
+    page.wait_for_selector(".src-row, .picker-empty")
     return page.inner_text(".src-list")
 
 
@@ -65,8 +65,9 @@ def main():
         # Refresh re-scrapes.
         page.click(".play-btn")
         list_text(page)
+        before = len(be.source_calls())
         page.click(".picker-refresh")
-        page.wait_for_timeout(300)
+        wait_until(page, lambda: len(be.source_calls()) > before)
         last = be.source_calls()[-1]
         check("refresh: sends refresh=true", last[2].get("refresh") is True, str(last))
         t = list_text(page)
@@ -77,9 +78,8 @@ def main():
         # change the order (v0.4.4).
         before = len(be.source_calls())
         page.evaluate("() => putSettings({ hdr_sdr_mode: 'low_spec' })")
-        page.wait_for_timeout(200)
         open_list(page)
-        page.wait_for_timeout(200)
+        settle(page)
         after = be.source_calls()[before:]
         check("setting saved: the list is asked for again", len(after) == 1, str(after))
         check("setting saved: without a new scrape",
@@ -104,8 +104,7 @@ def main():
         page = open_page(browser, be)
         open_detail(page, 79744, "tv")       # prefetch of E1 is held
         page.click(".ep-card[data-ep='2']")  # opens the list for E2
-        page.wait_for_selector(".overlay")
-        page.wait_for_timeout(200)
+        wait_until(page, lambda: any(c[2].get("episode") == 2 for c in be.source_calls()))
         be.hold.discard("sources")
         be.release("sources", page)               # E1 (late) and E2 both answer
         t = list_text(page)

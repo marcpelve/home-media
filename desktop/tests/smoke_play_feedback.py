@@ -21,7 +21,7 @@ HM_FRONTEND overrides the frontend URL. Exit code 0 when every check passes.
 """
 from playwright.sync_api import sync_playwright
 
-from hm_fakes import Checks, FakeBackend, open_detail, open_page
+from hm_fakes import Checks, FakeBackend, open_detail, open_page, settle
 
 check = Checks()
 SETTINGS = {"play_button": "list", "play_fallback": "list"}
@@ -54,7 +54,7 @@ def main():
         be, page, dialogs = setup(browser, fail_hashes={H0: "Torbox: this torrent is dead."})
         rows = page.query_selector_all(".src-row")
         rows[0].click()
-        page.wait_for_selector(".src-row.busy .spinner", timeout=8000)
+        page.wait_for_selector(".src-row.busy .spinner")
         status = page.inner_text(".src-row.busy .src-status")
         check("busy: row shows the Torbox step", "Getting the stream from Torbox" in status, status)
         n_disabled = page.locator(".src-row.disabled").count()
@@ -62,11 +62,11 @@ def main():
         rows[1].click(force=True)
         page.keyboard.press("ArrowDown")
         page.keyboard.press("Enter")
-        page.wait_for_timeout(300)
+        settle(page)
         check("busy: second pick makes no extra resolve", be.resolved_hashes() == [H0],
               str(be.resolved_hashes()))
         be.release("resolve", page)
-        page.wait_for_selector(".src-error", timeout=8000)
+        page.wait_for_selector(".src-error")
         err = page.inner_text(".src-row .src-error")
         check("fail: reason shown inline", "this torrent is dead" in err, err)
         check("fail: no dialog", no_dialogs(page, dialogs), str(dialogs))
@@ -76,7 +76,7 @@ def main():
         # The next pick works and clears the busy state.
         be.hold.discard("resolve")
         page.query_selector_all(".src-row")[1].click()
-        page.wait_for_selector(".nowplaying", timeout=8000)
+        page.wait_for_selector(".nowplaying")
         check("retry: second row plays", be.resolved_hashes() == [H0, H1] and len(be.posts("/play")) == 1,
               str(be.resolved_hashes()))
         page.close()
@@ -86,10 +86,9 @@ def main():
         page.query_selector_all(".src-row")[0].click()
         page.wait_for_selector(".src-row.busy")
         page.keyboard.press("Escape")
-        page.wait_for_timeout(100)
         check("cancel: Escape closes the list mid-resolve", page.query_selector(".overlay") is None)
         be.release("resolve", page)
-        page.wait_for_timeout(800)
+        settle(page)
         check("cancel: no /play after a late resolve", not be.posts("/play"), str(be.posts("/play")))
         check("cancel: still on the detail page", page.query_selector(".detail") is not None)
         page.close()
@@ -100,13 +99,11 @@ def main():
         be.hold.add("play")
         page.query_selector_all(".src-row")[0].click()
         page.wait_for_function(
-            "() => (document.querySelector('.src-status') || {}).textContent === 'Starting the player…'",
-            timeout=8000)
+            "() => (document.querySelector('.src-status') || {}).textContent === 'Starting the player…'")
         page.keyboard.press("Escape")
-        page.wait_for_timeout(100)
         check("player step: Escape doesn't close the list", page.query_selector(".overlay") is not None)
         be.release("play", page)
-        page.wait_for_selector(".nowplaying", timeout=8000)
+        page.wait_for_selector(".nowplaying")
         check("player step: then Now Playing opens", True)
         page.close()
 
@@ -118,7 +115,7 @@ def main():
         status = page.inner_text(".src-row.busy .src-status")
         check("download: says Adding to downloads", "Adding to downloads" in status, status)
         be.release("resolve", page)
-        page.wait_for_selector(".src-error", timeout=8000)
+        page.wait_for_selector(".src-error")
         err = page.inner_text(".src-error")
         check("download: failure inline", "monthly limit" in err, err)
         check("download: no dialog", no_dialogs(page, dialogs), str(dialogs))
