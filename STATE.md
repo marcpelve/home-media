@@ -1055,6 +1055,8 @@ Full design: PLAN.md. This file tracks multi-session progress.
 - (2026-12-24) A close button over the video (X, top right, on mouse
   movement), for people who don't use the keyboard: the same as `q`. Branch
   v0.5.0/close-button. The Back button waits for the mini player.
+  After the user's first look: smaller (72 to 60) and a 0.5 s fade. If the
+  fade is good, the play next buttons may get it too.
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 

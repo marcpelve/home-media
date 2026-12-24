@@ -33,10 +33,13 @@ local overlay = mp.create_osd_overlay("ass-events")
 -- offer: what's on screen now. quiet: the button that waits for the mouse.
 local offer, quiet, buttons, selected, left, message = nil, nil, {}, 1, nil, nil
 local ticker, hider, bound, clicks = nil, nil, {}, false
--- The close button: its size and distance to the edges; shown now?
-local CLOSE, CLOSE_MARGIN = 72, 40
+-- The close button: its size and distance to the edges.
+local CLOSE, CLOSE_MARGIN = 60, 40
 local close_overlay = mp.create_osd_overlay("ass-events")
-local close_shown, close_hider = false, nil
+local close_fade, close_hider = nil, nil -- close_fade: set below
+-- A fade in or out takes this long. An overlay can't animate by itself, so it
+-- is drawn again at each step.
+local FADE_S, FADE_STEP_S = 0.5, 1 / 30
 
 -- The mouse button goes this long after the last movement (mpv hides the
 -- pointer after 1 s too), or a bit later with the pointer on it.
@@ -79,6 +82,43 @@ local function rect(x, y, w, h, colour, alpha)
     return string.format(
         "{\\an7\\pos(0,0)\\bord0\\shad0\\1c&H%s&\\1a&H%s&\\p1}m %d %d l %d %d %d %d %d %d{\\p0}",
         colour, alpha, x, y, x + w, y, x + w, y + h, x, y + h)
+end
+
+-- Fades something in and out. draw() draws it at fade.level: 0 is gone, 1 is
+-- fully there. Turning around halfway carries on from where it is.
+local function new_fade(draw)
+    local fade, goal, timer, last = { level = 0 }, 0, nil, 0
+    local function stop()
+        if timer then timer:kill(); timer = nil end
+    end
+    local function step()
+        local now = mp.get_time()
+        local change = (now - last) / FADE_S
+        last = now
+        if goal > fade.level then fade.level = math.min(goal, fade.level + change)
+        else fade.level = math.max(goal, fade.level - change) end
+        if fade.level == goal then stop() end
+        draw()
+    end
+    function fade.to(level)
+        goal = level
+        if timer or fade.level == goal then return end
+        last = mp.get_time()
+        timer = mp.add_periodic_timer(FADE_STEP_S, step)
+    end
+    -- On its way in, or still to be seen: takes clicks.
+    function fade.live() return goal > 0 or fade.level > 0 end
+    function fade.off() -- at once
+        stop()
+        goal, fade.level = 0, 0
+        draw()
+    end
+    return fade
+end
+
+-- An ASS alpha ("00" is solid, "FF" is clear) at a fade's level.
+local function faded(alpha, level)
+    return string.format("%02X", math.floor(255 - (255 - tonumber(alpha, 16)) * level + 0.5))
 end
 
 local function text(align, x, y, size, colour, s)
@@ -143,42 +183,46 @@ end
 local function on_close()
     local x, y = pointer()
     local reach = CLOSE_MARGIN + CLOSE
-    return close_shown and x ~= nil and x >= width() - reach and y <= reach
+    return close_fade.live() and x ~= nil and x >= width() - reach and y <= reach
 end
 
 -- After anything that shows, hides or moves a button, or the pointer.
 local function aim() take_clicks(on_close() or hit() ~= nil) end
 
 local function draw_close()
-    if not close_shown then close_overlay:remove(); return end
+    local level = close_fade.level
+    if level == 0 then close_overlay:remove(); return end
     local on = on_close()
     local x, y = width() - CLOSE_MARGIN - CLOSE, CLOSE_MARGIN
     local cx, cy, out = x + CLOSE / 2, y + CLOSE / 2, {}
-    out[1] = rect(x, y, CLOSE, CLOSE, on and "FFFFFF" or "202020", on and "00" or "30")
-    -- An X of two bars; a font's could be missing or off centre.
-    local long, thick = 17, 3
-    for _, s in ipairs({ 1, -1 }) do
-        out[#out + 1] = string.format(
-            "{\\an7\\pos(0,0)\\bord0\\shad0\\1c&H%s&\\p1}m %d %d l %d %d %d %d %d %d{\\p0}",
-            on and "101010" or "FFFFFF",
-            cx - long + thick, cy - s * long - s * thick, cx + long + thick, cy + s * long - s * thick,
-            cx + long - thick, cy + s * long + s * thick, cx - long - thick, cy - s * long + s * thick)
+    out[1] = rect(x, y, CLOSE, CLOSE, on and "FFFFFF" or "202020", faded(on and "00" or "30", level))
+    -- The X is one shape: a font's could be missing or off centre, and two
+    -- bars would show where they cross while it fades. l: half its width,
+    -- t: half its thickness.
+    local l, t = 14, 2.5
+    local points = { 0, -2 * t, l - t, -l - t, l + t, -l + t, 2 * t, 0, l + t, l - t, l - t, l + t,
+                     0, 2 * t, -l + t, l + t, -l - t, l - t, -2 * t, 0, -l - t, -l + t, -l + t, -l - t }
+    local path = {}
+    for i = 1, #points, 2 do
+        path[#path + 1] = string.format("%.1f %.1f", cx + points[i], cy + points[i + 1])
     end
+    out[2] = string.format("{\\an7\\pos(0,0)\\bord0\\shad0\\1c&H%s&\\1a&H%s&\\p1}m %s l %s{\\p0}",
+        on and "101010" or "FFFFFF", faded("00", level), path[1], table.concat(path, " ", 2))
     close_overlay.res_x, close_overlay.res_y = math.floor(width()), H
     close_overlay.data = table.concat(out, "\n")
     close_overlay:update()
 end
 
+close_fade = new_fade(function() draw_close(); aim() end)
+
 local function hide_close()
     if close_hider then close_hider:kill(); close_hider = nil end
-    close_shown = false
-    draw_close()
-    aim()
+    close_fade.to(0)
 end
 
 -- The mouse moved: show it, or keep it, and hide it soon.
 local function show_close()
-    close_shown = true
+    close_fade.to(1)
     if close_hider then close_hider:kill() end
     close_hider = mp.add_timeout(on_close() and HIDE_HOVER_S or HIDE_S, hide_close)
 end
@@ -291,12 +335,12 @@ mp.observe_property("mouse-pos", "native", function(_, m)
     end
     local i = hit()
     if i and i ~= selected then selected = i; draw() end
-    if close_shown then draw_close() end
+    if close_fade.level > 0 then draw_close() end
     aim()
 end)
 mp.observe_property("osd-dimensions", "native", function()
     if offer then draw() end
-    if close_shown then draw_close() end
+    if close_fade.level > 0 then draw_close() end
 end)
 -- Another file (the next episode, or anything else) starts clean.
-mp.register_event("start-file", function() quiet = nil; clear(); hide_close() end)
+mp.register_event("start-file", function() quiet = nil; clear(); hide_close(); close_fade.off() end)

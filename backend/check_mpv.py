@@ -104,7 +104,7 @@ def run_mode(path: str, mode: str, config_dir: str) -> None:
         client.command(["keypress", "MBTN_LEFT"])
         time.sleep(0.5)
         check("a click elsewhere doesn't close it", client.is_alive())
-        client.command(["mouse", int(size["w"] - 76 * unit), int(76 * unit)])
+        client.command(["mouse", int(size["w"] - 70 * unit), int(70 * unit)])
         time.sleep(0.2)
         try:
             client.command(["keypress", "MBTN_LEFT"], timeout=2)
