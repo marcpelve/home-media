@@ -1367,6 +1367,10 @@ Resolved since the prior handoff:
   was a placeholder for a player embedded in the app, which he no longer
   wants (it could undo the playback tuning). Don't put work into it until he
   decides.
+- (2026-12-24) Skip intro and Skip recap use the file's own chapters only, no
+  online database (the user's choice). IntroDB and TheIntroDB each had an
+  intro time for about 60% of 148 of the user's episodes, disagreed by more
+  than 10 s for 13 of the 74 both had, and are thin for new, smaller shows.
 
 ## Already tried / didn't work
 - Delegating P0a to opencode: it wrote all files and passed 3 tests, but wedged
