@@ -36,7 +36,7 @@ from pydantic import BaseModel
 
 from app import watch
 from app.display import app_monitor
-from app.mpv import MpvClient, MpvError
+from app.mpv import MpvClient, MpvError, MpvMissing
 from app.playback import COMPLETE_FRACTION, PlaybackSession, PlaybackWatcher
 from app import hdr_lowspec
 from app.routers.settings import language_settings, playback_mode
@@ -227,8 +227,11 @@ def play(req: PlayRequest, request: Request):
     if nxt is not None:
         nxt.cancel()  # the user chose something: not the next episode
     with _START_LOCK:
-        start_playback(state, target, req.start_seconds, req.title_id, req.type,
-                       req.season, req.episode)
+        try:
+            start_playback(state, target, req.start_seconds, req.title_id, req.type,
+                           req.season, req.episode)
+        except MpvMissing as e:
+            raise HTTPException(status_code=503, detail=str(e))
     return {"playing": target, "position": _safe_position(_client(request))}
 
 

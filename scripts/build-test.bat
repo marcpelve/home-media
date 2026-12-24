@@ -8,7 +8,7 @@ rem Builds in a separate worktree, C:\ai\repos\home-media-test, so the main
 rem checkout and its build are untouched. The worktree is kept and reused so
 rem Rust doesn't recompile everything each time; the first build there takes
 rem longer. Steps: fetch the branch, backend tests, browser tests, PyInstaller,
-rem stage backend + mpv, frontend build, Tauri build. Output is shown and saved to
+rem stage backend, frontend build + pinned mpv, Tauri build. Output is shown and saved to
 rem %TEMP%\home-media-build-test.log.
 rem
 rem Result: C:\ai\repos\home-media-test\desktop\src-tauri\target\release\desktop.exe
@@ -45,7 +45,6 @@ set "PY=%REPO%\backend\.venv\Scripts\python.exe"
 set "LOG=%TEMP%\home-media-build-test.log"
 set "LAST_BACKEND_FILE=%TEMP%\home-media-build-test.backend"
 set "LAST_FRONTEND_FILE=%TEMP%\home-media-build-test.frontend"
-if "%MPV_SOURCE%"=="" set "MPV_SOURCE=C:\ai\mpv\mpv.exe"
 
 echo Build of %BRANCH% started %DATE% %TIME% > "%LOG%"
 call :main >> "%LOG%" 2>&1
@@ -130,7 +129,7 @@ if "%BACKEND_SAME%"=="1" (
   "%PY%" -m PyInstaller backend.spec --noconfirm --distpath dist || exit /b 1
 )
 
-echo === [5/7] Staging backend + mpv into resources\home-media (%TIME%)
+echo === [5/7] Staging backend into resources\home-media (%TIME%)
 if "%BACKEND_SAME%"=="1" (
   echo SKIPPED: already staged.
 ) else (
@@ -139,9 +138,8 @@ if "%BACKEND_SAME%"=="1" (
   rem The backend in resources\ is now this tree's, and its tests passed.
   > "%LAST_BACKEND_FILE%" echo %BACKEND_TREE%
 )
-if exist "%MPV_SOURCE%" (copy /y "%MPV_SOURCE%" "%RES%\mpv.exe" > nul) else (echo WARNING: %MPV_SOURCE% not found - no bundled mpv)
 
-echo === [6/7] Frontend, src -^> dist (%TIME%)
+echo === [6/7] Frontend, src -^> dist, and the pinned mpv (%TIME%)
 cd /d "%WT%\desktop" || exit /b 1
 call npm run build || exit /b 1
 

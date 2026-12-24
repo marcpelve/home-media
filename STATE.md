@@ -1039,6 +1039,13 @@ Full design: PLAN.md. This file tracks multi-session progress.
 - (2026-12-24) Decided: files that don't mark their credits keep the mouse
   button and the countdown over the last 12 s. No guessing the credits from
   the show's other episodes; the button is there for exactly this.
+- (2026-12-24) One pinned mpv for every build (branch v0.5.0/mpv-pinning;
+  AGENTS.md, "mpv"). Local builds had copied C:\ai\mpv\mpv.exe
+  (v0.42.0-5-g55d3feb45) while releases shipped bcde6b93cc, 33 commits later,
+  and the installed app fell back to any mpv on the PC without a word. Now
+  About and backend.log say which mpv it is, a missing one is an error, a
+  personal mpv.conf is ignored, and GitHub runs the real mpv.exe on every
+  push. Kept apart: a newer mpv, to compare on both PCs.
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 

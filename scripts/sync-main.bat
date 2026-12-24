@@ -29,7 +29,6 @@ set "REPO=C:\ai\repos\home-media"
 set "WT=C:\ai\repos\home-media-test"
 set "PY=%REPO%\backend\.venv\Scripts\python.exe"
 set "LOG=%TEMP%\home-media-sync-main.log"
-if "%MPV_SOURCE%"=="" set "MPV_SOURCE=C:\ai\mpv\mpv.exe"
 
 echo Sync of main started %DATE% %TIME% > "%LOG%"
 call :main >> "%LOG%" 2>&1
@@ -101,12 +100,11 @@ cd /d "%REPO%\backend" || exit /b 1
 echo --- PyInstaller backend
 if exist dist\home-media rmdir /s /q dist\home-media
 "%PY%" -m PyInstaller backend.spec --noconfirm --distpath dist || exit /b 1
-echo --- staging backend + mpv into resources\home-media
+echo --- staging backend into resources\home-media
 set "RES=%REPO%\desktop\src-tauri\resources\home-media"
 if exist "%RES%" rmdir /s /q "%RES%"
 xcopy /e /i /q /y "%REPO%\backend\dist\home-media" "%RES%" > nul || exit /b 1
-if exist "%MPV_SOURCE%" (copy /y "%MPV_SOURCE%" "%RES%\mpv.exe" > nul) else (echo WARNING: %MPV_SOURCE% not found - no bundled mpv)
-echo --- frontend
+echo --- frontend and the pinned mpv
 cd /d "%REPO%\desktop" || exit /b 1
 call npm run build || exit /b 1
 echo --- Tauri build

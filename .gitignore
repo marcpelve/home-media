@@ -34,6 +34,8 @@ backend/build-console/
 target/
 desktop/dist/
 desktop/src-tauri/resources/home-media/
+# The pinned mpv, downloaded (desktop/scripts/mpv.cjs)
+desktop/.mpv/
 
 # Node
 node_modules/

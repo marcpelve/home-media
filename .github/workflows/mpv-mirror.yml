@@ -1,0 +1,40 @@
+# Home Media - keeps our own copy of the pinned mpv download.
+#
+# shinchiro deletes builds after some weeks, and then a release could no
+# longer be built. When backend/app/mpv_pin.json changes on main, this puts
+# the same archive (checked by sha256) on this repo's "mpv-builds" release;
+# desktop/scripts/mpv.cjs downloads it from there when the original is gone.
+#
+# That release is a pre-release on purpose: the app's updater reads "latest",
+# which skips pre-releases.
+name: Mirror mpv
+
+on:
+  push:
+    branches: [main]
+    paths: [backend/app/mpv_pin.json]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Copy the pinned archive
+        run: |
+          FILE=$(basename "$(jq -r .url backend/app/mpv_pin.json)")
+          if gh release view mpv-builds --json assets --jq '.assets[].name' 2>/dev/null | grep -qxF "$FILE"; then
+            echo "already there: $FILE"; exit 0
+          fi
+          node desktop/scripts/mpv.cjs archive "$RUNNER_TEMP/mpv"
+          gh release view mpv-builds > /dev/null 2>&1 || gh release create mpv-builds --prerelease \
+            --latest=false --title "mpv builds (not a Home Media release)" \
+            --notes "Copies of the mpv downloads that Home Media is built with, unchanged. Built by https://github.com/shinchiro/mpv-winbuild-cmake from https://github.com/mpv-player/mpv (GPL-2.0-or-later); the file name has the source commit."
+          gh release upload mpv-builds "$RUNNER_TEMP/mpv/$FILE"

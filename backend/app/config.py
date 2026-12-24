@@ -100,12 +100,10 @@ def _default_poster_dir() -> str:
 
 
 def _default_mpv_path() -> str:
-    # Bundled next to the executable when packaged; empty in dev (the .env
-    # supplies the real path).
-    if _frozen():
-        candidate = _app_dir() / "mpv.exe"
-        return str(candidate) if candidate.exists() else ""
-    return ""
+    # Bundled next to the executable when packaged, and only ever that one:
+    # when it's missing, /play says so. Until 0.5.0 any other mpv on the PC
+    # was used instead, without a word. Empty in dev (mpv.default_mpv_path).
+    return str(_app_dir() / "mpv.exe") if _frozen() else ""
 
 
 def _legacy_data_roots() -> list[Path]:
@@ -165,6 +163,6 @@ def load_config(env_path: Path | None = None) -> Config:
         trakt_client_id=env.get("TRAKT_CLIENT_ID", _DEFAULT_TRAKT_CLIENT_ID),
         download_dir=env.get("DOWNLOAD_DIR", _default_download_dir()),
         poster_dir=env.get("POSTER_DIR", _default_poster_dir()),
-        mpv_path=env.get("MPV_PATH", _default_mpv_path()),
+        mpv_path=env.get("MPV_PATH") or _default_mpv_path(),
         db_path=env.get("DB_PATH", _default_db_path()),
     )

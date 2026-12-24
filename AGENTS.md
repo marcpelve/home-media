@@ -46,6 +46,7 @@ Playback design and the Kodi comparison: docs/playback-smoothness.md.
               merged branches + worktrees, rebuild main), measure.ps1
               (memory/CPU per scenario), measure_home.py (Continue Watching
               load, old vs new), hdr_check.py (HDR state per display),
+              mpv_news.py (what changed in mpv since our pin),
               anime_survey.py (how TMDB lays out anime seasons),
               anime_source_probe.py (which anime sources answer),
               scrape_timing.py (time per source provider).
@@ -64,7 +65,8 @@ Playback design and the Kodi comparison: docs/playback-smoothness.md.
               sign, publish. It also builds in the Google client from the
               DRIVE_CLIENT_* repository secrets (app/drive_client.py).
 - .github/workflows/tests.yml  every push except .md-only ones: backend
-              tests on Windows, browser tests on Linux. A test that measures
+              tests on Windows, browser tests on Linux, and the pinned
+              mpv.exe itself on Windows ("mpv" below). A test that measures
               time needs a wide gap: those machines stall for seconds.
 - gh-pages branch  the website Google's sign-in screen links to
               (https://marcpelve.github.io/home-media/: index.html,
@@ -88,12 +90,11 @@ Playback design and the Kodi comparison: docs/playback-smoothness.md.
   didn't match its updater files.
 - Local build: PyInstaller (backend.spec) -> copy backend/dist/home-media to
   desktop/src-tauri/resources/home-media -> desktop/src-tauri/build-tauri.bat
-  (it runs `npm run build` and bundles C:\ai\mpv\mpv.exe, or MPV_SOURCE).
+  (it runs `npm run build`, which also bundles the pinned mpv).
   build-test.bat also leaves an installer in
   target\release\bundle\nsis\Home Media_<version>_x64-setup.exe.
 - A release candidate measured against a release (measure.ps1 on the HTPC)
-  must bundle the same mpv as CI: download the pinned build named in
-  release.yml, check its sha256, extract mpv.exe, set MPV_SOURCE to it.
+  has the same mpv as CI since 0.5.0 (every build does, "mpv" below).
   On the HTPC, install with "Do not uninstall", and install the official
   setup by hand after the release (same version: the updater won't). Files
   and logs go over SSH: "Testing on the HTPC" below.
@@ -103,6 +104,27 @@ Playback design and the Kodi comparison: docs/playback-smoothness.md.
 - Don't hand-bump `?v=` in index.html; the build stamps content hashes.
 - Cloud sync is optional: nothing Drive-related may raise out of startup or
   the sync loop (an expired sign-in once killed the backend at launch).
+
+## mpv
+- One pinned build for releases, local builds and running from source:
+  backend/app/mpv_pin.json. `npm run build` downloads it once into
+  desktop/.mpv/, checks its sha256 and puts it next to the backend
+  (desktop/scripts/mpv.cjs). A build without it fails.
+- The installed app only ever starts that one. backend.log has the version
+  at every start, with a warning when it's another; so does Settings > About.
+- mpv's settings folder is the app's own (%LOCALAPPDATA%\HomeMedia\mpv,
+  data/mpv in dev), normally empty: a personal %APPDATA%\mpv is ignored (the
+  user's choice, 2026-12-24). Don't use --no-config for it: that also turns
+  off mpv's shader cache.
+- To change mpv: on a branch, change every value in mpv_pin.json. `sha256` is
+  the archive's, `files` those of the unpacked files, from a download you
+  checked. The push runs backend/check_mpv.py on GitHub (Windows, "Player"):
+  the real mpv.exe with our options, play next's buttons and Low spec's
+  switch. It can't judge smoothness, HDR or lip sync: the user compares old
+  and new on both PCs. Merging copies the archive to our "mpv-builds"
+  pre-release (mpv-mirror.yml), for when shinchiro deletes it.
+- mpv-news.yml looks once a month for changes since the pin that touch our
+  playback, and keeps them in one GitHub issue (scripts/mpv_news.py).
 
 ## Backend API (local, loopback only)
 - Health:  GET http://127.0.0.1:8790/health

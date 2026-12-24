@@ -23,6 +23,7 @@ a = Analysis(
     pathex=[os.path.join(".")],
     binaries=[],
     datas=[(os.path.join(".", "app", "coco", "cocoscrapers"), "cocoscrapers"),
+           (os.path.join(".", "app", "mpv_pin.json"), "app"),
            # Loaded by mpv, not Python (app/mpv.py, SCRIPT).
            (os.path.join(".", "app", "mpv_scripts"), os.path.join("app", "mpv_scripts"))],
     hiddenimports=[

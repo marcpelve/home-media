@@ -231,8 +231,10 @@ position, like Stop. mpv's stats overlay (`i`) shows the refresh rate and
 dropped or mistimed frames. Why the modes look the way they do (and how Kodi
 compares) is in `docs/playback-smoothness.md`.
 
-mpv also loads your own `%APPDATA%\mpv\mpv.conf`, if you have one, underneath
-the app's options.
+The app comes with its own mpv, and ignores a personal `%APPDATA%\mpv` folder
+(since 0.5.0), so playback is the same on every PC. An mpv installed separately
+isn't used or changed. Settings -> About shows which mpv it is, and warns if it
+isn't the one this version was built with.
 
 ## Logs and troubleshooting
 
@@ -304,8 +306,9 @@ running it again picks up where it stopped.
   2. Copy `backend/dist/home-media` to `desktop/src-tauri/resources/home-media`.
   3. Run `desktop/src-tauri/build-tauri.bat`. It refreshes `desktop/dist`
      (`npm run build`, which stamps content hashes onto the `.js` and
-     `.css` files so the webview can't serve a cached old copy), copies
-     `C:\ai\mpv\mpv.exe` next to the backend, and builds.
+     `.css` files so the webview can't serve a cached old copy, and puts the
+     pinned mpv next to the backend, downloading it the first time), and
+     builds.
 - The app window reuses **any** backend already listening on 127.0.0.1:8790.
   To test the bundled backend, stop the dev `uvicorn` first; otherwise you are
   testing the dev server.

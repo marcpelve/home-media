@@ -170,14 +170,10 @@ async function playLocal(t, ep) {
       ? (ep.season != null ? ep.season : 1) : null;
     const episode = ep.episode != null ? ep.episode : null;
     const start = await savedStartSeconds(t.tmdb_id, season, episode, t.type);
-    await api("/play", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      // The title fields let the backend track progress (and pick languages
-      // in round 2) for whatever plays.
-      body: JSON.stringify({ file_path: ep.file_path, start_seconds: start,
-                             title_id: t.tmdb_id, type: t.type, season, episode }),
-    });
+    // The title fields let the backend track progress (and pick languages
+    // in round 2) for whatever plays.
+    await apiPlay({ file_path: ep.file_path, start_seconds: start,
+                    title_id: t.tmdb_id, type: t.type, season, episode });
     // For Now Playing's title. Never over the details from TMDB: this has no
     // seasons, and the show's page then came up without its episodes.
     const key = detailKey(t.tmdb_id, t.type);

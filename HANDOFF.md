@@ -107,7 +107,7 @@ the as-built notes.
 3. **Still open from before:**
    - The HTTP 400 on a just-added torrent: read its body in backend.log
      (not seen since 2026-12-09).
-   - Bump CI's pinned mpv when shinchiro prunes the build.
+   - Trying a newer mpv: branch v0.5.0/mpv-20261210 (AGENTS.md, "mpv").
    - The older reviews' remaining items.
 
 ## Gotchas learned

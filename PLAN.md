@@ -354,7 +354,7 @@ As built (v0.2.3, 2026-12-05), see docs/playback-smoothness.md:
 As built: routes are grouped by router without an /api prefix - /tmdb,
 /sources (scrape + resolve + Torbox auth), /downloads, /play, /watch,
 /library, /trakt (auth, status, import), /sync, /drive, /settings,
-/config, /health. Since v0.2.3, every route that takes a title id also takes
+/config, /health, /mpv (0.5.0). Since v0.2.3, every route that takes a title id also takes
 `type` (movie|tv), as a query parameter or a body field. It's optional for
 older clients; when it's missing, title_identity.resolve_type infers it.
 PUT /settings accepts `playback_mode`, validated against PLAYBACK_MODES in
@@ -1103,3 +1103,7 @@ Tag v0.4.5 on e94e02c; PRs #48-#52. v0.4.4 (PRs #46-#47) is under S20.
 ### Also
 - A release waits for the tests (release.yml calls tests.yml).
 - No TMDB key: `TmdbNotConfigured`, without a warning per title.
+- mpv is pinned for every build (AGENTS.md, "mpv"): `app/mpv_pin.json`,
+  `app/mpv_build.py`. `GET /mpv` says which one is there: `state` is pinned,
+  other or missing. `POST /play` answers 503 with what to do when it's
+  missing. mpv runs with `--config-dir` set to the app's own folder.

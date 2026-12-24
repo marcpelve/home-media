@@ -13,6 +13,7 @@ const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const { buildInfo } = require("./build-info.cjs");
+const mpv = require("./mpv.cjs");
 
 const root = path.resolve(__dirname, "..");
 const src = path.join(root, "src");
@@ -64,4 +65,8 @@ if (clientId && clientSecret && fs.existsSync(staged)) {
   fs.writeFileSync(clientFile, JSON.stringify({ client_id: clientId, client_secret: clientSecret }));
   console.log("Google Drive client: built in");
 } else console.log("Google Drive client: none, Settings will ask for one");
-console.log("dist/ built (assets stamped): " + json);
+
+// mpv, last: it can need the network, and a build without it must fail.
+(fs.existsSync(staged) ? mpv.stage(staged) : Promise.resolve())
+  .then(() => console.log("dist/ built (assets stamped): " + json))
+  .catch((e) => { console.error("ERROR: no mpv for this build: " + e.message); process.exit(1); });
