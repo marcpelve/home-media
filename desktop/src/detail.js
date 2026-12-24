@@ -24,8 +24,11 @@ async function openDetail(id, type, season, episode, autoplay, pick) {
     if (d._type === "tv") {
       if (season != null && episode != null) {
         // A Continue Watching card carries its resume episode - open that
-        // directly instead of re-deriving the most-recent one.
-        currentEp = { season, episode };
+        // directly instead of re-deriving the most-recent one. Coming back
+        // from Now Playing after play next went on: the one it got to.
+        const on = playedOn && playedOn.id === d.id && playedOn.type === d._type
+          && playedOn.left.has(season + ":" + episode) ? playedOn : null;
+        currentEp = on ? { season: on.season, episode: on.episode } : { season, episode };
       } else {
         // Cheap localhost read of local watch progress; defaults the picker and
         // the background prefetch to the episode the user is on.

@@ -174,6 +174,16 @@ always open the list, or, when the top source fails, try the next ones (up
 to 3) instead of opening the list. Source lists are kept for 30 minutes per
 episode; **Refresh** in the list searches again.
 
+**Next episode** (since 0.5.0): from 88% of an episode, moving the mouse
+over the video brings up a **Play next** button; it goes again when the mouse
+stops. A 10-second countdown to the next episode starts at the credits when
+the file marks them, and otherwise over the last seconds. **Enter** or a
+click plays it at once, **Cancel** (or Esc) lets this one end. After two episodes in a row that you didn't touch, it asks if you're
+still watching. The next episode's source is found beforehand, so it starts
+at once, and a downloaded one is used first. The one you leave counts as
+watched. Now Playing has a **Next episode** button too, at any time.
+Settings -> Playback -> Next episode turns the automatic part off.
+
 **Languages** (Settings -> Language): English audio and no subtitles for
 English titles. A title in another language plays in its original language
 with English subtitles (turn that off to always get English audio). Forced

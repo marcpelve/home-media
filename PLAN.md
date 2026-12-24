@@ -1063,3 +1063,43 @@ Tag v0.4.5 on e94e02c; PRs #48-#52. v0.4.4 (PRs #46-#47) is under S20.
   build.cjs, which writes drive-client.json next to home-media.exe. A client
   saved in Settings wins over it; with neither, Settings asks for one. The
   sign-in uses PKCE.
+
+## 22. v0.5.0 (in progress)
+
+### Play next (2026-12-23)
+- **Pieces:** `app/play_next.py` (when, what, and the hand-over),
+  `app/mpv_scripts/home_media.lua` (draws the buttons, takes keys and the
+  mouse, counts down), the watcher (`playback.py`) calling in on every poll,
+  `routers/play.py` `start_playback` (shared by /play and play next).
+- **Messages** over mpv's pipe: `hm-offer <json>` and `hm-clear` (the
+  countdown, Still watching?), `hm-button <json>` and `hm-button-off` (the
+  mouse button) in; `hm-choice <id> next|dismiss key|mouse|countdown` out, as
+  a client-message event. The watcher polls every 0.25 s while either is on.
+- **The mouse button:** from 88% to the end, only while the mouse moves (gone
+  1 s after it stops, 3 s with the pointer on it), also after Cancel and after
+  seeking back. It never comes up by itself: that early it could disturb the
+  episode. Clicks are taken only on a button, so mpv's seek bar keeps working.
+- **The countdown** (`offer_times`): 10 s, at a credits chapter (Credits,
+  Outro, Ending, ED) in the last third. Without one, or with a scene of 20 s
+  or more after the credits, over the last 12 s. Files differ within a season:
+  of 7 Dexter: Resurrection episodes, 4 had the chapter (65-68 s before the
+  end) and 3 didn't. backend.log says which, with the file's last chapters.
+- **Getting it ready** at 80%, or a minute before the credits: a downloaded
+  file, else /sources and /sources/resolve like one-click Play, cached first,
+  up to 3 tries. A link older than 2 hours is fetched again.
+- **The hand-over:** the episode is saved as watched, the session ends without
+  switching HDR back, and the next file loads into the same mpv. If it isn't
+  HDR, `HdrSwitcher.video_loaded` switches back before it starts. With Low
+  spec on, mpv restarts between two episodes, as between any two files.
+- **Still watching?** after 2 in a row started by the countdown; a press or a
+  pause starts the count again. No answer: the file ends and nothing plays.
+- **API:** `POST /play/next` (Now Playing's button; 409 without a next one);
+  /play/position adds `playing_now`, `next` and `source`. /play/progress now
+  saves what the watcher is playing, not the caller's episode.
+- **Setting:** `auto_play_next` ("1" by default).
+- **Checked with a real mpv** (Linux, no display): four episodes in a row,
+  the question after two, stopping after the last aired one.
+
+### Also
+- A release waits for the tests (release.yml calls tests.yml).
+- No TMDB key: `TmdbNotConfigured`, without a warning per title.

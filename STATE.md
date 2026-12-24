@@ -1017,6 +1017,28 @@ Full design: PLAN.md. This file tracks multi-session progress.
   the dev PC's test build had, and build.json says 0.4.5 release e94e02c.
 - (2026-12-23) Docs after the release: docs/review-2026-12-23-v0.4.5.md,
   HANDOFF, PROGRESS, AGENTS, PLAN S21.
+- (2026-12-23) sync-main.bat's build stopped on a test (test_library's hide
+  test found the user's real show 247718). TestClient(app) runs the real
+  startup, which used the checkout's data/ and backend/.env; its background
+  pull read November's leftovers in backend/data/storage and, when slow,
+  wrote them into the test's DB. Every test now gets an empty folder and no
+  keys (conftest._own_data, test_own_data.py). No app code changed.
+- (2026-12-23) HTPC on 0.4.5: HDR (Low spec) then SDR without closing mpv
+  works (backend.log: `restarting mpv: ... (hdr low spec was on)`; the user:
+  smooth, the switch quick and seamless). The button test passed there too:
+  all three rounds, both buttons sharp, no flicker. Review 2026-12-23 §1 done.
+- (2026-12-23) 0.5.0 play next built (branch v0.5.0/play-next; PLAN.md S22),
+  with review 2026-12-23 §2 and §3 and the tests' own data folder.
+- (2026-12-24) Play next tested on the dev PC (Dexter: Resurrection E1-E7).
+  Worked: the countdown and a quick start, Cancel, Still watching? after two,
+  HDR kept from episode to episode and off afterwards, the setting. Fixed from
+  testing: the Play next button showed once for 15 s and never again; now it
+  comes up on mouse movement to the end of the episode. It also took every
+  left click while it was up, the seek bar's too. Tested again: all fixed.
+  The button now starts at 88% (85% was too early).
+- (2026-12-24) Decided: files that don't mark their credits keep the mouse
+  button and the countdown over the last 12 s. No guessing the credits from
+  the show's other episodes; the button is there for exactly this.
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 
@@ -1270,6 +1292,10 @@ Resolved since the prior handoff:
   the client, which would stop sync on every PC.
 - (2026-12-23) 0.6.0 is UI/UX improvements; the refactor planned for it is
   in 0.4.5.
+- (2026-12-24) Now Playing: the user isn't sure the screen is still needed. It
+  was a placeholder for a player embedded in the app, which he no longer
+  wants (it could undo the playback tuning). Don't put work into it until he
+  decides.
 
 ## Already tried / didn't work
 - Delegating P0a to opencode: it wrote all files and passed 3 tests, but wedged

@@ -292,6 +292,11 @@ class HdrSwitcher:
     def enabled(self) -> bool:
         return self._get(SETTING) != ""   # unset or "1" = on
 
+    @property
+    def switched(self) -> str | None:
+        """The display this app has put in HDR, if any."""
+        return self._switched
+
     def can_switch(self) -> bool:
         """Whether a switch is possible at all (a display API and the
         setting on), so /play only waits for the first frame when it could
@@ -307,6 +312,12 @@ class HdrSwitcher:
         if self._api is None:
             log.info("hdr: %s video; no display API on this system", transfer)
             return False
+        # Play next keeps HDR on between two episodes. Not HDR after all, or
+        # on another screen: back to SDR first.
+        on = self._switched
+        if on and ((transfer and str(transfer).lower() not in HDR_TRANSFERS)
+                   or (display and display != on)):
+            self.restore()
         if not transfer or str(transfer).lower() not in HDR_TRANSFERS:
             log.info("hdr: %s video (not HDR); display left as it is", transfer)
             return False

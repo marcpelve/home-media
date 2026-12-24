@@ -282,7 +282,7 @@ Also in the release: the Drive panel's pending count and Sync now refresh
       (PR #48), build version in Settings > About (PR #49), main.js split
       by area (PR #50). Released with the review fixes and the built-in
       Google client (PR #51)
-- [ ] HTPC on 0.4.5; Low spec then SDR without closing mpv; the button test
+- [x] HTPC on 0.4.5; Low spec then SDR without closing mpv; the button test
       for 0.5.0 (review 2026-12-23 §1)
 - [ ] 0.6.0: UI/UX improvements (details to come from the user; the
       refactor planned for it went into 0.4.5)

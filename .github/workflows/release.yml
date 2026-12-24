@@ -26,12 +26,17 @@ permissions:
   contents: write
 
 jobs:
+  # A tag on a commit whose tests fail publishes nothing.
+  tests:
+    uses: ./.github/workflows/tests.yml
+
   build-and-release:
     name: Build & Release (Windows x64)
+    needs: tests
     runs-on: windows-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -39,7 +44,7 @@ jobs:
           components: rustfmt
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 

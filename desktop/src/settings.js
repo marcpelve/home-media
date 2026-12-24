@@ -9,6 +9,7 @@ const SETTINGS = [
     { id: "playbutton-panel", title: "Play button", load: () => loadPlayButtonPanel() },
     { id: "playback-panel", title: "Fullscreen mode", load: () => loadPlaybackStatus() },
     { id: "hdr-panel", title: "HDR", load: () => loadHdrPanel() },
+    { id: "playnext-panel", title: "Next episode", load: () => loadPlayNextPanel() },
   ] },
   { id: "language", title: "Language", sections: [
     { id: "language-panel", title: "Audio and subtitles", load: () => loadLanguagePanel() },
@@ -365,6 +366,29 @@ async function loadPlayButtonPanel() {
   panel.appendChild(el("p", "muted", "Sources (next to Play) and \u201cChoose source\u2026\u201d in a card's menu always open the list, with Download."));
   panel.appendChild(msg);
   showFallback(s.play_button || "top");
+}
+
+/* Settings > Playback > Next episode (v0.5.0, backend app/play_next.py). */
+async function loadPlayNextPanel() {
+  const panel = document.getElementById("playnext-panel");
+  if (!panel) return;
+  let s;
+  try { s = await api("/settings"); }
+  catch (e) { panel.innerHTML = '<h2>Next episode</h2><p class="muted">Status unavailable.</p>'; return; }
+  if (!document.getElementById("playnext-panel")) return;
+  panel.innerHTML = '<h2>Next episode</h2>';
+  const msg = el("p", "muted", "");
+  panel.appendChild(choiceButtons(
+    [{ value: "1", label: "Play it automatically" }, { value: "", label: "Only show a button" }],
+    s.auto_play_next === false ? "" : "1",
+    async (v) => {
+      try { await putSettings({ auto_play_next: v }); msg.textContent = "Saved."; return true; }
+      catch (e) { msg.textContent = "Couldn't save: " + e.message; return false; }
+    }));
+  panel.appendChild(el("p", "muted",
+    "At the end of an episode, a countdown over the video starts the next one; Cancel stops it. " +
+    "After two in a row it asks if you're still watching."));
+  panel.appendChild(msg);
 }
 
 /* Settings > Playback > HDR (v0.3.0 item 11): switch the display to HDR for

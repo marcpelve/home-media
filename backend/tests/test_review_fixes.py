@@ -211,3 +211,36 @@ def test_resuming_a_complete_file(tmp_path, total, status, left):
 
     rows = asyncio.run(run())
     assert rows[0]["status"] == status and dest.exists() is left
+
+
+# --- v0.5.0: a new install without a TMDB key (review 2026-12-23 §3) ---------
+
+def test_without_a_tmdb_key_nothing_is_sent_or_warned(tmp_path, caplog):
+    import httpx
+
+    from app.tmdb import TmdbClient, TmdbNotConfigured
+    db = str(tmp_path / "k.db")
+    init_db(db)
+    sent = []
+
+    def answer(request):
+        sent.append(request.headers["Authorization"])
+        return httpx.Response(200, json={"id": 9, "name": "Show"})
+
+    async def run():
+        async with TmdbClient(token="", db_path=db, poster_dir=str(tmp_path)) as c:
+            c._client = httpx.AsyncClient(transport=httpx.MockTransport(answer),
+                                          base_url="https://api.themoviedb.org/3")
+            with pytest.raises(TmdbNotConfigured):
+                await c.title_typed(9, "tv")
+            assert sent == [] and "TMDB" not in caplog.text
+            # Saving the key counts at once, also while it looked offline.
+            c._offline_until = time.monotonic() + 60
+            c.set_key("k")
+            assert c._offline_until == 0.0
+            assert (await c.title_typed(9, "tv", need_imdb=False))["name"] == "Show"
+            await c._client.aclose()
+
+    with caplog.at_level("WARNING"):
+        asyncio.run(run())
+    assert set(sent) == {"Bearer k"}

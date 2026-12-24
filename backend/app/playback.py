@@ -15,7 +15,9 @@ a reply, so a poll is how end-file arrives). It saves:
 - when the file ends (end-file eof, or mpv goes idle after playing),
 - when mpv's process exits (closed with q or the window's X),
 - when the session is ended by a new play or by /play/quit.
-Watched = COMPLETE_FRACTION of the duration, as before. The Now Playing
+Watched = COMPLETE_FRACTION of the duration, as before, or moving on to the
+next episode (app/play_next.py, which gets a call on every poll). In between
+the two episodes state() stays "playing", so Now Playing waits for the next. The Now Playing
 screen only reads state() through /play/position; it no longer saves.
 """
 
@@ -34,6 +36,8 @@ from app.sync import push_key_for
 log = logging.getLogger("app.playback")
 
 POLL_S = 2.0
+# While play next's buttons are up, so a press is answered at once.
+QUICK_POLL_S = 0.25
 SAVE_EVERY_S = 10.0
 COMPLETE_FRACTION = 0.90
 # Playing something already watched (it starts from the beginning) turns it
@@ -65,6 +69,7 @@ class PlaybackWatcher:
         save_every_s: float = SAVE_EVERY_S,
         load_give_up_s: float = LOAD_GIVE_UP_S,
         hdr=None,
+        play_next=None,
     ) -> None:
         self._client = client
         self._db_path = db_path
@@ -96,6 +101,10 @@ class PlaybackWatcher:
         # back to video-sync=audio.
         self._low_spec = False
         self._fallback = None
+        # PlayNext or None (main.py sets it: each needs the other). _handover: this episode is over and it is starting
+        # the next one (there's no session, and HDR stays on for it).
+        self.play_next = play_next
+        self._handover = False
 
     @staticmethod
     def _blank_state() -> dict:
@@ -108,6 +117,18 @@ class PlaybackWatcher:
     def active(self) -> bool:
         with self._lock:
             return self._session is not None
+
+    @property
+    def session(self) -> PlaybackSession | None:
+        with self._lock:
+            return self._session
+
+    def save_now(self) -> None:
+        """Save the playing title's position now (POST /play/progress)."""
+        with self._lock:
+            if self._session is not None:
+                self._read_once(self._session)
+                self._save(self._session)
 
     def state(self) -> dict:
         """What Now Playing shows. Never touches the mpv pipe."""
@@ -132,6 +153,9 @@ class PlaybackWatcher:
         check applies it when /play couldn't decide); low_spec_applied:
         /play already applied it, so the late-frame watch starts now.
         """
+        with self._lock:
+            if self._handover:
+                self._handover = False  # the next episode; nothing to end
         self.end(save=True)
         with self._lock:
             self._session = session
@@ -150,6 +174,8 @@ class PlaybackWatcher:
             self._display = display
             self._rewatch = self._was_watched(session)
             self._subs_checked = not self._slang
+            if self.play_next is not None:
+                self.play_next.on_start(session)
             stop_evt = threading.Event()
             self._stop_evt = stop_evt
             self._thread = threading.Thread(
@@ -163,16 +189,30 @@ class PlaybackWatcher:
         with self._lock:
             session = self._session
             if session is None:
+                if self._handover:  # stopped between two episodes
+                    self._end_handover()
                 return
             if save:
                 self._read_once(session)  # freshest position, if mpv is up
                 self._save(session, final=True)
             self._finish(session, playing=False)
 
+    def handover_failed(self, error: str) -> None:
+        """The next episode didn't start (PlayNext)."""
+        with self._lock:
+            if self._handover:
+                self._end_handover(ended=True, error=error)
+
+    def _end_handover(self, ended: bool = False, error: str | None = None) -> None:
+        self._handover = False
+        self._state.update(playing=False, ended=ended, error=error)
+        if self._hdr is not None:
+            self._hdr.restore()
+
     # -- internals -------------------------------------------------------
 
     def _run(self, session: PlaybackSession, stop_evt: threading.Event) -> None:
-        while not stop_evt.wait(self._poll_s):
+        while not stop_evt.wait(self._wait_s()):
             try:
                 with self._lock:
                     if self._session is not session:
@@ -180,6 +220,16 @@ class PlaybackWatcher:
                     self._tick(session)
             except Exception:  # never let the thread die silently
                 log.exception("playback watcher error for %s", _describe(session))
+
+    def _wait_s(self) -> float:
+        quick = self.play_next is not None and self.play_next.quick
+        return min(self._poll_s, QUICK_POLL_S) if quick else self._poll_s
+
+    def _advance(self, session: PlaybackSession) -> None:
+        """This episode is done and the next one starts."""
+        self._save(session, final=True, watched=True)
+        self._finish(session, playing=True, handover=True)
+        self.play_next.start_next()
 
     def _read_once(self, session: PlaybackSession) -> dict | None:
         """Read mpv state into self._state; None when mpv can't be asked."""
@@ -208,6 +258,9 @@ class PlaybackWatcher:
         events = st.get("events") or []
         end_reasons = [e.get("reason") for e in events if e.get("event") == "end-file"]
         if self._seen_playing and ("eof" in end_reasons or st.get("idle")):
+            if self.play_next is not None and self.play_next.on_eof():
+                self._advance(session)
+                return
             self._save(session, final=True)
             self._finish(session, playing=False, ended=True)
             return
@@ -232,6 +285,8 @@ class PlaybackWatcher:
         if tp is not None and (self._last_saved_pos is None
                                or abs(tp - self._last_saved_pos) >= self._save_every_s):
             self._save(session)
+        if self.play_next is not None and self.play_next.on_tick(st):
+            self._advance(session)
 
     def _check_subs(self) -> None:
         """Once per session, after the first frame: full subtitles rather
@@ -306,7 +361,8 @@ class PlaybackWatcher:
             return False
         return bool(row and row.get("completed"))
 
-    def _save(self, session: PlaybackSession, final: bool = False) -> None:
+    def _save(self, session: PlaybackSession, final: bool = False,
+              watched: bool = False) -> None:
         pos = self._last_pos
         if not pos or pos.get("time_pos") is None:
             if final:
@@ -315,7 +371,9 @@ class PlaybackWatcher:
         position_ms = int(pos["time_pos"] * 1000)
         duration_ms = int((pos.get("duration") or 0) * 1000)
         # Unknown duration (a stalled stream): never mark watched.
-        completed = duration_ms > 0 and position_ms >= COMPLETE_FRACTION * duration_ms
+        # watched: moved on to the next episode, wherever the credits began.
+        completed = watched or (duration_ms > 0
+                                and position_ms >= COMPLETE_FRACTION * duration_ms)
         restart = self._rewatch and not completed and position_ms >= REWATCH_RESET_MS
         try:
             row = watch.upsert_progress(
@@ -347,13 +405,19 @@ class PlaybackWatcher:
                             _describe(session), e)
 
     def _finish(self, session: PlaybackSession, playing: bool,
-                ended: bool = False, error: str | None = None) -> None:
+                ended: bool = False, error: str | None = None,
+                handover: bool = False) -> None:
         if self._session is not session:
             return
         self._session = None
+        self._handover = handover
         if self._stop_evt is not None:
             self._stop_evt.set()
         self._state.update(playing=playing, ended=ended, error=error)
+        if handover:
+            return  # HDR stays on: the next file decides (HdrSwitcher.video_loaded)
+        if self.play_next is not None:
+            self.play_next.on_end()
         if self._hdr is not None:
             self._hdr.restore()  # only undoes a switch this app made
 

@@ -130,6 +130,58 @@ def main():
         check("load error: Back button has focus", focused == "Back", str(focused))
         page.close()
 
+        # Play next (v0.5.0): the button once there's a next episode, then
+        # the screen follows to it.
+        ep = lambda n: {"title_id": 79744, "type": "tv", "season": 8, "episode": n}
+        nxt = lambda n, **kw: {"season": 8, "episode": n, "label": f"S8 E{n}",
+                               "starting": False, "error": None, **kw}
+        steps = [dict(PLAYING, playing_now=ep(10), next=None, source=None)]
+        page, posts = open_now_playing(browser, steps)
+        page.wait_for_timeout(2300)
+        check("next: no button before there is one", page.locator(".np-next").count() == 0)
+        steps_now = dict(PLAYING, playing_now=ep(10), next=nxt(11), source=None)
+        page.unroute("http://127.0.0.1:8790/**")
+        state = {"p": steps_now, "fail": False}
+
+        def route(r):
+            path = r.request.url.split("8790", 1)[1].split("?")[0]
+            if r.request.method == "POST":
+                posts.append(path)
+            if path == "/play/position":
+                return r.fulfill(json=state["p"])
+            if path == "/play/next":
+                state["p"] = dict(steps_now, next=nxt(11, starting=True))
+            if path.startswith("/watch/progress"):
+                return r.fulfill(json={"season": 8, "episode": 12})
+            return r.fulfill(json={})
+
+        page.route("http://127.0.0.1:8790/**", route)
+        page.wait_for_selector(".np-next", timeout=5000)
+        check("next: the button names the episode",
+              page.inner_text(".np-next") == "Next episode (S8 E11)", page.inner_text(".np-next"))
+        page.keyboard.press("ArrowRight")
+        page.keyboard.press("Enter")
+        page.wait_for_timeout(2300)
+        check("next: the arrow keys and Enter reach it", "/play/next" in posts, str(posts))
+        check("next: says it's starting", "Starting S8 E11" in page.inner_text(".nowplaying")
+              and page.locator(".np-next").is_disabled(), page.inner_text(".nowplaying"))
+        state["p"] = dict(PLAYING, playing_now=ep(11), next=nxt(12), time_pos=5.0,
+                          source={"quality": "4K", "size": 9.5, "provider": "nyaa"})
+        page.wait_for_timeout(2300)
+        txt = page.inner_text(".nowplaying")
+        check("next: the screen follows", "Season 8, Episode 11" in txt and "4K" in txt
+              and "9.5 GB" in txt and "S8 E12" in txt and "Starting" not in txt, txt)
+        check("next: what quitting saves is the new episode",
+              page.evaluate("() => nowPlaying.episode") == 11)
+        check("next: the show's page opens on it", page.evaluate(
+            "() => playedOn && playedOn.left.has('8:10') && playedOn.episode === 11"))
+        state["p"] = dict(state["p"], next=nxt(12, error="no sources found"))
+        page.wait_for_timeout(2300)
+        check("next: says why it couldn't", "Couldn't get S8 E12: no sources found"
+              in page.inner_text(".nowplaying") and page.locator(".np-next").is_enabled())
+        page.screenshot(path=os.environ["HM_SHOT"]) if os.environ.get("HM_SHOT") else None
+        page.close()
+
         # Stop: only /play/quit, which saves on the backend.
         page, posts = open_now_playing(browser, [PLAYING])
         page.wait_for_timeout(2500)
