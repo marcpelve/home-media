@@ -182,7 +182,7 @@ function leaveFocusGap(page) { focusGap = page; }
 function focusFromHover(cardEl) {
   for (let r = 0; r < focusRows.length; r++) {
     const c = focusRows[r].indexOf(cardEl);
-    if (c !== -1) { setFocus(r, c); return; }
+    if (c !== -1) { focusGap = null; setFocus(r, c); return; } // a place, not a step
   }
 }
 
