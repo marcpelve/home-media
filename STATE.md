@@ -1115,6 +1115,14 @@ Full design: PLAN.md. This file tracks multi-session progress.
 - (2026-12-24) Release prep v0.5.0: play next (#54), the pinned mpv (#55,
   #56), the close button (#57), skip intro and recap, the review's fixes and
   real episode numbers (#58).
+- (2026-12-24) v0.5.0 released (tag on 687d225, PRs #54-#59). Checked: the
+  workflow green with its tests, the five files, latest.json, the download,
+  and inside the installer the pinned mpv and the same button script.
+- (2026-12-24) v0.5.0 on the HTPC, updated in the app from a test build: the
+  countdown and the switch to the next episode work with Low spec, in about
+  2 s. No warnings in its log. Silo S1E2 on the dev PC had no chapters
+  either, so Skip intro still waits for a file that names its intro; the user
+  will report when he finds one.
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 
@@ -1376,6 +1384,8 @@ Resolved since the prior handoff:
   online database (the user's choice). IntroDB and TheIntroDB each had an
   intro time for about 60% of 148 of the user's episodes, disagreed by more
   than 10 s for 13 of the 74 both had, and are thin for new, smaller shows.
+- (2026-12-24) 0.6.0: 2 px more on all text (the user). The rest of the UI/UX
+  list is his to pick from (docs/review-2026-12-24-v0.5.0.md).
 
 ## Already tried / didn't work
 - Delegating P0a to opencode: it wrote all files and passed 3 tests, but wedged
