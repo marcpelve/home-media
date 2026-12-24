@@ -1110,6 +1110,11 @@ Full design: PLAN.md. This file tracks multi-session progress.
 - (2026-12-24) Skip recap, for "Recap" and "Previously on" chapters. `hm-skip`
   now carries a list, so a file can have a recap and an intro.
 - (2026-12-24) AGENTS.md describes the workflow with the dev dashboard.
+- (2026-12-24) Skip recap tested by the user on the dev PC (f964dd6, Dexter:
+  Resurrection S1E10): good. Skip intro hasn't come up in a real episode yet.
+- (2026-12-24) Release prep v0.5.0: play next (#54), the pinned mpv (#55,
+  #56), the close button (#57), skip intro and recap, the review's fixes and
+  real episode numbers (#58).
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 
