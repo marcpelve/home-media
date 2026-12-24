@@ -1099,6 +1099,17 @@ Full design: PLAN.md. This file tracks multi-session progress.
   open_url opens only web pages and folders; dead code removed.
 - (2026-12-24) "Drive's HTTP clients are never closed" (review 2026-11-28
   §3.7): measured, not a leak; Python frees them.
+- (2026-12-24) The user's test of v0.5.0/round-2 (3cc4649). HTPC, Exclusive +
+  Low spec: buttons and fades good, slightly less smooth than on the dev PC,
+  which the user puts down to the TV's 30 Hz; UI size fine (40 inch 4K TV at
+  2 m, 350% scaling). Both "Open folder" buttons opened. Skip intro never
+  showed, because none of the six files names its intro: Dexter: Resurrection
+  S1E9 and S1E10 mark only a recap, Game of Thrones S5E1 has numbered chapters,
+  House of the Dragon S3E8 has chapter times an hour off, Blue Box and The
+  Apothecary Diaries have no chapters.
+- (2026-12-24) Skip recap, for "Recap" and "Previously on" chapters. `hm-skip`
+  now carries a list, so a file can have a recap and an intro.
+- (2026-12-24) AGENTS.md describes the workflow with the dev dashboard.
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 

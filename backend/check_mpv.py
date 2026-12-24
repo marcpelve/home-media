@@ -90,7 +90,7 @@ def run_mode(path: str, mode: str, config_dir: str) -> None:
         # Skip intro: Enter jumps to its end. Enter only does that while the
         # button shows, which it does by itself when the intro starts.
         client.command(["script-message", "hm-skip", json.dumps(
-            {"from": 0, "to": 40, "text": "Skip intro", "show": 20})])
+            [{"from": 0, "to": 40, "text": "Skip intro", "show": 20}])])
         time.sleep(1)
         client.command(["keypress", "ENTER"])
         time.sleep(1.5)

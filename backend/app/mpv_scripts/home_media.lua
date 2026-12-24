@@ -9,10 +9,11 @@
 --         script-message hm-button <json>   one button that shows only while
 --                          the mouse moves: {id, caption, next, busy}
 --         script-message hm-button-off      no longer
---         script-message hm-skip <json>     this file's intro, once its times
---                          are known: {from, to, text, show}, in seconds
+--         script-message hm-skip <json>     this file's recap and intro, once
+--                          their times are known: a list of
+--                          {from, to, text, show}, in seconds
 --   out:  script-message hm-choice <id> next|dismiss key|mouse|countdown
---         script-message hm-skipped key|mouse
+--         script-message hm-skipped key|mouse <text>
 --         script-message hm-ended <position>   just before a file is closed:
 --                          mpv says "eof" for a lost connection too, and the
 --                          backend's own last look can be 2 s old
@@ -21,8 +22,8 @@
 -- An offer covers the mouse button; once answered "dismiss" or cleared, the
 -- mouse button works again, until the file ends or hm-button-off.
 --
--- Skip intro shows by itself for the first "show" seconds of the intro, and on
--- mouse movement until it ends. It jumps to the end right here, without the
+-- Skip intro (and Skip recap) shows by itself for the first "show" seconds of
+-- the intro, and on mouse movement until it ends. It jumps to the end right here, without the
 -- backend. It shares the mouse button's place: an intro is over long before
 -- the next episode comes up.
 --
@@ -48,9 +49,10 @@ local ticker, hider, bound, clicks = nil, nil, {}, false
 -- they fade out. fade: set below. leaving: on its way out for want of mouse
 -- movement; takes clicks and keys until it's gone.
 local view, fade, leaving = nil, nil, false
--- skip: the intro and its button. in_skip: playing it now. skip_until: shown
--- without the mouse until then (mp.get_time).
-local skip, in_skip, skip_until, skip_timer = nil, false, 0, nil
+-- skips: the parts that can be skipped (recap, intro), each with its button.
+-- skip: the one playing now, or nil. skip_until: shown without the mouse until
+-- then (mp.get_time).
+local skips, skip, skip_until, skip_timer = {}, nil, 0, nil
 -- The close button: its size and distance to the edges.
 local CLOSE, CLOSE_MARGIN = 60, 40
 local close_overlay = mp.create_osd_overlay("ass-events")
@@ -287,8 +289,8 @@ local function choose(id, how)
     release()
     if offer == skip then
         mp.commandv("seek", tostring(skip.to), "absolute+exact")
-        mp.commandv("script-message", "hm-skipped", how)
-        quiet = nil -- in_skip stays until the position has moved on
+        mp.commandv("script-message", "hm-skipped", how, skip.next)
+        quiet = nil -- skip stays until the position has moved on
         clear()
         return
     end
@@ -355,18 +357,22 @@ end
 
 local function check_skip()
     local t = mp.get_property_number("time-pos")
-    -- Not in its last second: nothing left to skip.
-    local now_in = t ~= nil and t >= skip.from and t < skip.to - 1
-    if now_in == in_skip then return end
-    in_skip = now_in
-    if now_in then
+    local now = nil
+    for _, part in ipairs(skips) do
+        -- Not in its last second: nothing left to skip.
+        if t ~= nil and t >= part.from and t < part.to - 1 then now = part end
+    end
+    if now == skip then return end
+    if skip and quiet == skip then
+        if offer == skip then clear() end
+        quiet = nil
+    end
+    skip = now
+    if skip then
         if offer and offer == quiet and not message then clear() end
         quiet = skip
         skip_until = mp.get_time() + skip.show
         if not offer then show_quiet() end
-    elseif quiet == skip then
-        if offer == skip then clear() end
-        quiet = nil
     end
 end
 
@@ -376,7 +382,7 @@ local function forget_skip()
         if offer == skip then clear() end
         quiet = nil
     end
-    skip, in_skip = nil, false
+    skips, skip = {}, nil
 end
 
 mp.register_script_message("hm-offer", function(json)
@@ -393,15 +399,21 @@ mp.register_script_message("hm-button", function(json)
     quiet = o
 end)
 mp.register_script_message("hm-button-off", function()
-    if quiet == skip then return end -- that one isn't play next's
+    if skip and quiet == skip then return end -- that one isn't play next's
     if offer and offer == quiet then clear() end
     quiet = nil
 end)
 mp.register_script_message("hm-skip", function(json)
-    local o = utils.parse_json(json or "")
-    if type(o) ~= "table" or not (tonumber(o.from) and tonumber(o.to) and o.text) then return end
+    local parts = utils.parse_json(json or "")
+    if type(parts) ~= "table" then return end
     forget_skip()
-    skip = { id = "skip", next = o.text, from = o.from, to = o.to, show = tonumber(o.show) or 0 }
+    for _, o in ipairs(parts) do
+        if type(o) == "table" and tonumber(o.from) and tonumber(o.to) and o.text then
+            skips[#skips + 1] = { id = "skip", next = o.text, from = o.from, to = o.to,
+                show = tonumber(o.show) or 0 }
+        end
+    end
+    if #skips == 0 then return end
     skip_timer = mp.add_periodic_timer(0.25, check_skip)
     check_skip()
 end)

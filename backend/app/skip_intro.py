@@ -1,9 +1,11 @@
-"""Skip intro (v0.5.0): a button over the video while an episode's intro runs.
+"""Skip intro and Skip recap (v0.5.0): a button over the video while an
+episode's intro or its "Previously on" runs.
 
 Only when the times are known, never guessed: the file's own chapters
-(intro_times). AniSkip, a community database for anime, was looked at and left
-out: where two people had submitted an opening, only half agreed. mpv_scripts/home_media.lua gets them once per file and does the
-rest inside mpv: it shows the button when the intro starts and jumps to its
+(intro_times, recap_times). AniSkip, a community database for anime, was
+looked at and left out: where two people had submitted an opening, only half
+agreed. mpv_scripts/home_media.lua gets the times once per file and does the
+rest inside mpv: it shows the button when the part starts and jumps to its
 end. So nothing here has to keep up with the position.
 """
 
@@ -32,6 +34,29 @@ _OPENING = re.compile(
     r"^(?:opening(?: (?:credits?|titles?|theme|song|sequence))?(?: ?\d{1,2})?"
     r"|main titles?|title sequence|(?:main )?theme(?: song)?)" + _SONG, re.I)
 _INTRO = re.compile(r"^intro(?:duction)?(?: start)?$", re.I)
+_RECAP = re.compile(r"^(?:(?:series|season|episode|story) )?recap$|^previously(?: on\b.*)?$", re.I)
+
+
+def _title(chapter: dict) -> str:
+    title = re.sub(r"[\u2010-\u2015\u2212]", "-", (chapter.get("title") or "").lstrip("\ufeff"))
+    return _NUMBER.sub("", " ".join(title.split()))
+
+
+def _in_order(chapters: list[dict] | None) -> list[dict]:
+    return sorted((c for c in chapters or [] if isinstance(c.get("time"), (int, float))),
+                  key=lambda c: c["time"])
+
+
+def recap_times(chapters: list[dict] | None, duration: float) -> tuple[float, float] | None:
+    """(start, end) of "Previously on" in seconds, or None. Only one, near the
+    start and of a recap's length: a whole recap episode is no recap to skip."""
+    ch, found = _in_order(chapters), []
+    for c in ch:
+        end = next((x["time"] for x in ch if x["time"] > c["time"]), None)
+        if (_RECAP.match(_title(c).rstrip(" .:")) and end and duration
+                and 10 <= end - c["time"] <= 240 and c["time"] <= 0.35 * duration):
+            found.append((c["time"], end))
+    return found[0] if len(found) == 1 else None
 
 
 def intro_times(chapters: list[dict] | None, duration: float,
@@ -45,14 +70,12 @@ def intro_times(chapters: list[dict] | None, duration: float,
     90 s. The rule offered 106 of 110 openings in 145 real episodes, and
     nothing that was story (2026-12-24, STATE.md).
     """
-    ch = sorted((c for c in chapters or [] if isinstance(c.get("time"), (int, float))),
-                key=lambda c: c["time"])
+    ch = _in_order(chapters)
     if not duration or len(ch) < 2:
         return None
     named, plain, has_opening = [], [], False
     for c in ch:
-        title = re.sub(r"[\u2010-\u2015\u2212]", "-", (c.get("title") or "").lstrip("\ufeff"))
-        title = _NUMBER.sub("", " ".join(title.split()))
+        title = _title(c)
         start = c["time"]
         # The last chapter has no end here, and is no intro either.
         end = next((x["time"] for x in ch if x["time"] > start), None)
@@ -98,7 +121,8 @@ class SkipIntro:
             args = e.get("args") or []
             if e.get("event") == "client-message" and args[:1] == ["hm-skipped"]:
                 used = True
-                log.info("skip intro: skipped by %s", args[1] if len(args) > 1 else "?")
+                how, what = (args[1:] + ["?", "?"])[:2]
+                log.info("skip intro: %s, by %s", what, how)
         if (self._title_id is not None and st.get("time_pos") is not None
                 and st.get("duration")):
             self._find(st["duration"])
@@ -124,15 +148,20 @@ class SkipIntro:
                 anime = True
             times = intro_times(self._chapters, duration, anime)
         chapters, self._title_id = self._chapters, None
+        recap = recap_times(chapters, duration)
         if times is None:
             log.info("skip intro: no intro among the chapters: %s", ", ".join(
                 f"{c.get('title') or '?'} at {c.get('time') or 0:.0f} s"
                 for c in chapters[:6]) or "none")
+        parts = []
+        for name, part in (("recap", recap), ("intro", times)):
+            if part:
+                log.info("skip intro: %s, %.0f s to %.0f s", name, *part)
+                parts.append({"from": part[0], "to": part[1], "text": f"Skip {name}", "show": SHOW_S})
+        if not parts:
             return
-        log.info("skip intro: %.0f s to %.0f s", *times)
-        body = {"from": times[0], "to": times[1], "text": "Skip intro", "show": SHOW_S}
         try:
-            self._client.command(["script-message", "hm-skip", json.dumps(body)])
+            self._client.command(["script-message", "hm-skip", json.dumps(parts)])
         except MpvError as e:
             log.warning("skip intro: the times didn't reach mpv: %s", e)
 

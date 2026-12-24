@@ -10,7 +10,7 @@ import pytest
 from app import mpv as mpv_mod
 from app.mpv import MpvError
 from app.playback import PlaybackSession, PlaybackWatcher
-from app.skip_intro import SkipIntro, intro_times
+from app.skip_intro import SkipIntro, intro_times, recap_times
 
 EP = PlaybackSession(title_id=5, type="tv", season=1, episode=2)
 
@@ -105,7 +105,7 @@ def run(loop, chapters, anime=False, session=EP, ticks=4):
     for _ in range(ticks):
         skip.on_tick({"time_pos": 1.0, "duration": 1420.0})
         time.sleep(0.02)
-    return [json.loads(c[2]) for c in client.sent if c[1] == "hm-skip"], asked
+    return [p for c in client.sent if c[1] == "hm-skip" for p in json.loads(c[2])], asked
 
 
 def test_mpv_gets_the_times_once(loop):
@@ -118,6 +118,42 @@ def test_mpv_gets_the_times_once(loop):
 def test_a_short_intro_counts_only_outside_anime(loop, anime, shown):
     sent, asked = run(loop, ch("0=Cold open; 100=Intro; 140=Scene"), anime)
     assert asked == [5] and bool(sent) is shown
+
+
+# The first two are Dexter: Resurrection and House of the Dragon as played on
+# 2026-12-24; the second one's chapters are an hour off.
+@pytest.mark.parametrize("spec,duration,want", [
+    ("0=Scene 1; 11=Recap; 112=Scene 2; 2735=Credits", 2801, (11, 112)),
+    ("3600=Scene 01; 3779=Intro; 3877=Scene 02; 7906=Credits", 4207, None),
+    ("0=Previously on The Show; 60=Act 1", 2600, (0, 60)),
+    ("0=01. Previously...; 60=Act 1", 2600, (0, 60)),
+    ("0=Season Recap; 90=Act 1", 2600, (0, 90)),
+    ("0=Recap; 5=Act 1", 2600, None),
+    ("0=Recap; 900=Act 1", 2600, None),
+    ("0=Act 1; 1500=Recap; 1560=Act 2", 2600, None),
+    ("0=Recap; 60=Act 1; 300=Recap; 360=Act 2", 2600, None),
+    ("0=Act 1; 60=Recap", 2600, None),
+    ("0=Recapture; 60=Previously Unseen; 120=The recap; 180=Act 1", 2600, None),
+])
+def test_which_chapter_is_the_recap(spec, duration, want):
+    assert recap_times(ch(spec), duration) == want
+    assert intro_times(ch(spec), duration) is None
+
+
+def test_recap_and_intro_both(loop):
+    sent, _ = run(loop, ch("0=Recap; 60=Cold open; 200=Opening; 290=Act 1"))
+    assert [(p["from"], p["to"], p["text"]) for p in sent] == [
+        (0, 60, "Skip recap"), (200, 290, "Skip intro")]
+
+
+def test_a_recap_alone_and_the_log(loop, caplog):
+    caplog.set_level("INFO", "app.play")
+    sent, _ = run(loop, ch("0=Scene 1; 11=Recap; 112=Scene 2"))
+    assert [p["text"] for p in sent] == ["Skip recap"]
+    assert "recap, 11 s to 112 s" in caplog.text and "no intro among" in caplog.text
+    s = SkipIntro(Mpv([]), loop, None)
+    assert s.on_tick({"events": [{"event": "client-message", "args": ["hm-skipped", "mouse", "Skip recap"]}]})
+    assert "Skip recap, by mouse" in caplog.text
 
 
 def test_not_for_films_or_without_chapters(loop):
