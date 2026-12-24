@@ -3,7 +3,7 @@
 Lightweight native Windows media app to replace Kodi.
 Design: PLAN.md  ·  Detailed log: STATE.md  ·  Latest handoff: HANDOFF.md  ·  This file: phase checklist.
 
-**All build phases done. Current release: v0.4.5 (2026-12-23, built by CI). Next: the HTPC checks in docs/review-2026-12-23-v0.4.5.md, then 0.5.0 (play next, skip intro) and 0.6.0 (UI/UX improvements; its refactor and tests in CI went into 0.4.5).**
+**All build phases done. Current release: v0.5.0 (2026-12-24, built by CI). Next: 0.6.0 (UI/UX improvements, the user picks), and docs/review-2026-12-24-v0.5.0.md.**
 
 ## Phases
 
@@ -76,6 +76,11 @@ Design: PLAN.md  ·  Detailed log: STATE.md  ·  Latest handoff: HANDOFF.md  · 
 - [x] v0.4.5 (2026-12-23) - tests on GitHub, build version in About, main.js
       split by area, the fixes from the review before 0.5.0, and Drive
       sign-in without typing a client ID and secret (PRs #48-#52)
+- [x] v0.5.0 (2026-12-24) - play next (a button from 88%, a countdown over the
+      credits, "Still watching?"), Skip intro and Skip recap from the file's
+      chapters, a close button and fades over the video, one pinned mpv
+      (20261210), real episode numbers for shows TMDB numbers straight
+      through, fixes from a review (PRs #54-#59)
 
 ## Cloud-storage sync (PLAN.md S16) - complete
 
@@ -275,7 +280,7 @@ Also in the release: the Drive panel's pending count and Sync now refresh
 
 ## Next
 - [x] HTPC on 0.4.2 and reconnected (2026-12-10)
-- [ ] 0.5.0: play next and skip intro (mpv Lua buttons, auto-play on with a
+- [x] 0.5.0: play next and skip intro (mpv Lua buttons, auto-play on with a
       10 s countdown, "Still watching?" after 2 episodes, HDR kept between
       HDR files)
 - [x] 0.4.5, moved up from 0.6.0 (2026-12-23): tests in GitHub Actions
@@ -284,8 +289,10 @@ Also in the release: the Drive panel's pending count and Sync now refresh
       Google client (PR #51)
 - [x] HTPC on 0.4.5; Low spec then SDR without closing mpv; the button test
       for 0.5.0 (review 2026-12-23 §1)
-- [ ] 0.6.0: UI/UX improvements (details to come from the user; the
-      refactor planned for it went into 0.4.5)
+- [ ] Skip intro in a real episode: the user reports when a file names its
+      intro
+- [ ] 0.6.0: UI/UX improvements. Decided: 2 px more on all text. The rest is
+      the user's pick (docs/review-2026-12-24-v0.5.0.md)
 
 ## Open
 
@@ -306,8 +313,10 @@ Also in the release: the Drive panel's pending count and Sync now refresh
       create (reading every remote doc every 5 minutes: done in 0.4.3)
 - [x] Review 2026-12-19: For You per tab (§1), record our own pushes'
       Drive version (§2): done in 0.4.4
-- [ ] Review 2026-12-23: releases wait for the tests (§2), a new install
-      without a TMDB key (§3)
+- [x] Review 2026-12-23: releases wait for the tests (§2), a new install
+      without a TMDB key (§3): done in 0.5.0
+- [ ] Review 2026-12-24 (docs/review-2026-12-24-v0.5.0.md): the Downloads
+      highlight, the port check, TorBox's 404 warnings, narrow windows
 
 ## Legend
 

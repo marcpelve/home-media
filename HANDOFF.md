@@ -1,59 +1,53 @@
 # Project Handoff: home-media
 
-**Date:** 2026-12-23
-**Branch:** `main` @ `e94e02c`, tagged and released as **v0.4.5** (plus the
+**Date:** 2026-12-24
+**Branch:** `main` @ `687d225`, tagged and released as **v0.5.0** (plus the
 docs PR that adds this file)
 **Pick up here:** "Next steps" below.
 
 ## Where things stand
-- **v0.4.5 is released** by CI (workflow green):
-  - Published, not a draft; `latest.json` says 0.4.5; the signature was
-    verified against the app's key; the link downloads (206).
-  - The installer was unpacked: it has the Google client, the same one the
-    tested build had, and its build stamp says release e94e02c.
-- **Dev PC:** everything in 0.4.5 was tested on branch builds (2026-12-23),
-  a fresh install included. `scripts\sync-main.bat` is still to be run.
-- **HTPC:** still on an older version; update it to 0.4.5 in the app. It has
-  its own Google client ID and secret stored, and keeps using them. Low spec
-  is on. Its TV is 4K at 29.97 Hz without HDR (the Roku uses the HDMI port
-  that passes it), so test real HDR output on the dev PC.
-- **Google sign-in:** a "Desktop app" client, published, `drive.file` only.
-  Billing on the Cloud project is unlinked.
-- **GitHub:** `main`, `gh-pages` (the website; keep it), and
-  `v0.5.0/button-test` (a throwaway test for 0.5.0; delete it after the HTPC
-  run). Repository secrets: the two update signing ones, `DRIVE_CLIENT_ID`
-  and `DRIVE_CLIENT_SECRET`.
+- **v0.5.0 is released** by CI (workflow green, tests included):
+  - Published, not a draft; `latest.json` says 0.5.0; the link downloads
+    (206).
+  - The installer was unpacked: it has the pinned mpv (20261210, checked by
+    sha256) and the button script from main.
+- **HTPC:** on 0.5.0, updated in the app (2026-12-24). Low spec is on,
+  Exclusive fullscreen, HDR switching off. Its TV is 40 inch, 4K at 30 Hz
+  without HDR, 2 m away, Windows at 350%. Test real HDR output on the dev PC.
+- **Dev PC:** everything in 0.5.0 was tested on branch builds. The main
+  checkout is at `687d225`.
+- **GitHub:** `main` and `gh-pages` (the website; keep it). No open PRs
+  besides this one. The pre-release `mpv-builds` holds our copies of mpv; it
+  must never become "latest".
+- **Google sign-in:** unchanged since 0.4.5 (a "Desktop app" client from the
+  repository secrets, `drive.file` only).
 
-## What changed since v0.4.3 (and why)
-STATE.md has one entry per step. PLAN.md S20 (0.4.4) and S21 (0.4.5) have
-the as-built notes.
+## What changed since v0.4.5 (and why)
+STATE.md has one entry per step, PLAN.md S22 the as-built notes.
+- **Play next (#54):** a button from 88% of an episode, only on mouse
+  movement; a 10 s countdown at the credits, or over the last 12 s; "Still
+  watching?" after two in a row.
+- **One pinned mpv (#55, #56):** local builds and releases had different ones.
+  Now `app/mpv_pin.json` decides for every build, and GitHub runs the real
+  mpv.exe on every push. The new build (20261210) was compared on both PCs.
+- **Close button (#57):** an X at the top right, for people who don't use the
+  keyboard.
+- **#58:** Skip intro and Skip recap from the file's own chapters; the fades;
+  what an independent review of the new playback code found (a lost connection
+  counted as the end, among others); real episode numbers for shows that TMDB
+  numbers straight through; small leftovers from the old reviews.
 
-### v0.4.4 (PRs #46, #47)
-- Recommended for You per tab: Movies and Anime had one pick each.
-- Dolby Vision-only releases go last with Low spec on an SDR screen: they
-  can't use the fast path.
-- Sync: our own pushes aren't read back; two docs for one title on Drive are
-  merged (the user's Drive had two for The Odyssey); a push merges the other
-  PC's newer doc first instead of overwriting it.
-
-### v0.4.5 (PRs #48-#52)
-- **Moved up from 0.6.0:** tests on GitHub (#48) and main.js split by area
-  (#50). The build version in About and backend.log (#49) was the user's
-  idea, to tell test builds apart.
-- **Review before 0.5.0 (#51):** the user asked for a read of all the code
-  before moving on. What it found is listed in
-  docs/review-2026-12-23-v0.4.5.md.
-- **Drive sign-in without typing credentials (#51):** releases carry the
-  Google client from the repository secrets (`app/drive_client.py`); a
-  client stored on a PC wins; the sign-in uses PKCE.
-
-## Decisions for the next releases
-- **0.5.0, play next and skip intro:** unchanged (docs/plan-v0.4.0.md):
-  bundled mpv Lua buttons, auto-play on with a 10 s countdown, "Still
-  watching?" after 2 episodes, the Next button at the credits chapter or
-  90%, prefetch at 85%, HDR kept between HDR files, skip intro only when
-  the times are known (chapters, or AniSkip for anime).
-- **0.6.0, UI/UX improvements:** details to come from the user.
+## Decisions
+- **Skip intro uses the file's chapters only.** Online databases were
+  measured on the user's own episodes and turned down: about 60% covered,
+  often in disagreement, thin for new shows.
+- **No player embedded in the app.** A separate mpv window is fine; embedding
+  could undo the playback tuning.
+- **On hold until the user decides:** the Now Playing screen, the mini player,
+  and the Back button over the video that goes with it. Don't work on them.
+- **0.6.0 is UI/UX improvements, picked by the user.** Decided so far: 2 px
+  more on all text. The list to pick from is in
+  docs/review-2026-12-24-v0.5.0.md.
 - **Not planned:** more anime sources; preferring the same release group;
   season-pack downloads; refresh-rate switching; external subtitles.
 
@@ -61,7 +55,8 @@ the as-built notes.
 1. Runtime experiments first where possible: mpv's console (backtick),
    `i` / `I` for stats (page 1: drops; page 2: frame timings), Win+Alt+B
    for HDR, `scripts/hdr_check.py`. Low spec came out of this.
-2. Push a branch, with no PR yet. The user builds it with
+2. Push a branch, with no PR yet. The user builds it from his dev dashboard
+   (AGENTS.md, "The dev dashboard"), or with
    `C:\ai\repos\home-media\scripts\build-test.bat <branch>`.
    - Always run it from the main checkout.
    - It skips the unchanged backend and browser test steps; `set FORCE=1`
@@ -79,9 +74,11 @@ the as-built notes.
    footer. The user merges, pushes tags and runs `.bat` files.
 5. After each test run on the dev PC, read
    `%LOCALAPPDATA%\HomeMedia\logs\backend.log` through the connected
-   folder. On the HTPC, follow AGENTS.md, "Testing on the HTPC".
+   folder. For the HTPC, read `logs\backend.log` in the main checkout after
+   the user's Get HTPC logs, and check its times first.
 6. GitHub runs all the tests on every push (backend on Windows, about
-   4 minutes; browser on Linux). Wait for them before handing a branch over.
+   4 minutes; browser on Linux; the real mpv.exe on Windows). Wait for them
+   before handing a branch over.
 7. To test a fresh install without touching the real data, start the test
    build from a PowerShell window with `$env:LOCALAPPDATA` set to an empty
    folder, and delete that folder afterwards: it holds a working Drive
@@ -95,21 +92,25 @@ the as-built notes.
    agents), within reason.
 
 ## Next steps
-1. **The user:**
-   - Run `scripts\sync-main.bat` (parity with main, rebuild).
-   - Update the HTPC to 0.4.5.
-   - On the HTPC (review 2026-12-23 §1): an HDR title, then an SDR one
-     without closing mpv; and the button test for 0.5.0.
-2. **0.5.0** (above). The buttons passed on the dev PC in all three modes and
-   survived Low spec's renderer change. Put §2 (releases wait for the tests)
-   and §3 (a new install without a TMDB key) of the review in its first
-   branch.
-3. **Still open from before:**
-   - The HTTP 400 on a just-added torrent: read its body in backend.log
-     (not seen since 2026-12-09).
-   - The older reviews' remaining items.
+1. **The user:** says what goes into 0.6.0, and whether the Downloads
+   highlight bug (review 2026-12-24 §1) is fixed before it.
+2. **0.6.0** (above).
+3. **When it comes up:**
+   - Skip intro in a real episode: read the chapters in backend.log.
+   - The HTTP 400 on a just-added torrent: read its body in backend.log.
+4. The rest of docs/review-2026-12-24-v0.5.0.md, in its suggested order.
 
 ## Gotchas learned
+- **mpv says "eof" for a lost connection too.** `hm-ended` (home_media.lua)
+  tells where the file really was; never take "eof" alone for the end.
+- **After loadfile, mpv can still answer for the last file** (duration, eof).
+  `wait_loaded` waits for `file-loaded`.
+- **Files name their chapters in every way there is.** Read backend.log
+  ("skip intro: ...", "play next: ... the last ones") before changing a rule.
+- **Position 0 at the end of a session** can be the user: he seeks back
+  before closing a test, so it doesn't count as progress.
+- **Same version number, other build:** the installer offers "Add/Reinstall
+  components"; that's the right choice for a test build.
 - **HDR on an SDR screen is a GPU cost, not a sync problem:** read mpv's
   frame timings (stats page 2) before touching timing options. A new frame
   must fit in 1/fps; with display sync, the redraws per refresh count too.
@@ -163,13 +164,13 @@ the as-built notes.
 - **Website:** `gh-pages` branch, served at
   `https://marcpelve.github.io/home-media/` (`index.html`,
   `privacy.html`, `terms.html`). The privacy policy describes what the
-  app does with Drive data; update it if that changes (0.4.5 didn't).
+  app does with Drive data; update it if that changes (0.5.0 didn't).
 - **Scripts:** `scripts\build-test.bat`, `scripts\sync-main.bat`,
   `scripts\anime_survey.py`, `scripts\anime_source_probe.py`,
   `scripts\scrape_timing.py`, `scripts\measure.ps1`,
   `scripts\measure_home.py`, `scripts\hdr_check.py`.
-- **Tests:** 771 backend; 18 browser files (`desktop/tests/smoke_*.py`, all
+- **Tests:** 915 backend; 19 browser files (`desktop/tests/smoke_*.py`, all
   faked), run by `run_all.py`.
-- **Plan and results:** PLAN.md S20-S21, `docs/playback-smoothness.md`.
-- **Backlog:** `docs/review-2026-12-23-v0.4.5.md` first, then the older
+- **Plan and results:** PLAN.md S20-S22, `docs/playback-smoothness.md`.
+- **Backlog:** `docs/review-2026-12-24-v0.5.0.md` first, then the older
   `docs/review-*.md`.

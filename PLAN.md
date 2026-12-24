@@ -1064,7 +1064,9 @@ Tag v0.4.5 on e94e02c; PRs #48-#52. v0.4.4 (PRs #46-#47) is under S20.
   saved in Settings wins over it; with neither, Settings asks for one. The
   sign-in uses PKCE.
 
-## 22. v0.5.0 (in progress)
+## 22. v0.5.0 (released 2026-12-24)
+
+Tag v0.5.0 on 687d225; PRs #54-#59.
 
 ### Play next (2026-12-23)
 - **Pieces:** `app/play_next.py` (when, what, and the hand-over),
