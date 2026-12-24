@@ -4,6 +4,33 @@
 // Shared by the detail page's buttons and the context menus. A show's
 // watched state is a map {season: Set(episode)} of completed episodes.
 
+// The number of a season's first episode: 1, except for the few shows TMDB
+// numbers straight through (Naruto: S1E1-52, S2E53-104, ...). The same rule
+// as the backend's seasons.season_starts (backend/app/seasons.py says why and
+// what it allows for): change both.
+const COUNT_LAG = 2;
+function seasonStart(d, season) {
+  const seasons = (d.seasons || []).filter((s) => s.season_number > 0);
+  const before = (n) => seasons.reduce((sum, s) =>
+    sum + (s.season_number < n ? s.episode_count || 0 : 0), 0);
+  const last = d.last_episode_to_air || {};
+  const lastSeason = seasons.find((s) => s.season_number === last.season_number);
+  const count = (lastSeason && lastSeason.episode_count) || 0;
+  if (!count || !(season > 0)) return 1;
+  const earlier = before(last.season_number);
+  const runsOn = earlier > 0 && last.episode_number > count + COUNT_LAG
+    && last.episode_number > earlier && last.episode_number <= earlier + count + COUNT_LAG;
+  return runsOn ? before(season) + 1 : 1;
+}
+
+// TMDB's number for a season's episode (the backend's seasons.real_number):
+// only a number below the season's first changes. Before v0.5.0 the app
+// counted every season from 1, so a saved Naruto S3E1 is S3E105.
+function realEpisode(d, season, ep) {
+  const first = seasonStart(d, season);
+  return ep >= first ? ep : first + ep - 1;
+}
+
 // How many episodes of `season` have aired, from TMDB tv details: all of a
 // season before last_episode_to_air's season, up to that episode in its
 // season, none after. episode_count alone includes announced episodes.
@@ -13,8 +40,17 @@ function airedCount(d, season) {
   const last = d.last_episode_to_air;
   if (!last || last.season_number == null || last.episode_number == null) return count;
   if (season < last.season_number) return count;
-  if (season === last.season_number) return count ? Math.min(count, last.episode_number) : last.episode_number;
+  if (season === last.season_number) {
+    const aired = last.episode_number - seasonStart(d, season) + 1;
+    return count ? Math.min(count, aired) : aired;
+  }
   return 0;
+}
+
+// The numbers of the season's aired episodes.
+function airedEpisodes(d, season) {
+  const first = seasonStart(d, season);
+  return Array.from({ length: airedCount(d, season) }, (_, i) => first + i);
 }
 
 function airedSeasons(d) {
@@ -33,10 +69,8 @@ async function fetchWatchedMap(id) {
 function isEpWatched(wm, season, ep) { return !!(wm[season] && wm[season].has(ep)); }
 
 function seasonAllWatched(d, wm, season) {
-  const n = airedCount(d, season);
-  if (!n) return false;
-  for (let e = 1; e <= n; e++) if (!isEpWatched(wm, season, e)) return false;
-  return true;
+  const aired = airedEpisodes(d, season);
+  return aired.length > 0 && aired.every((e) => isEpWatched(wm, season, e));
 }
 
 function showAllWatched(d, wm) {
@@ -148,8 +182,7 @@ async function setEpisodesWatched(d, wm, season, episodes, watched) {
 // earlier watch dates are kept); unmarking clears every episode it has.
 async function setSeasonWatched(d, wm, season, watched) {
   if (watched) {
-    const eps = [];
-    for (let e = 1; e <= airedCount(d, season); e++) if (!isEpWatched(wm, season, e)) eps.push(e);
+    const eps = airedEpisodes(d, season).filter((e) => !isEpWatched(wm, season, e));
     await setEpisodesWatched(d, wm, season, eps, true);
   } else {
     await postWatch("/watch/uncomplete", { title_id: d.id, type: "tv", season, whole_season: true });

@@ -53,6 +53,7 @@ async function openDetail(id, type, season, episode, autoplay, pick) {
 //   episodes(n)        the season's episodes: {e, s_tmdb, e_tmdb, name, ...}
 //   toTmdb(n, e)       shown -> TMDB {season, episode} (what the API uses)
 //   toDisplay(s, e)    TMDB -> shown {season, episode}, or null
+//   first(n)           the number of the season's first episode, as shown
 //   aired(n), all(n)   the season's shown episode numbers (aired / all)
 function seasonView(d) {
   const last = d.last_episode_to_air;
@@ -74,12 +75,14 @@ function seasonView(d) {
         return x ? { season: x.s_tmdb, episode: x.e_tmdb } : { season: n, episode: e };
       },
       toDisplay: (s, e) => {
+        const real = realEpisode(d, s, e);
         for (const se of seasons) {
-          const x = se.episodes.find((ep) => ep.s_tmdb === s && ep.e_tmdb === e);
+          const x = se.episodes.find((ep) => ep.s_tmdb === s && ep.e_tmdb === real);
           if (x) return { season: se.n, episode: x.e };
         }
         return null;
       },
+      first: () => 1,
       aired: (n) => epsOf(n).filter((ep) => airedTmdb(ep.s_tmdb, ep.e_tmdb)).map((ep) => ep.e),
       all: (n) => epsOf(n).map((ep) => ep.e),
     };
@@ -99,9 +102,10 @@ function seasonView(d) {
                         overview: ep.overview, still_path: ep.still_path, air_date: ep.air_date }));
     },
     toTmdb: (n, e) => ({ season: n, episode: e }),
-    toDisplay: (s, e) => (seasons.some((x) => x.n === s) ? { season: s, episode: e } : null),
-    aired: (n) => Array.from({ length: airedCount(d, n) }, (_, i) => i + 1),
-    all: (n) => Array.from({ length: airedCount(d, n) }, (_, i) => i + 1),
+    toDisplay: (s, e) => (seasons.some((x) => x.n === s) ? { season: s, episode: realEpisode(d, s, e) } : null),
+    first: (n) => seasonStart(d, n),
+    aired: (n) => airedEpisodes(d, n),
+    all: (n) => airedEpisodes(d, n),
   };
 }
 
@@ -380,7 +384,7 @@ function renderDetail(d, currentEp, autoplay, pick) {
       const s = curSeason;
       const watched = watchedShown(s, n);
       const upTo = [];
-      for (let e = 1; e <= n; e++) if (!watchedShown(s, e)) upTo.push(e);
+      for (let e = view.first(s); e <= n; e++) if (!watchedShown(s, e)) upTo.push(e);
       const seasonDone = seasonDoneShown(s);
       return [
         { label: `Play E${n}`, action: () => { setEp(n); startPlayback(d, btn, seasonSel, episodeSel); } },
@@ -557,9 +561,10 @@ function renderDetail(d, currentEp, autoplay, pick) {
         card.addEventListener("mouseleave", () => clearTimeout(card._hoverTimer));
         grid.appendChild(card);
       }
-      // Default to the user's current episode if it's in this season, else E1.
+      // Default to the user's current episode if it's in this season, else
+      // its first.
       const cur = shownCurrent && shownCurrent.season === season ? shownCurrent.episode : null;
-      setEp(cur && cur >= 1 ? cur : 1);
+      setEp(cur && cur >= 1 ? cur : view.first(season));
       paintAllEpisodes();
       focusCurrentCard();
     };
