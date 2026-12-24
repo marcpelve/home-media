@@ -9,6 +9,7 @@ import json
 import re
 import threading
 import time
+from concurrent.futures import wait
 from pathlib import Path
 
 import pytest
@@ -91,10 +92,12 @@ class Env:
     """An episode playing, with the next one found by plan and prepare."""
 
     def __init__(self, tmp_path, loop, plan=NEXT, prepare=LINK, autoplay=True, hdr=None):
+        self.others = set(threading.enumerate())  # a test before may have left some
         self.db = str(tmp_path / "t.db")
         init_db(self.db)
         self.mpv, self.played, self.prepares, self.loop = Mpv(), [], 0, loop
         self.autoplay, self.prepare, self.play_error = autoplay, prepare, None
+        self.found = threading.Event()  # ends a lookup that hangs (prepare=None)
 
         async def do_plan(session):
             return plan
@@ -104,7 +107,9 @@ class Env:
             if isinstance(self.prepare, Exception):
                 raise self.prepare
             if self.prepare is None:
-                await asyncio.sleep(30)
+                while not self.found.is_set():
+                    await asyncio.sleep(0.01)
+                return LINK
             return self.prepare
 
         def play(nxt, prepared, cancelled):
@@ -129,7 +134,19 @@ class Env:
             if self.w._session is not None:
                 self.w._tick(self.w._session)
         if settle:
-            time.sleep(0.05)  # the loop's thread does the lookups
+            self.settle()
+
+    def settle(self):
+        """Until the other threads have done what the last tick asked for: the
+        lookups, and starting the next episode. A lookup that is meant to
+        hang (prepare=None) is left alone."""
+        hangs = self.prepare is None and not self.found.is_set()
+        run = self.nxt._run
+        if run is not None:
+            wait([f for f in (run.planning, None if hangs else run.preparing) if f], 10)
+        for t in set(threading.enumerate()) - self.others:
+            if t.name == "play-next" and not hangs:
+                t.join(10)
 
     def ended_at(self, tp):
         """mpv says the file is over, and home_media.lua where it was."""
@@ -148,7 +165,7 @@ class Env:
         while len(self.played) < n and time.monotonic() < end:
             time.sleep(0.02)
         assert len(self.played) == n
-        time.sleep(0.05)
+        self.settle()
 
     def row(self, s=EP):
         return watch.get_progress(self.db, s.title_id, s.season, s.episode, "tv")
@@ -262,6 +279,7 @@ def test_the_file_ending_first_also_moves_on(tmp_path, loop):
     env.to_the_end()
     env.tick(None, idle=True)
     env.wait_played()
+    assert env.played == [(NEXT, LINK)] and env.row()["completed"] == 1
 
 
 def test_still_watching_after_two_that_nobody_touched(tmp_path, loop):
@@ -364,6 +382,8 @@ def test_stop_while_the_next_one_is_on_its_way(tmp_path, loop):
     assert st["playing"] and not st["ended"] and env.nxt.info()["next"]["starting"]
     env.nxt.cancel()
     env.w.end()
+    env.found.set()  # too late: it mustn't play now
+    env.settle()
     assert not env.w.state()["playing"] and env.played == []
 
 
@@ -421,7 +441,7 @@ def test_stop_in_the_moment_of_the_hand_over(tmp_path, loop):
     env.nxt.cancel()
     env.tick(2699, answer=("next", "countdown"), settle=False)
     env.w.end()
-    time.sleep(0.4)
+    env.settle()
     assert seen in ([], [True]) and not env.w.state()["playing"]
 
 

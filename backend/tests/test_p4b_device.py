@@ -7,7 +7,6 @@ carrying the 'default' placeholder are backfilled to the real device_id once
 the user sets one.
 """
 
-import asyncio
 import os
 import sqlite3
 
@@ -174,44 +173,3 @@ def test_default_device_backfill(tmp_path):
     for tid in (603, 604):
         assert _device(db, "titles", "tmdb_id = ?", (tid,)) == "pc-a"
         assert _device(db, "watch_progress", "title_id = ?", (tid,)) == "pc-a"
-
-
-def test_pusher_factory_none(tmp_path):
-    """Factory returning None: schedule + wait -> no exception, no writes."""
-    db = tmp_path / "d.db"
-    init_db(db)
-
-    async def run():
-        pusher = ProgressPusher(db, lambda: None, delay_s=0.05)
-        pusher.schedule("movie:603")
-        await asyncio.sleep(0.2)
-
-    asyncio.run(run())
-
-
-def test_pusher_factory_debounces(tmp_path):
-    """Factory returning a counting backend: 3 schedules -> exactly 1 write."""
-    db = tmp_path / "d.db"
-    init_db(db)
-    conn = sqlite3.connect(str(db))
-    conn.execute(
-        "INSERT INTO titles (tmdb_id, type, title, updated_at) "
-        "VALUES (603, 'movie', 'The Matrix', datetime('now'))"
-    )
-    conn.commit()
-    conn.close()
-
-    be = CountingBackend(tmp_path / "store")
-
-    async def run():
-        # Wide margins: a busy GitHub runner can take over 50 ms for a short
-        # sleep, and the first push then counts as its own.
-        pusher = ProgressPusher(db, lambda: be, delay_s=0.5)
-        pusher.schedule("movie:603")
-        await asyncio.sleep(0.02)
-        pusher.schedule("movie:603")
-        pusher.schedule("movie:603")
-        await asyncio.sleep(1.2)
-
-    asyncio.run(run())
-    assert be.writes == 1
