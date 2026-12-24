@@ -22,6 +22,8 @@ import sys
 
 from playwright.sync_api import sync_playwright
 
+from hm_fakes import settle, wait_until
+
 FRONTEND = os.environ.get("HM_FRONTEND", "http://127.0.0.1:5173/index.html")
 results = []
 
@@ -98,6 +100,7 @@ def open_page(browser, fake):
     page.add_init_script(TAURI_STUB)
     page.route("http://127.0.0.1:8790/**", fake.route)
     page.route("https://image.tmdb.org/**", lambda r: r.abort())
+    page.clock.install()
     page.goto(FRONTEND)
     return page
 
@@ -113,20 +116,24 @@ def main():
         # Pull with changes.
         fake = Fake(changed=2)
         page = open_page(browser, fake)
-        page.wait_for_selector("#app .row", timeout=5000)
+        page.wait_for_selector("#app .row")
         check("rows drawn while status checks are unanswered",
               fake.hold_status and "Popular" in row_titles(page), str(row_titles(page)))
         check("no missing-key note yet", page.locator(".svc-note").count() == 0)
         fake.release()
-        page.wait_for_selector(".svc-note", timeout=5000)
+        page.wait_for_selector(".svc-note")
         check("missing-key note added after the status answers", True)
+        # The page asks once a second whether the pull is done.
+        for n in (1, 2):
+            page.clock.run_for(1000)
+            wait_until(page, lambda: fake.startup_polls >= n)
         page.wait_for_function(
-            "[...document.querySelectorAll('#app .row h2')].some(h => h.textContent === 'Continue Watching')",
-            timeout=8000)
+            "[...document.querySelectorAll('#app .row h2')].some(h => h.textContent === 'Continue Watching')")
         titles = row_titles(page)
         check("pulled progress adds Continue Watching at the top",
               titles[:1] == ["Continue Watching"], str(titles))
-        page.wait_for_timeout(300)
+        wait_until(page, lambda: fake.count("POST", "/startup-timing"))
+        settle(page)
         timings = [json.loads(c[2]) for c in fake.calls
                    if c[0] == "POST" and c[1] == "/startup-timing"]
         check("one startup timing report", len(timings) == 1, str(timings))
@@ -139,9 +146,12 @@ def main():
         # Pull without changes: no second /watch.
         fake = Fake(changed=0)
         page = open_page(browser, fake)
-        page.wait_for_selector("#app .row", timeout=5000)
+        page.wait_for_selector("#app .row")
         fake.release()
-        page.wait_for_timeout(3000)
+        # Two asks and the pull is done; then it has no reason to ask again.
+        for _ in range(4):
+            page.clock.run_for(1000)
+            settle(page)
         check("pull finished", fake.startup_polls == 2, str(fake.startup_polls))
         check("no refresh when nothing changed", fake.count("GET", "/watch") == 1,
               str(fake.count("GET", "/watch")))

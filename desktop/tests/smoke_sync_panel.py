@@ -25,6 +25,8 @@ import sys
 
 from playwright.sync_api import sync_playwright
 
+from hm_fakes import settle, wait_for_home
+
 FRONTEND = os.environ.get("HM_FRONTEND", "http://127.0.0.1:5173/index.html")
 results = []
 
@@ -83,9 +85,7 @@ def open_accounts(browser, sync_answer, before, after, settings=None):
 
     page.route("http://127.0.0.1:8790/**", route)
     page.goto(FRONTEND)
-    page.wait_for_selector("#power")
-    page.wait_for_function("typeof boot === 'function'")
-    page.wait_for_timeout(300)
+    wait_for_home(page)
     page.keyboard.press("s")
     page.wait_for_selector(".settings .set-rail")
     page.keyboard.press("ArrowDown")
@@ -104,7 +104,7 @@ def press_sync_now(page):
     page.wait_for_function(
         "() => { const m = document.getElementById('sync-now-msg');"
         " return m && m.textContent && !m.textContent.startsWith('Syncing'); }")
-    page.wait_for_timeout(100)
+    settle(page)
 
 
 def main():

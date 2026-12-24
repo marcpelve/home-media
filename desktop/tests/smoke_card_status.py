@@ -25,6 +25,8 @@ import sys
 
 from playwright.sync_api import sync_playwright
 
+from hm_fakes import settle
+
 FRONTEND = os.environ.get("HM_FRONTEND", "http://127.0.0.1:5173/index.html")
 results = []
 
@@ -118,6 +120,13 @@ def card_state(page):
         }))""")
 
 
+def let_decorate(page):
+    """Let the page ask about its cards again if it's going to: it does 30 ms
+    after a change, and drawing the bars is a change too."""
+    page.clock.run_for(100)
+    settle(page)
+
+
 def main():
     with sync_playwright() as p:
         browser = p.chromium.launch()
@@ -126,9 +135,10 @@ def main():
         page.add_init_script(TAURI_STUB)
         page.route("http://127.0.0.1:8790/**", fake.route)
         page.route("https://image.tmdb.org/**", lambda r: r.abort())
+        page.clock.install()
         page.goto(FRONTEND)
-        page.wait_for_selector("#app .row .card-progress", timeout=5000)
-        page.wait_for_timeout(200)
+        page.wait_for_selector("#app .row .card-progress")
+        let_decorate(page)
 
         st = card_state(page)
         check("movie in progress: quarter bar, no check",
@@ -155,8 +165,8 @@ def main():
         page.evaluate("progressChanged()")
         page.wait_for_function(
             """() => [...document.querySelectorAll('#app .card')].some(c => c._item
-                && c._item.type === 'movie' && c._item.id === 79744 && c.querySelector('.card-check'))""",
-            timeout=5000)
+                && c._item.type === 'movie' && c._item.id === 79744 && c.querySelector('.card-check'))""")
+        let_decorate(page)
         st = card_state(page)
         check("finished movie gets its check in place",
               st.get("movie:79744") == {"bar": "100%", "check": True}, st.get("movie:79744"))
@@ -167,7 +177,8 @@ def main():
 
         # Search results are cards too.
         page.evaluate("navPush('search', {query: 'x'})")
-        page.wait_for_selector("#app .grid .card .card-check", timeout=5000)
+        page.wait_for_selector("#app .grid .card .card-check")
+        let_decorate(page)
         st = card_state(page)
         check("search results decorated",
               st.get("tv:8", {}).get("bar") is not None
@@ -177,8 +188,8 @@ def main():
 
         # Library cards.
         page.evaluate("navPush('library', {})")
-        page.wait_for_selector("#app .grid .card .card-progress", timeout=5000)
-        page.wait_for_timeout(100)
+        page.wait_for_selector("#app .grid .card .card-progress")
+        let_decorate(page)
         st = card_state(page)
         check("library show card has its bar",
               st.get("tv:79744") == {"bar": "50%", "check": False}, st.get("tv:79744"))
@@ -189,7 +200,7 @@ def main():
 
         # Library title page: a bar per episode with progress.
         page.evaluate("navPush('librarytitle', {id: 79744, type: 'tv'})")
-        page.wait_for_selector("#app .ep-row", timeout=5000)
+        page.wait_for_selector("#app .ep-row")
         bars = page.evaluate("""() => [...document.querySelectorAll('#app .ep-row')]
             .map(r => { const i = r.querySelector('.lib-ep-progress > i');
                         return i ? i.style.width : null; })""")

@@ -23,6 +23,8 @@ import sys
 
 from playwright.sync_api import sync_playwright
 
+from hm_fakes import freeze, settle, wait_for_home, wait_until
+
 FRONTEND = os.environ.get("HM_FRONTEND", "http://127.0.0.1:5173/index.html")
 results = []
 
@@ -82,12 +84,9 @@ def new_page(browser, calls):
         return r.fulfill(json={})
 
     page.route("http://127.0.0.1:8790/**", route)
+    page.clock.install()
     page.goto(FRONTEND)
-    page.wait_for_function("typeof boot === 'function'")
-    # Wait for boot() to render Home: navigating before that lets boot's
-    # renderHome replace the screen the test opened (a rare timeout).
-    page.wait_for_selector("#app .cat-tabs")
-    page.wait_for_timeout(200)
+    wait_for_home(page)
     return page
 
 
@@ -110,9 +109,16 @@ def main():
         name = page.text_content(".dl-item-failed .dl-name") or ""
         check("failed row named by its file", name.strip() == "Show S02E05.mkv", name)
         # The list refreshes every 3 s: still one Clear all after two refreshes.
-        page.wait_for_timeout(6500)
+        asked = lambda: sum(1 for c in calls if c[:2] == ("GET", "/downloads"))
+        freeze(page)
+        settle(page)
+        before = asked()
+        for _ in range(2):
+            page.clock.run_for(3000)
+            settle(page)
+        refreshes = asked() - before  # the top bar's badge may ask once too
         n_clear = page.locator(".dl-failed-header .dl-clear-all").count()
-        check("one Clear all after refreshes", n_clear == 1, n_clear)
+        check("one Clear all after refreshes", refreshes >= 2 and n_clear == 1, (refreshes, n_clear))
         page.close()
 
         # Starting a download sends the season.
@@ -137,7 +143,8 @@ def main():
         check("library labels S1 E3", labels[:1] == ["S1 E3"], str(labels))
         check("unknown season labelled Episode 4", labels[1:2] == ["Episode 4"], str(labels))
         page.locator(".ep-trash").first.click()
-        page.wait_for_timeout(300)
+        wait_until(page, lambda: any(c[0] == "DELETE" for c in calls))
+        settle(page)
         dels = [c[1] for c in calls if c[0] == "DELETE"]
         check("remove deletes by season and episode",
               dels == ["/library/7/seasons/1/episodes/3"], str(dels))
