@@ -80,9 +80,15 @@ Playback design and the Kodi comparison: docs/playback-smoothness.md.
 - Python 3.14 on this box (the plan said 3.11); CI builds with 3.12. Both
   work for our stack. Venv lives at backend/.venv.
 - Create venv:   py -3.14 -m venv backend/.venv
-- Install deps:  backend/.venv/Scripts/pip install -r backend/requirements.txt
+- Install deps:  backend/.venv/Scripts/pip install -r backend/requirements.txt -r backend/requirements-dev.txt
 - Run backend:   from backend/ ->  .venv/Scripts/python -m uvicorn app.main:app --host 127.0.0.1 --port 8790
 - Run tests:     backend/.venv/Scripts/python -m pytest backend/tests -q
+  The whole folder runs in up to 8 processes (pytest-xdist, set in
+  tests/conftest.py); one file runs in one. `-n 0`: always one.
+- Writing tests: they run next to each other on a busy PC. Wait for the thing
+  itself (an event, a row, a response), with a generous limit, never for a
+  fixed time. To show that something does NOT happen, let whatever would
+  cause it finish first. Break the code once to see the new test fail.
 
 ## Building & testing the packaged app
 - Releases come from CI only (tag push). Never upload a local build to a

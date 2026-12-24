@@ -1123,6 +1123,19 @@ Full design: PLAN.md. This file tracks multi-session progress.
   2 s. No warnings in its log. Silo S1E2 on the dev PC had no chapters
   either, so Skip intro still waits for a file that names its intro; the user
   will report when he finds one.
+- (2026-12-24) Downloads: the highlight stays on its button (review
+  2026-12-24 §1, branch v0.5.1/round-1). The page kept rebuilding its cards
+  every 3 s; now a card stays and only its text changes. When the highlighted
+  card goes away, nothing is highlighted until an arrow key: every button
+  there stops or deletes something. Late answers no longer undo a newer state.
+- (2026-12-24) The tests, audited for speed (the user's wish, left over from
+  the refactor). Backend: 300 s to 31 s on GitHub's Windows machine. Nearly
+  all of it was starting the app for each test: the certificate list, 0.15 s
+  for each of its clients, and SQLite waiting for the disk after every
+  statement. Then several processes, and waiting for events instead of fixed
+  times. Two duplicates removed; three tests that checked too little fixed
+  (one never tested what its name said: a Stop during the lookup). Each
+  changed test was seen failing on broken code.
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 
