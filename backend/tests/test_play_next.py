@@ -31,18 +31,18 @@ LINK = Prepared("https://cdn/e4.mkv", {"quality": "1080p", "size": 3.1, "provide
 # --- When -------------------------------------------------------------------
 
 @pytest.mark.parametrize("chapters,duration,want", [
-    # No chapters, or none that say: the button from 85%, a countdown at the end.
-    ([], 2700, (2295, 2688)),
-    ([{"title": "Chapter 7", "time": 2600}], 2700, (2295, 2688)),
-    ([{"title": "Part 2", "time": 1200}, {"title": "End Credits", "time": 2580}], 2700, (2295, 2580)),
-    ([{"title": "Credits", "time": 2580}], 2700, (2295, 2580)),
+    # No chapters, or none that say: the button from 88%, a countdown at the end.
+    ([], 2700, (2376, 2688)),
+    ([{"title": "Chapter 7", "time": 2600}], 2700, (2376, 2688)),
+    ([{"title": "Part 2", "time": 1200}, {"title": "End Credits", "time": 2580}], 2700, (2376, 2580)),
+    ([{"title": "Credits", "time": 2580}], 2700, (2376, 2580)),
     ([{"title": "Credits", "time": 2200}], 2700, (2200, 2200)),
     # An opening's credits, and a word that only contains "ed".
-    ([{"title": "Opening Credits", "time": 60}, {"title": "Wedding", "time": 2000}], 2700, (2295, 2688)),
+    ([{"title": "Opening Credits", "time": 60}, {"title": "Wedding", "time": 2000}], 2700, (2376, 2688)),
     # Anime: a preview after the ending is skipped, a scene isn't.
-    ([{"title": "ED", "time": 1290}, {"title": "Preview", "time": 1380}], 1420, (1207, 1290)),
-    ([{"title": "ED", "time": 1240}, {"title": "Part C", "time": 1330}], 1420, (1207, 1408)),
-    ([{"title": "ED", "time": 1290}, {"title": "End", "time": 1410}], 1420, (1207, 1290)),
+    ([{"title": "ED", "time": 1290}, {"title": "Preview", "time": 1380}], 1420, (1249.6, 1290)),
+    ([{"title": "ED", "time": 1240}, {"title": "Part C", "time": 1330}], 1420, (1249.6, 1408)),
+    ([{"title": "ED", "time": 1290}, {"title": "End", "time": 1410}], 1420, (1249.6, 1290)),
 ])
 def test_when_to_offer(chapters, duration, want):
     assert offer_times(chapters, duration) == pytest.approx(want)
@@ -157,7 +157,9 @@ def test_mouse_button_then_countdown_then_the_next_episode(tmp_path, loop):
     env.tick(2170)
     env.tick(2200)
     assert env.prepares == 1 and env.mpv.button() is None
-    env.tick(2300)  # 85%
+    env.tick(2370)
+    assert env.mpv.button() is None
+    env.tick(2380)  # 88%
     button = env.mpv.button()
     assert button["caption"] == "Next: S2 E4" and env.mpv.offers() == []
     assert env.w._wait_s() == 0.25  # a press is answered at once

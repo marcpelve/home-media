@@ -1075,7 +1075,7 @@ Tag v0.4.5 on e94e02c; PRs #48-#52. v0.4.4 (PRs #46-#47) is under S20.
   countdown, Still watching?), `hm-button <json>` and `hm-button-off` (the
   mouse button) in; `hm-choice <id> next|dismiss key|mouse|countdown` out, as
   a client-message event. The watcher polls every 0.25 s while either is on.
-- **The mouse button:** from 85% to the end, only while the mouse moves (gone
+- **The mouse button:** from 88% to the end, only while the mouse moves (gone
   1 s after it stops, 3 s with the pointer on it), also after Cancel and after
   seeking back. It never comes up by itself: that early it could disturb the
   episode. Clicks are taken only on a button, so mpv's seek bar keeps working.

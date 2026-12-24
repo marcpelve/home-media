@@ -174,7 +174,7 @@ always open the list, or, when the top source fails, try the next ones (up
 to 3) instead of opening the list. Source lists are kept for 30 minutes per
 episode; **Refresh** in the list searches again.
 
-**Next episode** (since 0.5.0): from 85% of an episode, moving the mouse
+**Next episode** (since 0.5.0): from 88% of an episode, moving the mouse
 over the video brings up a **Play next** button; it goes again when the mouse
 stops. A 10-second countdown to the next episode starts at the credits when
 the file marks them, and otherwise over the last seconds. **Enter** or a

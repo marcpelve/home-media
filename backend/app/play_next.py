@@ -44,7 +44,7 @@ from app.mpv import MpvError
 log = logging.getLogger("app.play")
 
 PREPARE_AT = 0.80
-BUTTON_AT = 0.85
+BUTTON_AT = 0.88
 # Ready at least this long before the button is due.
 PREPARE_LEAD_S = 60.0
 COUNTDOWN_S = 10

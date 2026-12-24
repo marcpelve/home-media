@@ -1033,8 +1033,12 @@ Full design: PLAN.md. This file tracks multi-session progress.
   Worked: the countdown and a quick start, Cancel, Still watching? after two,
   HDR kept from episode to episode and off afterwards, the setting. Fixed from
   testing: the Play next button showed once for 15 s and never again; now it
-  comes up on mouse movement from 85% to the end. It also took every left
-  click while it was up, the seek bar's too.
+  comes up on mouse movement to the end of the episode. It also took every
+  left click while it was up, the seek bar's too. Tested again: all fixed.
+  The button now starts at 88% (85% was too early).
+- (2026-12-24) Decided: files that don't mark their credits keep the mouse
+  button and the countdown over the last 12 s. No guessing the credits from
+  the show's other episodes; the button is there for exactly this.
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 
