@@ -38,11 +38,12 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: backend/requirements.txt
+          cache-dependency-path: backend/requirements*.txt
       - name: Install
-        run: python -m pip install -r requirements.txt pytest
+        run: python -m pip install -r requirements.txt -r requirements-dev.txt
       - name: Test
-        run: python -m pytest tests -q -p no:cacheprovider
+        # The slowest ones are listed, so a test that starts to wait shows up.
+        run: python -m pytest tests -q -p no:cacheprovider --durations=15
 
   # The tests above fake mpv. This starts the pinned mpv.exe itself, so a new
   # one that drops an option or breaks play next's buttons can't slip in.

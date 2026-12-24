@@ -98,6 +98,8 @@ if "%BACKEND_SAME%"=="1" (
   echo SKIPPED: backend\ is the same as the staged one; its tests passed then.
 ) else (
   cd /d "%WT%\backend" || exit /b 1
+  rem Once per PC: the tests then use several cores. Without it they still run.
+  "%PY%" -c "import xdist" > nul 2>&1 || "%PY%" -m pip install -q pytest-xdist
   "%PY%" -m pytest tests -q -p no:cacheprovider || exit /b 1
 )
 

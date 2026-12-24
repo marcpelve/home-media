@@ -1,0 +1,4 @@
+# For the backend tests, on top of requirements.txt. Never in the app.
+pytest
+# Runs them in several processes (tests/conftest.py decides how many).
+pytest-xdist

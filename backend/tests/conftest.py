@@ -6,10 +6,52 @@ real. Every test gets an app whose switcher has no display API; the HDR
 policy and structs are tested directly in test_hdr.py.
 
 Nor may it use this checkout's own data, keys or Drive sign-in (_own_data).
+
+Most tests start the app, so what starting costs is paid hundreds of times.
+_fast_start takes out two parts of it that no test is about.
+
+A run of the whole folder uses several processes when pytest-xdist is there
+(requirements-dev.txt); without it, one. `-n 0` always uses one.
 """
 import dataclasses
+import functools
+import os
+import sqlite3
 
+import httpx
 import pytest
+
+
+@pytest.hookimpl(tryfirst=True)  # before xdist reads the option
+def pytest_cmdline_main(config):
+    opt = config.option
+    if (config.pluginmanager.hasplugin("xdist") and opt.numprocesses is None
+            and not hasattr(config, "workerinput")  # this is one of the processes
+            and not opt.usepdb and all(os.path.isdir(a) for a in config.args)):
+        # One per core, but each has to import the app first: with more than
+        # 8, starting them takes longer than they save.
+        opt.numprocesses = min(8, os.cpu_count() or 1)
+        opt.dist = "worksteal"
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _fast_start():
+    """Certificates: every httpx client reads the whole list again, and the
+    app has several. No test makes a real TLS connection, so one is enough.
+    Databases: SQLite waits for the disk after every write, for a power cut.
+    A test's database is thrown away."""
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(httpx._transports.default, "create_ssl_context",
+                   functools.lru_cache(httpx._transports.default.create_ssl_context))
+        connect = sqlite3.connect
+
+        def quick(*args, **kwargs):
+            conn = connect(*args, **kwargs)
+            conn.execute("PRAGMA synchronous=OFF")
+            return conn
+
+        mp.setattr(sqlite3, "connect", quick)
+        yield
 
 
 @pytest.fixture(autouse=True)
