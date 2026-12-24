@@ -35,11 +35,6 @@ async function apiPlay(body) {
   throw new Error((said && said.detail) || `${res.status} ${res.statusText}`);
 }
 
-console.log("[DEBUG] __TAURI__:", typeof window.__TAURI__);
-console.log("[DEBUG] __TAURI_INTERNALS__:", typeof window.__TAURI_INTERNALS__);
-console.log("[DEBUG] __TAURI_INTERNALS__.invoke:", typeof window.__TAURI_INTERNALS__?.invoke);
-console.log("[DEBUG] __TAURI_INTERNALS__ keys:", window.__TAURI_INTERNALS__ ? Object.keys(window.__TAURI_INTERNALS__) : "n/a");
-
 function el(tag, cls, text) {
   const n = document.createElement(tag);
   if (cls) n.className = cls;
@@ -56,8 +51,7 @@ function tauriInvoke(cmd, args) {
 function openExternal(url) {
   const p = tauriInvoke("open_url", { url });
   if (p) {
-    p.then(() => console.log("[openExternal] success:", url))
-     .catch(err => console.error("[openExternal] FAILED:", err));
+    p.catch(err => console.error("[openExternal] FAILED:", err));
   } else {
     window.open(url, "_blank");
   }

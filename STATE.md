@@ -1067,6 +1067,15 @@ Full design: PLAN.md. This file tracks multi-session progress.
   3 s for 48%. It also needs a TMDB-to-MyAnimeList table (Fribb/anime-lists,
   by TVDB season). TheIntroDB, IntroDB and SkipDB are free for other shows,
   and contradict each other too.
+- (2026-12-24) Small leftovers from the old reviews (branch
+  v0.5.0/small-fixes): TMDB images are fetched without our token, saved whole
+  or not at all, only into the poster folder, and a failed refresh keeps the
+  old one; a show card's menu works without TMDB (only Mark show watched is
+  greyed out); two saves of one title at once can't make two progress rows;
+  "pending" counts titles the last full sync couldn't push; the shell's
+  open_url opens only web pages and folders; dead code removed.
+- (2026-12-24) "Drive's HTTP clients are never closed" (review 2026-11-28
+  §3.7): measured, not a leak; Python frees them.
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 

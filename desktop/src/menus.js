@@ -234,18 +234,23 @@ async function posterMenuItems(item, inContinue) {
       },
     );
   } else {
-    const [d, wm] = await Promise.all([titleDetails(item.id, "tv"), fetchWatchedMap(item.id)]);
+    // Only the watched item needs TMDB: without it (offline, no key yet) the
+    // rest of the menu still works.
+    const [d, wm] = await Promise.all([
+      titleDetails(item.id, "tv").catch((e) => { console.warn("[menu] no TMDB details:", e); return null; }),
+      fetchWatchedMap(item.id),
+    ]);
     if (inContinue && item.season != null && item.episode != null) {
       const se = { season: item.display_season ?? item.season, episode: item.display_episode ?? item.episode };
       items.push({ label: `Play S${se.season} E${se.episode}`, action: () => open(true) }, choose, download);
     }
-    const done = showAllWatched(d, wm);
+    const done = !!d && showAllWatched(d, wm);
     items.push(
       { label: "Open details", action: () => open(false) },
       { separator: true },
       {
         label: done ? "Unmark show watched" : "Mark show watched",
-        disabled: !airedSeasons(d).length,
+        disabled: !d || !airedSeasons(d).length,
         action: async () => { await setShowWatched(d, wm, !done); await refreshContinueWatching(); },
       },
     );

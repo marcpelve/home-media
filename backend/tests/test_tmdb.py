@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from pathlib import Path
@@ -734,3 +735,117 @@ def test_anime_endpoint_survives_one_failed_row(tmp_path: Path):
     assert data["airing"] == [{"id": 209867, "name": "Frieren: Beyond Journey's End"}]
     assert data["popular"]["movie"] == [{"id": 372058, "title": "Your Name."}]
     assert data["new"]["tv"] == [{"id": 209867, "name": "Frieren: Beyond Journey's End"}]
+
+
+# ---------------------------------------------------------------------------
+# Posters, backdrops and stills (review 2026-11-28 §3.7 and §4)
+# ---------------------------------------------------------------------------
+
+def _image_app(tmp_path: Path, answer):
+    """An app whose image server answers with answer(request)."""
+    db_path = tmp_path / "images.db"
+    init_db(db_path)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "image.tmdb.org":
+            return answer(request)
+        return httpx.Response(200, json={"id": 55, "title": "Some Movie", "imdb_id": "tt55",
+                                         "poster_path": "/p.jpg", "backdrop_path": "/b.jpg"})
+
+    http_client = httpx.AsyncClient(
+        base_url="https://api.themoviedb.org/3",
+        # As TmdbClient's own client: sent with every request by default.
+        headers={"Authorization": f"Bearer {MOCK_TOKEN}"},
+        transport=httpx.MockTransport(handler))
+    app = FastAPI()
+    app.state.tmdb_client = TmdbClient(token=MOCK_TOKEN, db_path=db_path,
+                                       poster_dir=tmp_path / "posters", client=http_client)
+    app.include_router(tmdb_router)
+    return app
+
+
+IMAGE_URLS = ["/tmdb/poster/55?type=movie", "/tmdb/backdrop/55?type=movie",
+              "/tmdb/image?path=/still.jpg&key=55-s1e1"]
+
+
+@pytest.mark.parametrize("url", IMAGE_URLS)
+def test_image_requests_carry_no_token(tmp_path: Path, url: str):
+    seen: list[httpx.Request] = []
+
+    def answer(request):
+        seen.append(request)
+        return httpx.Response(200, content=b"jpeg")
+
+    with TestClient(_image_app(tmp_path, answer)) as tc:
+        assert tc.get(url).content == b"jpeg"
+    assert len(seen) == 1
+    assert "authorization" not in seen[0].headers
+
+
+@pytest.mark.parametrize("url", IMAGE_URLS)
+@pytest.mark.parametrize("failure", ["offline", "404"])
+def test_image_that_cant_be_fetched(tmp_path: Path, url: str, failure: str):
+    """Never saved: a plain 404 (it was an exception, so a 500 and a
+    traceback in backend.log per poster). Saved but due for a refresh: the
+    saved copy, as with TMDB's other answers."""
+    import os
+
+    state = {"up": False}
+
+    def answer(request):
+        if state["up"]:
+            return httpx.Response(200, content=b"jpeg")
+        if failure == "offline":
+            raise httpx.ConnectError("offline", request=request)
+        return httpx.Response(404)
+
+    with TestClient(_image_app(tmp_path, answer)) as tc:
+        assert tc.get(url).status_code == 404
+        state["up"] = True
+        assert tc.get(url).content == b"jpeg"
+        state["up"] = False
+        (saved,) = (tmp_path / "posters").iterdir()
+        os.utime(saved, (1, 1))  # long past TTL_POSTER
+        resp = tc.get(url)
+        assert (resp.status_code, resp.content) == (200, b"jpeg")
+
+
+def test_image_cut_off_while_saving_is_not_served(tmp_path: Path, monkeypatch):
+    """A write that stops halfway (the disk is full here; a crash does the
+    same) used to leave half a poster, served for the next 6 months."""
+    real_write = Path.write_bytes
+    state = {"full": True}
+
+    def write_bytes(self, data):
+        if not state["full"]:
+            return real_write(self, data)
+        real_write(self, data[: len(data) // 2])
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(Path, "write_bytes", write_bytes)
+    app = _image_app(tmp_path, lambda request: httpx.Response(200, content=b"whole jpeg"))
+    with TestClient(app, raise_server_exceptions=False) as tc:
+        assert tc.get(IMAGE_URLS[0]).status_code != 200
+        assert list((tmp_path / "posters").iterdir()) == []
+        state["full"] = False
+        assert tc.get(IMAGE_URLS[0]).content == b"whole jpeg"
+
+
+@pytest.mark.parametrize("key", ["../outside", "sub/x", "/tmp/hm-outside"])
+def test_images_stay_in_the_poster_folder(tmp_path, key):
+    """The name comes from the request."""
+    folder = tmp_path / "posters"
+    folder.mkdir()
+
+    def handler(req):
+        return httpx.Response(200, content=b"img")
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+            t = TmdbClient("k", tmp_path / "t.db", poster_dir=folder, client=c)
+            ok = await t.get_image("/a.jpg", "7-s1e2")
+            return ok, await t.get_image("/a.jpg", key)
+
+    ok, bad = asyncio.run(go())
+    assert ok == folder / "7-s1e2-w300.jpg" and ok.exists() and bad is None
+    assert [p.name for p in tmp_path.rglob("*.jpg")] == ["7-s1e2-w300.jpg"]
