@@ -1136,6 +1136,11 @@ Full design: PLAN.md. This file tracks multi-session progress.
   times. Two duplicates removed; three tests that checked too little fixed
   (one never tested what its name said: a Stop during the lookup). Each
   changed test was seen failing on broken code.
+- (2026-12-24) Browser tests: 201 s of work to 59 s (113 s to 45 s for the
+  whole run on 2 cores). They wait for what happens, and the app's own timers
+  run on Playwright's clock. Half the logical cores (4 to 8) instead of a
+  fixed 4, the longest first. No check lost; 67 of 70 deliberate breaks in
+  the frontend were caught, and the other 3 changed nothing you could see.
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 

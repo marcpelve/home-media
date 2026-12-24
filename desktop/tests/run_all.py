@@ -63,6 +63,7 @@ LONGEST_FIRST = (
     "smoke_build_info",
     "smoke_quit",
     "smoke_context_menu",
+    "smoke_downloads_highlight",
     "smoke_play_feedback",
     "smoke_picker_keys",
     "smoke_continued_numbers",
