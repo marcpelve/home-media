@@ -9,9 +9,11 @@ import threading
 import time
 import sqlite3
 
+import pytest
+
 from app.db import init_db
 from app.storage import LocalFolderBackend
-from app.sync import ProgressPusher, push_key_for
+from app.sync import ProgressPusher, pending_push_count, push_key_for
 
 
 class CountingBackend(LocalFolderBackend):
@@ -325,3 +327,37 @@ def test_leave_sync_answers_before_the_frontend_gives_up():
     assert result["pushed"] == 2
     assert waited < 3, "gave up waiting at the timeout"
     assert not sync_mod._full_sync_lock.locked()
+
+
+@pytest.mark.parametrize("made", ["refused", "not connected"])
+def test_a_push_without_a_backend_stays_pending(tmp_path, caplog, made):
+    """When making the backend failed, the title was neither pushed nor
+    pending: nothing waits for a debounced push."""
+    db = tmp_path / "d.db"
+    init_db(db)
+    _add_title(db, 603, "movie", "The Matrix")
+    be = CountingBackend(tmp_path / "store")
+    ready = []
+
+    def make():
+        if ready:
+            return be
+        if made == "refused":
+            raise PermissionError(13, "Access is denied")
+        return None
+
+    async def run():
+        pusher = ProgressPusher(db, make, delay_s=0.01)
+        pusher.schedule("movie:603")
+        await asyncio.sleep(0)
+        await _pushed(pusher)
+        assert pusher.unsynced == {"movie:603"}
+        assert pending_push_count(db, pusher) == 1
+        # Leaving the app doesn't fail on it either.
+        assert await pusher.flush(budget_s=5, timeout_s=1) == 0
+        ready.append(True)
+        assert await pusher.flush() == 1
+        return pusher.unsynced
+
+    assert asyncio.run(run()) == set()
+    assert ("Access is denied" in caplog.text) == (made == "refused")

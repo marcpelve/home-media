@@ -1304,10 +1304,16 @@ class ProgressPusher:
         """
         if not keys:
             return 0
-        if timeout_s is not None and self._make_quick_backend is not None:
-            backend = self._make_quick_backend(timeout_s)
-        else:
-            backend = self._make_backend()
+        try:
+            if timeout_s is not None and self._make_quick_backend is not None:
+                backend = self._make_quick_backend(timeout_s)
+            else:
+                backend = self._make_backend()
+        except Exception as e:
+            # Nobody waits for a debounced push, so this was lost, and the
+            # titles with it: nothing here showed them as pending.
+            log.warning("push of %s failed: %s: %s", ", ".join(keys), type(e).__name__, e)
+            backend = None
         if backend is None:
             # Not connected: keep the keys so a flush after reconnecting
             # (or the next full sync) still pushes them.
