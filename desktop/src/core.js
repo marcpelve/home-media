@@ -17,9 +17,23 @@ const searchInput = document.getElementById("search");
 let playPollTimer = null;
 let nowPlaying = null; // /play/progress body of the current playback: { title_id, type, season, episode }
 let homeStash = null; // detached live home DOM while we're away from home
+let booted = false; // the backend has answered once (main.js)
 
 async function api(path, opts) {
-  const res = await fetch(API + path, opts);
+  let res;
+  try {
+    res = await fetch(API + path, opts);
+  } catch (err) {
+    // No answer at all. If the backend died, the shell starts it again
+    // (backend.rs), and backendBack (main.js) waits for that. A question is
+    // then asked once more. Anything else may have been carried out before
+    // the connection broke, so that's up to whoever asked.
+    if (!booted || leaving || (opts && opts.signal && opts.signal.aborted)) throw err;
+    const back = backendBack();
+    if (opts && opts.method && opts.method !== "GET") throw err;
+    if (!(await back)) throw err;
+    res = await fetch(API + path, opts);
+  }
   if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
   return res.json();
 }

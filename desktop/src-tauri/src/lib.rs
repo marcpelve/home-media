@@ -1,16 +1,12 @@
 use std::io::Write;
 use std::path::PathBuf;
-use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{App, Manager, WindowEvent};
 use tauri_plugin_updater::UpdaterExt;
 
+mod backend;
 mod port;
-
-#[cfg(target_os = "windows")]
-use std::os::windows::process::CommandExt;
 
 /// Update info surfaced to the frontend.
 #[derive(serde::Serialize)]
@@ -51,9 +47,13 @@ async fn install_update(app: tauri::AppHandle) -> Result<(), String> {
     // backend first: left running, it holds resources\home-media open, the
     // installer can't replace it, and the next launch reuses the old backend
     // still bound to :8790.
-    stop_backend(&app);
+    backend::stop(&app);
     shell_log(&format!("installing update {}", update.version));
-    update.install(bytes).map_err(|e| e.to_string())?;
+    if let Err(e) = update.install(bytes) {
+        shell_log(&format!("couldn't install the update: {e}"));
+        backend::resume(&app);
+        return Err(e.to_string());
+    }
     Ok(())
 }
 
@@ -62,51 +62,11 @@ async fn install_update(app: tauri::AppHandle) -> Result<(), String> {
 /// stuck frontend can never trap the window.
 struct Closing(AtomicBool);
 
-/// How long the backend gets to shut down by itself before it's killed.
-const GRACEFUL_STOP: Duration = Duration::from_secs(5);
-
-/// Ask the backend to shut down by itself (POST /shutdown). A plain
-/// TcpStream request, so no HTTP client crate is needed for one call.
-fn request_backend_shutdown() -> bool {
-    let addr = "127.0.0.1:8790".parse().unwrap();
-    let Ok(mut stream) = std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(500))
-    else {
-        return false;
-    };
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
-    stream
-        .write_all(
-            b"POST /shutdown HTTP/1.1\r\nHost: 127.0.0.1:8790\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-        )
-        .is_ok()
-}
-
-/// Stop the backend this app started (no-op for a reused one), and wait for
-/// it to exit so its files are released.
-///
-/// It's asked to shut down first, so its lifespan saves the playing title,
-/// flushes Drive pushes and stops mpv; a hard kill (TerminateProcess) skips
-/// all of that and leaves mpv running. After GRACEFUL_STOP it's killed.
-fn stop_backend(app: &tauri::AppHandle) {
-    let Some(state) = app.try_state::<Mutex<Option<Child>>>() else {
-        return;
-    };
-    let Some(mut child) = state.lock().unwrap().take() else {
-        return;
-    };
-    if request_backend_shutdown() {
-        let deadline = std::time::Instant::now() + GRACEFUL_STOP;
-        while std::time::Instant::now() < deadline {
-            if let Ok(Some(_)) = child.try_wait() {
-                shell_log("stopped backend (graceful)");
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-    shell_log("stopped backend (killed)");
+/// Retry on the page's "Backend didn't start" / "The backend stopped".
+#[tauri::command(async)]
+fn start_backend(app: tauri::AppHandle) {
+    shell_log("Retry pressed: checking the backend");
+    backend::start_again(&app);
 }
 
 /// The frontend cancelled a close from the window's X (the user answered
@@ -127,7 +87,7 @@ fn cancel_close(app: tauri::AppHandle) {
 #[tauri::command]
 fn quit_app(app: tauri::AppHandle) {
     shell_log("quit requested");
-    stop_backend(&app);
+    backend::stop(&app);
     app.exit(0);
 }
 
@@ -211,104 +171,14 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .invoke_handler(tauri::generate_handler![check_for_update, install_update, app_get_version, open_url, quit_app, cancel_close])
+        .invoke_handler(tauri::generate_handler![check_for_update, install_update, app_get_version, open_url, quit_app, cancel_close, start_backend])
         .setup(|app: &mut App| {
             app.manage(Closing(AtomicBool::new(false)));
-            // If a backend is already serving on :8790 (a previous instance
-            // whose sidecar did not clean up), reuse it. Spawning a second
-            // sidecar would fail to bind the port and crash, leaving the
-            // frontend with no backend to reach. We don't own a reused
-            // backend, so store None (the on-close kill is then a no-op).
             shell_log(&format!(
                 "---- Home Media {} starting",
                 app.package_info().version
             ));
-            let addr = "127.0.0.1:8790".parse().unwrap();
-            if !port::should_start(&addr, Duration::from_secs(5), || false) {
-                app.manage(Mutex::new(None::<Child>));
-                return Ok(());
-            }
-            // The backend ships as a PyInstaller one-dir bundle in the app's
-            // resources: a home-media/ folder (exe + _internal/), no runtime
-            // extraction, so it starts in a couple of seconds. Tauri may place
-            // bundle resources directly under the resource dir or in a
-            // resources/ subfolder, so try both locations.
-            let res = app.path().resource_dir()?;
-            let sidecar_name = if cfg!(target_os = "windows") {
-                "home-media.exe".to_string()
-            } else {
-                "home-media".to_string()
-            };
-            let candidates = [
-                res.join("home-media").join(&sidecar_name),
-                res.join("resources").join("home-media").join(&sidecar_name),
-            ];
-            let sidecar = match candidates.iter().find(|p| p.exists()) {
-                Some(p) => p.clone(),
-                None => {
-                    // Most likely antivirus quarantined it: the installer
-                    // always ships it. Logged before the error ends setup.
-                    shell_log(&format!(
-                        "backend executable not found (antivirus quarantine?). Looked in: {:?}",
-                        candidates
-                    ));
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::NotFound,
-                        "home-media sidecar not found",
-                    )
-                    .into());
-                }
-            };
-            let mut cmd = Command::new(&sidecar);
-            // Null out std handles so Windows doesn't allocate a console/ConPTY.
-            cmd.stdin(std::process::Stdio::null());
-            cmd.stdout(std::process::Stdio::null());
-            cmd.stderr(std::process::Stdio::null());
-            #[cfg(target_os = "windows")]
-            {
-                cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
-            }
-            let child = match cmd.spawn() {
-                Ok(c) => c,
-                Err(e) => {
-                    shell_log(&format!("failed to start backend {}: {e}", sidecar.display()));
-                    return Err(e.into());
-                }
-            };
-            shell_log(&format!("started backend pid {}: {}", child.id(), sidecar.display()));
-            app.manage(Mutex::new(Some(child)));
-
-            // Watch the first 30s: a backend that dies at startup (import
-            // error, port it can't bind) otherwise looks identical to a
-            // slow one from the frontend's side.
-            let handle = app.handle().clone();
-            std::thread::spawn(move || {
-                for _ in 0..30 {
-                    std::thread::sleep(Duration::from_secs(1));
-                    let Some(state) = handle.try_state::<Mutex<Option<Child>>>() else {
-                        return;
-                    };
-                    let mut guard = state.lock().unwrap();
-                    let Some(child) = guard.as_mut() else {
-                        return; // window closed and the child was killed
-                    };
-                    match child.try_wait() {
-                        Ok(Some(status)) => {
-                            shell_log(&format!(
-                                "backend exited during startup ({status}); see backend.log"
-                            ));
-                            *guard = None;
-                            return;
-                        }
-                        Ok(None) => {}
-                        Err(e) => {
-                            shell_log(&format!("could not check backend status: {e}"));
-                            return;
-                        }
-                    }
-                }
-                shell_log("backend still running after 30s");
-            });
+            backend::start(app.handle());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -322,7 +192,7 @@ pub fn run() {
                 if already {
                     // Second close while quitting: don't wait any longer.
                     shell_log("close requested again: quitting now");
-                    stop_backend(app);
+                    backend::stop(app);
                     app.exit(0);
                     return;
                 }
@@ -340,7 +210,7 @@ pub fn run() {
                     .unwrap_or(false);
                 if !sent {
                     shell_log("couldn't reach the frontend: quitting now");
-                    stop_backend(app);
+                    backend::stop(app);
                     app.exit(0);
                 }
             }

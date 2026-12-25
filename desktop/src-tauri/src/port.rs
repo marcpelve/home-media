@@ -60,6 +60,11 @@ fn ask(addr: &SocketAddr, limit: Duration) -> Answer {
     }
 }
 
+/// Whether a backend answers on the port within *limit*.
+pub fn answers(addr: &SocketAddr, limit: Duration) -> bool {
+    ask(addr, limit) == Answer::Ready
+}
+
 /// Whether the bundled backend should be started. Not when one is running
 /// already (a dev one, a second window's, or one left behind): a second can't
 /// have the port, so that one is used instead.

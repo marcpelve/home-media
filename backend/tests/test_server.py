@@ -123,3 +123,13 @@ def test_health_says_when_it_is_stopping(monkeypatch):
 
     monkeypatch.setattr(app.main.app.state, "server", Server(), raising=False)
     assert app.main.health()["stopping"] is True
+
+
+def test_the_shell_knows_the_players_pipe():
+    """The shell closes the mpv a dead backend left behind through its pipe
+    (close_player in backend.rs), so both must name it the same way."""
+    from app.mpv import MpvClient
+
+    rust = (BACKEND.parent / "desktop/src-tauri/src/backend.rs").read_text(encoding="utf-8")
+    assert r'r"\\.\pipe\hm-mpv-{backend_pid}"' in rust
+    assert MpvClient(mpv_path="mpv")._pipe_path == rf"\\.\pipe\hm-mpv-{os.getpid()}"

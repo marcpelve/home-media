@@ -12,6 +12,7 @@
 // window.
 const QUIT_SYNC_TIMEOUT_MS = 15000;
 let quitting = false;
+let leaving = false; // also while asking: a dead backend isn't waited for (api)
 
 async function activeDownloadCount() {
   try {
@@ -37,8 +38,12 @@ async function exitAndSync(opts) {
   const { ask = true, reason = "quit" } =
     opts && !(opts instanceof Event) ? opts : {};
   if (quitting) return;
-  const active = await activeDownloadCount();
+  leaving = true;
+  // Without a backend there's nothing to ask, save or sync.
+  const gone = backendGone();
+  const active = gone ? 0 : await activeDownloadCount();
   if ((ask || active) && !confirm(quitQuestion(active))) {
+    leaving = false;
     // The X was answered No: tell the shell, so the next X asks again
     // instead of quitting at once.
     if (reason === "close") {
@@ -51,6 +56,7 @@ async function exitAndSync(opts) {
   const btn = document.getElementById("power");
   if (btn) { btn.classList.add("syncing"); btn.title = "Syncing..."; }
   try {
+    if (gone) return; // straight to quit_app
     if (nowPlaying) {
       await api("/play/progress", {
         method: "POST",
@@ -79,7 +85,7 @@ async function exitAndSync(opts) {
     if (p) {
       p.catch(err => {
         console.error("[quit] quit_app failed:", err);
-        quitting = false;
+        quitting = leaving = false;
         if (btn) { btn.classList.remove("syncing"); btn.title = "Sync and quit"; }
       });
     } else {

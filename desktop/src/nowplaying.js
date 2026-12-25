@@ -132,9 +132,12 @@ function renderNowPlaying(d, source, season, episode) {
     quitBtn.focus();
   }
 
-  playPollTimer = setInterval(async () => {
+  const poll = setInterval(async () => {
     try {
       const p = await api("/play/position");
+      // Left meanwhile. After the backend was away, several answers come at
+      // once, and each would go back a page.
+      if (playPollTimer !== poll) return;
       if (p.error) { showPlayError(p.error); return; }
       if (!p.playing || p.ended) {
         // Finished by itself, or mpv was closed with its own keys (q, or
@@ -155,4 +158,5 @@ function renderNowPlaying(d, source, season, episode) {
       console.warn("[nowplaying] position poll failed:", e);
     }
   }, 2000);
+  playPollTimer = poll;
 }
