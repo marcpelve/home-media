@@ -998,6 +998,11 @@ As built (released 2026-12-19, tag v0.4.3 on 9c3e8f2; PRs #41-#43):
 - **A push creates the new doc first, then deletes the old one** (v0.5.1; it
   was the other way round, so a full Drive left the title without a doc). A
   delete that fails leaves two docs, and the next sync merges them.
+- **Docs this version can't merge** (v0.5.1, `storage.doc_problem`): a doc
+  with a higher `version` than `DOC_VERSION`, or a value of the wrong kind,
+  skips that title only. It's never written over, is reported once per launch
+  (`sync._unreadable`) and stays in the sync status. Missing and unknown
+  fields are fine. A file that isn't JSON is still replaced.
 - **Host check:** `main.reject_foreign_hosts` answers only Host
   127.0.0.1, localhost or [::1] (400 otherwise, logged); `ALLOWED_HOSTS`.
 - **Library:** `library._cached_details` reads `movie/{id}` / `tv/{id}`

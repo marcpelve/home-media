@@ -19,8 +19,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from typing import Callable
 
-from app.storage import (StorageBackend, WriteSkipped, build_doc, make_key,
-                         parse_key)
+from app.storage import (StorageBackend, WriteSkipped, build_doc, doc_problem,
+                         make_key, parse_key)
 from app.title_identity import TYPES, resolve_type
 from app.trakt import TraktClient
 from app.watch import _device_id
@@ -351,6 +351,39 @@ def build_local_doc(db_path, key: str) -> dict | None:
         conn.close()
 
 
+class UnreadableDoc(Exception):
+    """The title's doc on Drive isn't one this version can merge (see
+    storage.doc_problem): the title is skipped and the doc never written
+    over. *first*: not reported before."""
+
+    def __init__(self, message: str, first: bool):
+        super().__init__(message)
+        self.first = first
+
+
+# (database, key) -> (version, problem) of the docs left alone, for as long
+# as the app runs. Such a doc is reported once, not on every sync, and isn't
+# downloaded again until it changes. Not stored: after an update of the app
+# it has to be read again.
+_unreadable: dict[tuple[str, str], tuple[str | None, str]] = {}
+
+
+def _note_unreadable(db_path, key: str, version: str | None,
+                     problem: str) -> UnreadableDoc:
+    k = (str(db_path), key)
+    first = _unreadable.get(k) != (version, problem)
+    _unreadable[k] = (version, problem)
+    return UnreadableDoc(
+        f"{key}: skipped, its doc on Drive is left as it is: {problem}", first)
+
+
+def _known_unreadable(db_path, key: str, version: str | None) -> UnreadableDoc | None:
+    known = _unreadable.get((str(db_path), key))
+    if version is None or known is None or known[0] != version:
+        return None
+    return _note_unreadable(db_path, key, *known)
+
+
 def push_title(backend, db_path, key: str,
                deadline: float | None = None) -> bool:
     """Build the doc for *key* from the local DB and write it to *backend*.
@@ -374,7 +407,8 @@ def _write_doc(backend, db_path, key: str, doc: dict,
     A write replaces the whole doc, so when Drive holds a version this PC
     hasn't merged, it's merged first and the doc built again. Before, an
     episode the HTPC had just pushed was gone from Drive once the dev PC
-    pushed the same show. A failed read fails the push, which is retried.
+    pushed the same show. A failed read fails the push, which is retried,
+    and a doc this version can't merge is left alone (UnreadableDoc).
 
     The new version is recorded as seen, so the next sync doesn't download
     our own push. Safe because everything in *doc* came from the local DB:
@@ -391,6 +425,14 @@ def _write_doc(backend, db_path, key: str, doc: dict,
         # Both are in doc now. *seen* too: a file we wrote seconds ago may
         # not be listed yet, and leaving it makes two docs for one title.
         kwargs["replaces"] = (version, seen)
+    else:
+        try:
+            there = backend.read_title(key)
+        except ValueError:
+            there = None  # corrupt: ours replaces it
+        problem = None if there is None else doc_problem(there)
+        if problem:
+            raise _note_unreadable(db_path, key, None, problem)
     version = backend.write_title(key, doc, **kwargs)
     if not version or not scope:
         return
@@ -441,7 +483,7 @@ def pull(backend, db_path) -> tuple[int, list[str], dict[str, dict]]:
     doc read succeeded to its doc (keys that raised or returned None are
     absent).
     """
-    changed, errors, docs, _unread, _skipped = _pull(backend, db_path)
+    changed, errors, docs, _unread, _skipped, _known = _pull(backend, db_path)
     return changed, errors, docs
 
 
@@ -488,12 +530,18 @@ def _merge_remote(backend, db_path, scope: str, key: str,
     that's gone since the listing."""
     if version is None:
         return 0
+    known = _known_unreadable(db_path, key, version)
+    if known is not None:
+        raise known
     try:
         docs = backend.read_copies(key, missing_ok=True)
     except ValueError:
         return 0
     if not docs:
         return 0
+    problem = next(filter(None, map(doc_problem, docs)), None)
+    if problem:
+        raise _note_unreadable(db_path, key, version, problem)
     conn = _conn(db_path)
     try:
         for doc in docs:
@@ -508,11 +556,13 @@ def _merge_remote(backend, db_path, scope: str, key: str,
 
 
 def _pull(backend, db_path) -> tuple[int, list[str], dict[str, dict], set[str],
-                                     dict[str, str]]:
-    """pull(), plus the keys whose doc couldn't be read (a network error or
-    timeout, not a doc that is absent or corrupt): sync_all_cloud must not
-    push those, since it doesn't know what the remote holds. And the keys
-    not read because they hadn't changed: {key: data_ts}.
+                                     dict[str, str], list[str]]:
+    """pull(), plus the keys whose doc couldn't be read or merged (a network
+    error or timeout, a doc from a newer version of the app; not a doc that
+    is absent or corrupt): sync_all_cloud must not push those, since it
+    doesn't know what the remote holds. And the keys not read because they
+    hadn't changed: {key: data_ts}. And the errors reported before (docs
+    this version can't merge, see _unreadable), which the errors leave out.
 
     Each read is its own future. It was pool.map, whose results iterator
     stops for good at the first read that raises: on 2026-12-09 one Drive
@@ -538,7 +588,19 @@ def _pull(backend, db_path) -> tuple[int, list[str], dict[str, dict], set[str],
             conn.close()
     skipped: dict[str, str] = {}
     to_read: list[str] = []
+    errors: list[str] = []
+    known_errors: list[str] = []
+    unread: set[str] = set()
+
+    def leave_alone(key: str, why: UnreadableDoc) -> None:
+        unread.add(key)
+        (errors if why.first else known_errors).append(str(why))
+
     for key in keys:
+        left = _known_unreadable(db_path, key, versions.get(key) if versions else None)
+        if left is not None:
+            leave_alone(key, left)
+            continue
         known = seen.get(key)
         if versions is not None and known and versions.get(key) == known[0]:
             skipped[key] = known[1]
@@ -546,8 +608,6 @@ def _pull(backend, db_path) -> tuple[int, list[str], dict[str, dict], set[str],
             to_read.append(key)
     remote_docs: dict[str, dict] = {}
     remote_copies: dict[str, list[dict]] = {}
-    errors: list[str] = []
-    unread: set[str] = set()
     with ThreadPoolExecutor(max_workers=8) as pool:
         # Every copy, when a title has more than one: each can hold progress
         # the others don't.
@@ -565,6 +625,15 @@ def _pull(backend, db_path) -> tuple[int, list[str], dict[str, dict], set[str],
                 errors.append(f"{key}: {type(e).__name__}: {e}")
                 unread.add(key)
                 continue
+            problems = [doc_problem(doc) for doc in copies]
+            if any(problems):
+                leave_alone(key, _note_unreadable(
+                    db_path, key, versions.get(key) if versions else None,
+                    next(filter(None, problems))))
+                # What the title's other copies hold is still welcome here.
+                copies = [d for d, p in zip(copies, problems) if p is None]
+            else:
+                _unreadable.pop((str(db_path), key), None)
             if copies:
                 remote_copies[key] = copies
                 remote_docs[key] = copies[-1]
@@ -578,15 +647,16 @@ def _pull(backend, db_path) -> tuple[int, list[str], dict[str, dict], set[str],
                     rows_changed += _merge_doc(conn, doc)
             except Exception as e:
                 errors.append(f"{key}: {type(e).__name__}: {e}")
+                unread.add(key)  # ours doesn't hold what it has: no push
                 continue
             version = versions.get(key) if versions is not None else None
-            if version and scope:
+            if version and scope and key not in unread:
                 _record_seen(conn, scope, key, version,
                              max(doc_data_ts(doc) for doc in copies))
         conn.commit()
     finally:
         conn.close()
-    return rows_changed, errors, remote_docs, unread, skipped
+    return rows_changed, errors, remote_docs, unread, skipped, known_errors
 
 
 def _valid_watch_entries(watch, media_type: str) -> list[dict]:
@@ -876,6 +946,10 @@ def sync_all_cloud(backend, db_path) -> dict:
     parallel; each worker writes the doc already built for its comparison,
     so no title is built twice.
 
+    A doc this version can't merge (storage.doc_problem) is in "error" the
+    first time only, so the loop doesn't warn every 5 minutes; the status
+    in Settings names it as long as it's there.
+
     Never raises: per-title failures are recorded in "error" and the loop
     continues (a bad doc or a failed push must not stop the rest). Returns
     {"pushed", "pulled", "error"}.
@@ -885,8 +959,10 @@ def sync_all_cloud(backend, db_path) -> dict:
     remote_docs: dict[str, dict] = {}
     unread: set[str] = set()
     skipped: dict[str, str] = {}
+    known_errors: list[str] = []
     try:
-        pulled, pull_errors, remote_docs, unread, skipped = _pull(backend, db_path)
+        (pulled, pull_errors, remote_docs, unread, skipped,
+         known_errors) = _pull(backend, db_path)
         errors.extend(pull_errors)
     except Exception as e:
         errors.append(f"pull: {type(e).__name__}: {e}")
@@ -910,7 +986,7 @@ def sync_all_cloud(backend, db_path) -> dict:
     finally:
         conn.close()
 
-    duplicates = backend.duplicates() if hasattr(backend, "duplicates") else set()
+    duplicates = (backend.duplicates() if hasattr(backend, "duplicates") else set()) - unread
     if duplicates:
         log.info("sync: more than one doc on Drive for %s; merging them",
                  ", ".join(sorted(duplicates)))
@@ -948,11 +1024,14 @@ def sync_all_cloud(backend, db_path) -> dict:
             try:
                 fut.result()
                 pushed += 1
+            except UnreadableDoc as e:
+                (errors if e.first else known_errors).append(str(e))
             except Exception as e:
                 errors.append(f"push {key}: {type(e).__name__}: {e}")
 
     error = "; ".join(errors) if errors else None
-    record_sync_status(db_path, len(to_push) - pushed, error)
+    record_sync_status(db_path, len(to_push) - pushed,
+                       "; ".join(errors + known_errors) or None)
     return {"pushed": pushed, "pulled": pulled, "error": error,
             "read": len(remote_docs), "skipped": len(skipped)}
 
@@ -1177,6 +1256,10 @@ class ProgressPusher:
             try:
                 written = push_title(backend, self._db_path, key, deadline)
             except WriteSkipped:
+                self._unsynced.add(key)
+                return False
+            except UnreadableDoc as e:
+                (log.warning if e.first else log.debug)("push %s", e)
                 self._unsynced.add(key)
                 return False
             except Exception as e:

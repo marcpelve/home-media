@@ -273,6 +273,10 @@ for the hm-test cleanup in step 5.
 - Sync never deletes rows. To undo something (unmark watched), write a newer
   row that says so (completed 0, position 0, fresh updated_at); a deleted row
   comes back from another PC's doc.
+- Sync never writes over a doc it can't merge: one from a newer version of the
+  app, or with values of the wrong kind (`storage.doc_problem`). A new kind of
+  value in an existing field needs a higher `DOC_VERSION`; a new optional
+  field doesn't.
 - Build API test fixtures from the API's docs or a captured response, never
   from the code under test: the Trakt import's fixtures copied the parser's
   wrong assumptions, so tests passed while it imported nothing.

@@ -208,14 +208,16 @@ def test_old_format_doc_without_the_key_merges_fine(tmp_path):
     assert _hidden(other) is None
 
 
-def test_malformed_hidden_at_is_ignored(tmp_path):
+def test_malformed_hidden_at_is_never_stored(tmp_path):
     db = _db(tmp_path)
     be = _remote(tmp_path, db, hidden_at="")
+    assert pull(be, db)[:2] == (0, [])
     doc = be.read_title(KEY)
     doc["hidden_at"] = 12345
     be.write_title(KEY, doc)
     changed, errors, _ = pull(be, db)
-    assert errors == [] and changed == 0
+    # The title is skipped, and named (test_sync_odd_docs.py).
+    assert changed == 0 and len(errors) == 1 and "hidden_at isn't text" in errors[0]
     assert _hidden(db) is None
 
 

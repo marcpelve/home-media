@@ -111,6 +111,72 @@ def doc_is_valid(doc: dict) -> bool:
     return isinstance(doc, dict) and doc.get("version") == DOC_VERSION
 
 
+def _is_num(value) -> bool:
+    # bool counts: completed has always been read as 0/1 or true/false.
+    return isinstance(value, (int, float))
+
+
+def _is_int(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def doc_problem(doc) -> str | None:
+    """Why sync must leave *doc* alone, or None when it can be merged.
+
+    A field that isn't there is fine, and so is one we don't know: both
+    happen between versions of the app. The wrong kind of value is not:
+    merging would fail halfway, and writing our own doc over it would lose
+    what it holds."""
+    if not isinstance(doc, dict):
+        return "not a doc (no object at the top)"
+    version = doc.get("version")
+    if version is not None:
+        if not _is_num(version) or isinstance(version, bool):
+            return "its version isn't a number"
+        if version > DOC_VERSION:
+            return ("written by a newer version of Home Media (format "
+                    f"{version}, this one reads {DOC_VERSION}): update this PC")
+    if not _is_int(doc.get("tmdb_id")):
+        return "tmdb_id isn't a number"
+    title = doc.get("title")
+    if title is not None and not isinstance(title, dict):
+        return "title isn't an object"
+    title = title or {}
+    if (doc.get("type") or title.get("type")) not in ("movie", "tv"):
+        return "type isn't movie or tv"
+    for name in ("title", "year", "imdb_id", "overview", "poster_path",
+                 "backdrop_path", "device"):
+        if isinstance(title.get(name), (dict, list)):
+            return f"title.{name} isn't text or a number"
+    if not isinstance(title.get("updated_at"), (str, type(None))):
+        return "title.updated_at isn't text"
+    watch = doc.get("watch")
+    if watch is not None and not isinstance(watch, list):
+        return "watch isn't a list"
+    for w in watch or []:
+        if not isinstance(w, dict):
+            return "a watch entry isn't an object"
+        for name in ("season", "episode"):
+            if w.get(name) is not None and not _is_int(w[name]):
+                return f"a watch entry's {name} isn't a whole number"
+        for name in ("position_ms", "duration_ms", "completed"):
+            if not _is_num(w.get(name, 0)):
+                return f"a watch entry's {name} isn't a number"
+        for name in ("completed_at", "device", "updated_at"):
+            if not isinstance(w.get(name), (str, type(None))):
+                return f"a watch entry's {name} isn't text"
+    if not isinstance(doc.get("hidden_at"), (str, type(None))):
+        return "hidden_at isn't text"
+    layout = doc.get("season_layout")
+    if layout is not None:
+        if not isinstance(layout, dict):
+            return "season_layout isn't an object"
+        for name in ("choice", "chosen_at"):
+            if not isinstance(layout.get(name), (str, type(None))):
+                return f"season_layout.{name} isn't text"
+    return None
+
+
 # ---------------------------------------------------------------------------
 # Backend interface
 # ---------------------------------------------------------------------------
