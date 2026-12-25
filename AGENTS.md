@@ -217,6 +217,10 @@ App logs on the HTPC: AppData\Local\HomeMedia\logs
 1. Copy any needed files with `scp <file> htpc:AppData/Local/hm-test/`.
 2. Write the manual steps to steps.html (numbered, large text, copy button
    on each command) and copy it to htpc:AppData/Local/hm-test/steps.html.
+   Don't have commands pasted into Windows+R, and don't let a script open
+   Home Media: Defender takes that for an attack and stops the backend
+   (2026-12-24). Open PowerShell from the Start menu, and the app from its
+   own icon.
 3. Note the HTPC's current time, then STOP and wait for me to do the test.
    Don't launch the app over SSH; its window won't show on the TV.
    Never judge picture quality or smoothness yourself; ask me what I saw.
