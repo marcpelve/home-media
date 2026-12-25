@@ -197,6 +197,10 @@ def _pick_by_loose_name(files: list[dict], path, leaf, season: int, episode: int
     return None
 
 
+def is_video(name: str | None) -> bool:
+    return str(name or "").lower().endswith(VIDEO_EXTENSIONS)
+
+
 def pick_file(files: list[dict], season: int | None = None,
               episode: int | None = None, numbers: dict | None = None) -> dict | None:
     """The file to play or download from a torrent's file list.
@@ -204,8 +208,9 @@ def pick_file(files: list[dict], season: int | None = None,
     Only video files count, and samples/extras are skipped. With an episode,
     a file whose name matches it wins (largest if several); without one, the
     largest video file. None when several videos are there and none can be
-    told to be the episode: another one is worse than nothing. Falls back to
-    the first file if nothing looks like a video. numbers (an anime episode's
+    told to be the episode: another one is worse than nothing. None too when
+    nothing is a video: some torrents hold only a program named like the film,
+    and that was saved as "Title (Year).exe". numbers (an anime episode's
     seasons.episode_numbers) adds the anime name styles, in order.
     """
     if not files:
@@ -214,11 +219,12 @@ def pick_file(files: list[dict], season: int | None = None,
     def name(f):
         return str(f.get("name") or "")
 
-    videos = [f for f in files
-              if name(f).lower().endswith(VIDEO_EXTENSIONS)
-              and not re.search(r"(?<![a-z])(sample|trailer)(?![a-z])", name(f), re.I)]
+    everything = [f for f in files if is_video(name(f))]
+    # All of them marked: then it's the title's own name (Trailer Park Boys).
+    videos = [f for f in everything
+              if not re.search(r"(?<![a-z])(sample|trailer)(?![a-z])", name(f), re.I)] or everything
     if not videos:
-        return files[0]
+        return None
     by_size = sorted(videos, key=lambda f: f.get("size") or 0, reverse=True)
     def leaf(f):
         # Match on the file's own name, not its folder (a season-pack folder

@@ -14,7 +14,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from app import seasons
-from app.torbox import TorboxClient, TorboxError, pick_file
+from app.torbox import TorboxClient, TorboxError, is_video, pick_file
 
 log = logging.getLogger("app.torbox")
 
@@ -64,9 +64,14 @@ async def resolve(req: ResolveRequest, request: Request):
     # if given, else the episode's video file, else the largest video.
     if result.get("torrent_id") and result.get("files"):
         files = result["files"]
+        if not any(is_video(f.get("name")) for f in files):
+            result["error"] = "There's no video file in this torrent. Try another source."
+            log.info("resolve %s: no video among its %d files", req.hash[:12], len(files))
+            return result
         target = None
         if req.file_id is not None:
-            target = next((f for f in files if f["file_id"] == req.file_id), None)
+            target = next((f for f in files if f["file_id"] == req.file_id
+                           and is_video(f.get("name"))), None)
         if target is None:
             target = pick_file(files, req.season, req.episode,
                                numbers=await _anime_numbers(request, req))

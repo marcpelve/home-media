@@ -362,7 +362,33 @@ def test_pick_largest_video_for_movie():
     assert pick_file(files)["file_id"] == 2
 
 
-def test_pick_falls_back_to_first_without_videos():
-    files = [f(7, "a.rar", 1), f(8, "b.rar", 2)]
-    assert pick_file(files, 1, 1)["file_id"] == 7
+@pytest.mark.parametrize("name", ["a.rar", "Some.Movie.2024.2160p.mkv.exe", "Movie.mkv.lnk", ""])
+def test_nothing_is_picked_when_nothing_is_a_video(name):
+    for se in ((), (1, 1)):
+        assert pick_file([f(7, name, 900), f(8, "readme.txt", 1)], *se) is None
     assert pick_file([]) is None
+
+
+def test_a_title_with_trailer_in_its_name_still_plays():
+    files = [f(1, "Trailer.Park.Boys.S01E01.mkv", 9), f(2, "Trailer.Park.Boys.S01E02.mkv", 5)]
+    assert pick_file(files, 1, 2)["file_id"] == 2
+    assert pick_file(files[:1], 1, 1)["file_id"] == 1
+
+
+@pytest.mark.parametrize("ask", [{}, {"season": 8, "episode": 9}, {"file_id": 1}])
+def test_endpoint_a_torrent_without_a_video(tmp_path, ask):
+    fake = FakeTorbox()
+    app, http = make_app(tmp_path, fake)
+
+    async def resolved(hash):
+        return {"hash": hash, "cached": True, "torrent_id": 777, "error": None,
+                "files": [f(1, "Some.Movie.2160p/Some.Movie.2160p.mkv.exe", 900),
+                          f(2, "Some.Movie.2160p/info.nfo", 1)]}
+
+    app.state.torbox_client.resolve = resolved
+    with TestClient(app) as tc:
+        body = tc.post("/sources/resolve", json={"hash": HASH, **ask}).json()
+    asyncio.run(http.aclose())
+    assert body["download_url"] is None and "file_id" not in body
+    assert body["error"] == "There's no video file in this torrent. Try another source."
+    assert not [c for c in fake.calls if c.url.path.endswith("/requestdl")]
