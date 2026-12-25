@@ -571,7 +571,8 @@ P-M3 Sync engine (rewrite backend/app/sync.py)
   - merge(): LWW per title/episode (later updated_at wins).
     As built (2026-12-05): a doc for a title this machine doesn't have
     creates the title only when the doc has watch progress valid for its
-    type, copied verbatim so nothing is re-pushed. Browse-only docs are
+    type (or, since v0.5.1, a hide or a season layout), copied verbatim so
+    nothing is re-pushed. Browse-only docs are
     skipped. Until then, unknown titles were always skipped, so a fresh
     install's Continue Watching stayed empty.
   - Sync button = pull() + push pending. Debounce progress pushes.

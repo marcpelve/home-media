@@ -753,12 +753,12 @@ def _merge_doc(conn: sqlite3.Connection, doc: dict) -> int:
     """LWW-merge one per-title doc into the local DB. Returns rows changed.
 
     A doc whose (tmdb_id, type) has no local title row creates one only if
-    the doc carries watch progress valid for its type, so a fresh machine
-    gets the other machine's progress (and Continue Watching) on its first
-    sync (PLAN S16: "a fresh machine pulling the folder gets library + watch
-    state"). The row is copied from the doc with its updated_at and device
+    the doc carries watch progress valid for its type, a hide or a season
+    layout (v0.5.1), so a fresh machine gets the other machine's progress
+    (and Continue Watching) on its first sync (PLAN S16: "a fresh machine
+    pulling the folder gets library + watch state"). The row is copied from the doc with its updated_at and device
     verbatim, so the next push comparison finds nothing newer and nothing is
-    re-pushed. Docs without such progress (titles that were only browsed, or
+    re-pushed. Docs without any of these (titles that were only browsed, or
     a movie doc holding only episode rows from the old tmdb_id-only bug) are
     still skipped, so browsing on one PC doesn't fill the other's DB.
 
@@ -781,7 +781,9 @@ def _merge_doc(conn: sqlite3.Connection, doc: dict) -> int:
     ).fetchone()
     changed = 0
     if row is None:
-        if not _valid_watch_entries(doc.get("watch"), media_type):
+        # A hide or a layout can be for a title that was never watched.
+        if not (_valid_watch_entries(doc.get("watch"), media_type)
+                or doc.get("hidden_at") or doc.get("season_layout")):
             return 0
         conn.execute(
             "INSERT INTO titles (tmdb_id, type, title, year, imdb_id, overview, "
