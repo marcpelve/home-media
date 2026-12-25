@@ -339,7 +339,8 @@ ranked list of {hash, magnet, quality, size, seeders} without Kodi installed.
 
 As built (v0.2.3, 2026-12-05), see docs/playback-smoothness.md:
 - One mpv process is spawned on demand (`--idle`, a named-pipe IPC server)
-  with BASE_ARGS (`--hwdec=auto-safe --fs`), the chosen playback mode's
+  with BASE_ARGS (`--hwdec=auto-safe --fs`, and since v0.5.1 `--ytdl=no
+  --access-references=no`), the chosen playback mode's
   options, and `--screen=<app's monitor>`:
   - `exclusive` (the default): `--d3d11-exclusive-fs=yes`,
     `--video-sync=display-resample`, `--interpolation`, `--tscale=oversample`.

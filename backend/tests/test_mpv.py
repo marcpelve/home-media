@@ -120,6 +120,13 @@ def test_command_timeout_raises():
         client.stop()
 
 
+def test_every_mode_keeps_mpv_to_the_file_it_was_given():
+    for mode in PLAYBACK_MODES:
+        client = MpvClient(mpv_path="mpv.exe")
+        client._mode = mode
+        assert {"--ytdl=no", "--access-references=no"} <= set(client.launch_args())
+
+
 def test_launch_args_include_base_and_default_mode():
     client = MpvClient(mpv_path="mpv.exe", socket_name="t")
     args = client.launch_args()

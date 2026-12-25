@@ -266,6 +266,9 @@ for the hm-test cleanup in step 5.
   Read docs/playback-smoothness.md before changing them. Measure with mpv's
   stats (`i`: estimated vs specified refresh, Mistimed/Delayed) and PresentMon,
   not by eye alone.
+- mpv opens only the link or file it's given: `--access-references=no`
+  (BASE_ARGS) also blocks playlists, HLS (.m3u8) and linked mkv chapters. A
+  new kind of stream that needs them won't play until that's reconsidered.
 - Don't swallow errors on calls that save data (`.catch(() => {})`). At least
   log them.
 - A migration that rewrites rows must back up the DB first (see

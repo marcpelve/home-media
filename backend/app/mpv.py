@@ -94,9 +94,15 @@ class _OVERLAPPED(ctypes.Structure):
 # Arguments every launch gets.
 # - hwdec=auto-safe: hardware decoding (d3d11va here) when it's known to work.
 # - fs: start fullscreen.
+# - ytdl, access-references: a "video" can really be a playlist, or point to
+#   other files, and mpv opened those too. The app only ever plays one direct
+#   link or file, so mpv opens nothing else and starts no yt-dlp. The cost: an
+#   mkv that borrows its opening from another file plays without it.
 BASE_ARGS = [
     "--hwdec=auto-safe",
     "--fs",
+    "--ytdl=no",
+    "--access-references=no",
 ]
 
 # Playback timing modes (the `playback_mode` setting). Background: on a PC with
