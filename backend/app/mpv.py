@@ -473,7 +473,9 @@ class MpvClient:
             while True:
                 line = self._transport.read_line(timeout)
                 if line is None:
-                    raise MpvError(f"mpv command timed out: {cmd}")
+                    # Only its name: this ends up in backend.log, and a file
+                    # to load can be a signed link.
+                    raise MpvError(f"mpv command timed out: {cmd[0]}")
                 msg = json.loads(line)
                 if msg.get("request_id") == rid:
                     return msg

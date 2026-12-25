@@ -269,6 +269,7 @@ for the hm-test cleanup in step 5.
 - mpv opens only the link or file it's given: `--access-references=no`
   (BASE_ARGS) also blocks playlists, HLS (.m3u8) and linked mkv chapters. A
   new kind of stream that needs them won't play until that's reconsidered.
+- An mpv command can carry a signed link: log its name, never its arguments.
 - Don't swallow errors on calls that save data (`.catch(() => {})`). At least
   log them.
 - A migration that rewrites rows must back up the DB first (see

@@ -120,6 +120,18 @@ def test_command_timeout_raises():
         client.stop()
 
 
+def test_a_timeout_names_the_command_but_not_the_link():
+    """The error ends up in backend.log, and a TorBox link carries a token."""
+    client = MpvClient(transport=InMemoryTransport(lambda raw: None))
+    client.start(spawn=False)
+    try:
+        with pytest.raises(MpvError) as e:
+            client.command(["loadfile", "https://cdn/f.mkv?token=abc123", "replace"], timeout=0.05)
+    finally:
+        client.stop()
+    assert "loadfile" in str(e.value) and "token" not in str(e.value)
+
+
 def test_every_mode_keeps_mpv_to_the_file_it_was_given():
     for mode in PLAYBACK_MODES:
         client = MpvClient(mpv_path="mpv.exe")
