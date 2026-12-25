@@ -273,14 +273,20 @@ function showPickerMessage(handles, msg) {
 }
 
 // Seconds to resume a title/episode at, from local watch progress. A saved
-// position under 30s (or a completed item) starts from the top.
+// position under 30s (or a completed item) starts from the top. An answer
+// that doesn't come is asked for once more, then stops the play: starting at
+// 0 instead would save over the position within seconds.
 async function savedStartSeconds(id, season, episode, type) {
   const params = new URLSearchParams();
   if (type === "movie" || type === "tv") params.set("type", type);
   if (season != null) params.set("season", season);
   if (episode != null) params.set("episode", episode);
   const qs = params.toString() ? "?" + params.toString() : "";
-  const wp = await api("/watch/progress/" + id + qs).catch(() => null);
+  const path = "/watch/progress/" + id + qs;
+  const wp = await api(path).catch(async () => {
+    await new Promise((r) => setTimeout(r, 300));
+    return api(path).catch((e) => { throw new Error("couldn't read where you left off (" + e.message + ")"); });
+  });
   if (wp && !wp.completed && wp.position_ms > 30000) return wp.position_ms / 1000;
   return 0;
 }
