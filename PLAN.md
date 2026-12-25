@@ -1204,5 +1204,7 @@ Tag v0.5.1 on 356519b; PRs #61-#63. The details are with their topics above
   nothing lost. Other damage, or no file: the newest good copy, else an empty
   database. `/health` then has `database: {reason, copy}`, and the page says it
   once. The next sync reads every doc, because the copy has no `remote_seen`.
-- Tried with every page of a database overwritten, in four ways, and cut off
+- **Home on the first opening of the day** uses saved TMDB answers of up to 7
+  days old and refreshes behind them (8.1 above).
+- The copy was tried with every page of a database overwritten, in four ways, and cut off
   at every page: it always started, with all rows.

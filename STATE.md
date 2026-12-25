@@ -1190,6 +1190,13 @@ Full design: PLAN.md. This file tracks multi-session progress.
 - (2026-12-25) Release times: 12 min 23 s for 0.5.0, 11 min 7 s for 0.5.1,
   8 min 38 s for the trial run of the same commit. GitHub's machines differ
   that much from run to run; compiling Rust is most of it.
+- (2026-12-25) v0.5.2/round-1, from the review of 2026-12-25 §1, §2 and §4:
+  - A copy of the database every day, and the newest one put back when the
+    file is missing or damaged (PLAN.md S24). It used to stop the start.
+  - The first Home of the day no longer waits for expired TMDB answers. It
+    shows the saved ones, fetches the new ones behind it, and refreshes
+    Continue Watching once if something changed, without moving the highlight.
+  - TorBox's 404 right after adding a torrent is one INFO line.
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 
