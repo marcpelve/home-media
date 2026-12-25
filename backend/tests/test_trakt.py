@@ -359,7 +359,9 @@ def test_get_access_token_not_authenticated(trakt_env):
 # Data calls
 # ---------------------------------------------------------------------------
 
-def test_429_retry(tmp_path: Path):
+def test_429_retry(tmp_path: Path, monkeypatch):
+    # Without the random part of the wait (up to 1 s), which spreads out PCs.
+    monkeypatch.setattr("app.trakt.random.uniform", lambda a, b: 0.0)
     db_path = _db(tmp_path)
     state = {"count": 0}
 

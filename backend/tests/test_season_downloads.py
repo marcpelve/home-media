@@ -333,6 +333,7 @@ def test_route_starts_lists_and_stops(db, tmp_path, monkeypatch):
         lambda r: httpx.Response(200, content=b"body")))
     app = FastAPI()
     app.state.downloads = DownloadManager(db_path=db, dest_dir=tmp_path / "d", client=client)
+    app.state.season_jobs = SeasonJobs(app.state.downloads, slot_poll_s=0.02)
     app.include_router(dl_router.router)
     with TestClient(app) as tc:
         assert tc.post("/downloads/season", json={"title_id": TITLE, "episodes": []}

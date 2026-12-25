@@ -144,8 +144,9 @@ def grid(page):
 
 
 def click_tab(page, level, label):
-    page.click(f"#app .cat-tab[data-level='{level}']:text-is('{label}')")
-    page.wait_for_timeout(150)
+    tab = f"#app .cat-tab[data-level='{level}']:text-is('{label}')"
+    page.click(tab)
+    page.wait_for_selector(f"{tab}.active")
 
 
 def open_page(page):
@@ -164,7 +165,7 @@ def main():
         page.route("http://127.0.0.1:8790/**", fake.route)
         page.route("https://image.tmdb.org/**", lambda r: r.abort())
         open_page(page)
-        page.wait_for_selector("#app .row .card", timeout=5000)
+        page.wait_for_selector("#app .row .card")
 
         # ---- Home
         check("Home tabs", [(lv, lb) for lv, lb, _ in tabs(page)]
@@ -186,7 +187,7 @@ def main():
         check("no /tmdb/anime yet", fake.count("/tmdb/anime") == 0)
 
         click_tab(page, "main", "Anime")
-        page.wait_for_selector("#app .row h2:text-is('Popular Anime')", timeout=5000)
+        page.wait_for_selector("#app .row h2:text-is('Popular Anime')")
         check("Anime: second tab row", [(lv, lb) for lv, lb, _ in tabs(page) if lv == "sub"]
               == [("sub", "All"), ("sub", "Shows"), ("sub", "Movies")], tabs(page))
         check("Anime and its All active", active(page) == ["Anime", "All"], active(page))
@@ -212,36 +213,32 @@ def main():
 
         # Remembered across a reload.
         open_page(page)
-        page.wait_for_selector("#app .row h2:text-is('Popular Anime')", timeout=5000)
+        page.wait_for_selector("#app .row h2:text-is('Popular Anime')")
         check("reload: Home opens on Anime > Movies", active(page) == ["Anime", "Movies"],
               active(page))
         check("reload: same rows", list(rows(page)) == ["Popular Anime", "Top Rated Anime"],
               list(rows(page)))
 
         # Keyboard: each tab row is a focus row; Enter keeps focus on its tab.
-        page.wait_for_timeout(200)
         fr = page.evaluate("() => focusRows.slice(0, 2).map(r => r.map(e => e.textContent))")
         check("two tab focus rows", fr == [["All", "Movies", "TV", "Anime"],
                                            ["All", "Shows", "Movies"]], fr)
         page.evaluate("() => setFocus(0, 2)")  # TV
         page.keyboard.press("Enter")
-        page.wait_for_timeout(300)
         foc = page.evaluate("() => { const f = currentFocus(); "
                             "return f ? [f.dataset.level, f.textContent, f.classList.contains('active')] : null; }")
         check("Enter on TV: TV active and still focused", foc == ["main", "TV", True], foc)
         check("TV has no second row", not [t for t in tabs(page) if t[0] == "sub"])
         page.evaluate("() => setFocus(0, 3)")  # Anime
         page.keyboard.press("Enter")
-        page.wait_for_selector("#app .cat-subtabs", timeout=5000)
-        page.wait_for_timeout(200)
+        page.wait_for_selector("#app .cat-subtabs")
         page.keyboard.press("ArrowDown")
-        page.wait_for_timeout(100)
         foc = page.evaluate("() => { const f = currentFocus(); return f ? [f.dataset.level, f.textContent] : null; }")
         check("Down from the tabs reaches the second row", foc and foc[0] == "sub", foc)
 
         # ---- Search (its own remembered tab: none yet, so All)
         page.evaluate("() => navPush('search', { query: 'solo' })")
-        page.wait_for_selector("#app .grid .card", timeout=5000)
+        page.wait_for_selector("#app .grid .card")
         check("Search opens on All", active(page) == ["All"], active(page))
         check("Search All", grid(page) == ["movie:372058", "movie:693134", "tv:127532", "tv:94605"],
               grid(page))
@@ -252,14 +249,14 @@ def main():
         click_tab(page, "sub", "Shows")
         check("Search Anime > Shows", grid(page) == ["tv:127532"], grid(page))
         page.evaluate("() => navPush('search', { query: 'solo leveling' })")
-        page.wait_for_selector("#app .grid .card", timeout=5000)
+        page.wait_for_selector("#app .grid .card")
         check("a new search opens on the last tab", active(page) == ["Anime", "Shows"],
               active(page))
 
         # ---- Library
         page.evaluate("() => navPush('library', {})")
-        page.wait_for_selector("#app .cat-tabs", timeout=5000)
-        page.wait_for_selector("#app .grid .card", timeout=5000)
+        page.wait_for_selector("#app .cat-tabs")
+        page.wait_for_selector("#app .grid .card")
         check("Library has the tabs, on All", active(page) == ["All"], active(page))
         check("Library All", grid(page) == ["tv:127532", "movie:372058", "tv:94605"], grid(page))
         click_tab(page, "main", "TV")

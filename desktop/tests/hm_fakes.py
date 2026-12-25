@@ -1,5 +1,6 @@
-"""Shared fake backend for the source-list browser tests (smoke_picker_keys,
-smoke_source_cache, smoke_play_feedback, smoke_one_click).
+"""Shared by the browser tests: waiting (wait_until, settle, freeze) for all of
+them, and the fake backend of the source-list ones (smoke_picker_keys,
+smoke_source_cache, smoke_play_feedback, smoke_one_click, ...).
 
 Not a test itself (run_all.py runs smoke_*.py only). It answers every call
 to http://127.0.0.1:8790 in the browser with page.route and stubs the Tauri
@@ -14,9 +15,20 @@ Titles: movie 100 "Movie X", movie 79744 "Susanna", tv 79744 "The Rookie"
 Slow calls: put a kind ("sources", "resolve", "play") in `hold`; those
 requests are kept unanswered until release(kind) answers them, so a test
 can act while one is in flight without blocking Playwright's thread.
+
+Waiting: wait for the thing itself, not for a time. A fixed wait is too short
+on a loaded PC and too long everywhere else.
+- something on the page: page.wait_for_selector / wait_for_function;
+- something the fake backend recorded: wait_until;
+- something that must NOT happen: settle, so that it would have happened by
+  now if it was going to;
+- the app's own timers (polls, debounces, holds): page.clock.install()
+  before page.goto, then page.clock.run_for(ms). Call freeze(page) first when
+  "not before N ms" matters: until then the page's clock also runs by itself.
 """
 import json
 import os
+import time
 
 FRONTEND = os.environ.get("HM_FRONTEND", "http://127.0.0.1:5173/index.html")
 
@@ -39,6 +51,56 @@ TITLES = {
                     "seasons": [{"season_number": 1, "episode_count": 3}],
                     "last_episode_to_air": {"season_number": 1, "episode_number": 3}},
 }
+
+
+def wait_until(page, fn, timeout_s=15.0):
+    """Wait until fn() is true and return what it last gave. For what only
+    this side can see (requests the fake recorded). It doesn't raise: the check
+    that follows says what's missing."""
+    end = time.monotonic() + timeout_s
+    while True:
+        got = fn()
+        if got or time.monotonic() > end:
+            return got
+        page.wait_for_timeout(10)  # route handlers only run while Playwright waits
+
+
+SETTLE_URL = "http://settle.invalid/"
+
+
+def settle(page, rounds=6):
+    """Let the page finish what it's doing before checking that something did
+    NOT happen. It sends a request of its own and waits for the answer, a few
+    times over. Requests are answered in order, so each round is long enough
+    for the page to get one answer and send what follows from it, however slow
+    the PC is. Requests a test holds back don't matter. Timers aren't waited
+    for: use page.clock for those."""
+    if not getattr(page, "_settle_route", False):
+        page.route(SETTLE_URL, lambda r: r.fulfill(json={}))
+        page._settle_route = True
+    # A JSON POST, like the app's own: those take the longest way round
+    # (the browser asks for permission first).
+    page.evaluate("""async ([url, rounds]) => {
+      for (let i = 0; i < rounds; i++) {
+        const r = await fetch(url, { method: "POST", body: "{}",
+                                     headers: { "Content-Type": "application/json" } });
+        await r.json();
+      }
+    }""", [SETTLE_URL, rounds])
+
+
+def freeze(page):
+    """Stop the page's clock (page.clock.install() came before page.goto):
+    from here its timers only run in page.clock.run_for(ms)."""
+    # Playwright can only stop it at a time still to come, so it jumps ahead a
+    # little; a timer due in between runs once.
+    page.clock.pause_at(page.evaluate("Date.now()") / 1000 + 5)
+
+
+def wait_for_home(page):
+    """Wait until the app has started and drawn Home. A test that opens another
+    page before that can find Home drawn over it."""
+    page.wait_for_selector("#app .cat-tabs")
 
 
 class FakeBackend:
@@ -64,13 +126,9 @@ class FakeBackend:
 
     def release(self, kind=None, page=None):
         """Answer held requests (of one kind, or all). With *page*, first
-        wait (up to 5 s) until one is held: the browser may not have sent it
-        yet, and route handlers only run while Playwright is waiting."""
+        wait until one is held: the browser may not have sent it yet."""
         if page is not None:
-            for _ in range(100):
-                if any(kind is None or k == kind for k, _r, _p in self.held):
-                    break
-                page.wait_for_timeout(50)
+            wait_until(page, lambda: any(kind is None or k == kind for k, _r, _p in self.held))
         keep = []
         for k, r, payload in self.held:
             if kind is None or k == kind:
@@ -162,10 +220,9 @@ class FakeBackend:
 def open_page(browser, backend):
     page = browser.new_page()
     backend.install(page)
+    page.clock.install()  # for the prefetch's debounce, in open_detail
     page.goto(FRONTEND)
-    page.wait_for_selector("#power")
-    # #power is in index.html; main.js (the last file) may not have run yet (a loaded PC).
-    page.wait_for_function("typeof boot === 'function'")
+    wait_for_home(page)
     return page
 
 
@@ -174,8 +231,9 @@ def open_detail(page, tmdb_id, typ):
     page.wait_for_selector(".detail")
     if typ == "tv":
         page.wait_for_selector(".ep-card")
-    # Let the 400 ms prefetch debounce pass.
-    page.wait_for_timeout(600)
+    # Let the source prefetch happen (400 ms after the page opens) and answer.
+    page.clock.run_for(400)
+    settle(page)
 
 
 class Checks:

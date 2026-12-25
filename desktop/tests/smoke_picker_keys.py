@@ -16,7 +16,7 @@ HM_FRONTEND overrides the frontend URL. Exit code 0 when every check passes.
 """
 from playwright.sync_api import sync_playwright
 
-from hm_fakes import Checks, FakeBackend, open_detail, open_page
+from hm_fakes import Checks, FakeBackend, open_detail, open_page, settle, wait_until
 
 check = Checks()
 # The list is what Play opens in "list" mode (item 1's setting).
@@ -42,12 +42,12 @@ def main():
         page.focus(".play-btn")
         page.keyboard.press("Enter")
         page.wait_for_selector(".src-row")
-        page.wait_for_timeout(100)
         first = page.evaluate("() => document.activeElement.classList.contains('src-row')")
         check("show: first row has focus once the list fills", first, active(page))
         page.keyboard.press("ArrowDown")
         page.keyboard.press("Enter")
-        page.wait_for_timeout(500)
+        wait_until(page, be.resolved_hashes)
+        settle(page)
         hashes = be.resolved_hashes()
         check("show: ArrowDown + Enter resolves the 2nd row", hashes == ["tv-79744-1-1-h1"],
               str(hashes))
@@ -63,7 +63,6 @@ def main():
         page.focus(".play-btn")
         page.keyboard.press("Enter")
         page.wait_for_selector(".src-row")
-        page.wait_for_timeout(100)
         for _ in range(6):
             page.keyboard.press("ArrowDown")
         txt = lambda: page.evaluate("document.activeElement.textContent.trim()")
@@ -88,10 +87,10 @@ def main():
         page.wait_for_selector(".src-row")
         page.keyboard.press("ArrowDown")
         page.keyboard.press("Escape")
-        page.wait_for_timeout(100)
         check("show: Escape closes the list", page.query_selector(".overlay") is None)
         on_play = page.evaluate("() => document.activeElement.classList.contains('play-btn')")
         check("show: Play button has focus again", on_play, active(page))
+        settle(page)
         label = page.inner_text(".play-btn")
         check("show: Play label restored with the episode", "S1 E1" in label, label)
         check("show: nothing resolved", be.resolved_hashes() == [], str(be.resolved_hashes()))
@@ -100,18 +99,15 @@ def main():
         page.focus(".ep-card[data-ep='2']")
         page.keyboard.press("Enter")
         page.wait_for_selector(".src-row")
-        page.wait_for_timeout(100)
         sub = page.inner_text(".picker .muted")
         check("card: list is for episode 2", "Episode 2" in sub, sub)
         page.keyboard.press("Escape")
-        page.wait_for_timeout(100)
         on_card = page.evaluate("() => document.activeElement.dataset.ep === '2'")
         check("card: Escape returns focus to the card", on_card, active(page))
         # Backspace closes too.
         page.keyboard.press("Enter")
         page.wait_for_selector(".src-row")
         page.keyboard.press("Backspace")
-        page.wait_for_timeout(100)
         check("card: Backspace closes the list, stays on the page",
               page.query_selector(".overlay") is None and page.query_selector(".detail") is not None)
         page.close()
@@ -126,11 +122,10 @@ def main():
         page.wait_for_selector(".overlay")
         for _ in range(3):
             page.keyboard.press("Enter")
-            page.wait_for_timeout(50)
         page.keyboard.press("ArrowUp")
         for _ in range(3):
             page.keyboard.press("Enter")
-            page.wait_for_timeout(50)
+        settle(page)
         n = len(be.source_calls())
         check("loading: Enter makes no second /sources call", n == 1, str(be.source_calls()))
         be.release("sources", page)
@@ -144,7 +139,6 @@ def main():
         page.keyboard.press("Enter")
         page.wait_for_selector(".src-row")
         page.keyboard.press("Escape")
-        page.wait_for_timeout(100)
         st = page.evaluate("""() => { const b = document.querySelector('.play-btn');
           return document.activeElement === b || b.classList.contains('focused'); }""")
         check("movie: Escape gives focus back to Play", st, active(page))

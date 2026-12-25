@@ -29,6 +29,8 @@ import sys
 
 from playwright.sync_api import sync_playwright
 
+from hm_fakes import settle
+
 FRONTEND = os.environ.get("HM_FRONTEND", "http://127.0.0.1:5173/index.html")
 results = []
 
@@ -141,16 +143,15 @@ def last_two(page):
 
 
 def click_tab(page, level, label):
-    page.click(f"#app .cat-tab[data-level='{level}']:text-is('{label}')")
-    page.wait_for_timeout(150)
+    tab = f"#app .cat-tab[data-level='{level}']:text-is('{label}')"
+    page.click(tab)
+    page.wait_for_selector(f"{tab}.active")
 
 
 def open_home(page):
     page.goto(FRONTEND)
-    page.wait_for_selector("#power")
-    page.wait_for_function("typeof boot === 'function'")
-    page.wait_for_selector("#app .row .card", timeout=5000)
-    page.wait_for_timeout(300)
+    page.wait_for_selector("#app .row .card")
+    settle(page)
 
 
 def main():
@@ -174,7 +175,6 @@ def main():
         check("asks /tmdb/recommendations, not Trakt",
               "/tmdb/recommendations" in fake.calls
               and "/trakt/recommendations" not in fake.calls, sorted(set(fake.calls)))
-        page.wait_for_timeout(300)
         dots = page.evaluate("() => [...document.querySelectorAll('#svc-status .svc-dot')]"
                              ".map(d => d.title)")
         check("no Trakt dot (Trakt not signed in)", not any("Trakt" in d for d in dots), dots)
@@ -198,7 +198,7 @@ def main():
               because_rows())
 
         click_tab(page, "main", "Anime")
-        page.wait_for_selector("#app .row h2:text-is('Popular Anime')", timeout=5000)
+        page.wait_for_selector("#app .row h2:text-is('Popular Anime')")
         r = rows(page)
         check("Anime: the recommendation rows are last, from the last anime",
               r[-2:] == [["Recommended for You", ["tv:85937", "movie:568160"]],

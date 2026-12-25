@@ -5,6 +5,8 @@ verify debounce, flush, and missing-title no-op behavior.
 """
 
 import asyncio
+import threading
+import time
 import sqlite3
 
 from app.db import init_db
@@ -36,6 +38,13 @@ def _add_title(db_path, tmdb_id, type_, title) -> None:
         conn.close()
 
 
+async def _pushed(pusher) -> None:
+    """Until every timer has fired and its push is over."""
+    async with asyncio.timeout(10):
+        while pusher._pending or pusher._timers or pusher._inflight:
+            await asyncio.sleep(0.005)
+
+
 def test_pusher_debounces(tmp_path):
     """Two schedule calls within the delay produce exactly one write."""
     db = tmp_path / "d.db"
@@ -45,11 +54,15 @@ def test_pusher_debounces(tmp_path):
     be = CountingBackend(tmp_path / "store")
 
     async def run():
-        pusher = ProgressPusher(db, lambda: be, delay_s=0.05)
+        pusher = ProgressPusher(db, lambda: be, delay_s=0.2)
         pusher.schedule("movie:603")
-        await asyncio.sleep(0.02)
+        await asyncio.sleep(0)  # its timer is set
+        first = pusher._timers["movie:603"]
         pusher.schedule("movie:603")
-        await asyncio.sleep(0.2)
+        pusher.schedule("movie:603")  # both before the loop runs
+        await asyncio.sleep(0)
+        assert first.cancelled() and len(pusher._timers) == 1
+        await _pushed(pusher)
 
     asyncio.run(run())
     assert be.writes == 1
@@ -84,12 +97,26 @@ def test_pusher_missing_title_noop(tmp_path):
     be = CountingBackend(tmp_path / "store")
 
     async def run():
-        pusher = ProgressPusher(db, lambda: be, delay_s=0.05)
+        pusher = ProgressPusher(db, lambda: be, delay_s=0.01)
         pusher.schedule("movie:999")
-        await asyncio.sleep(0.2)
+        await _pushed(pusher)
 
     asyncio.run(run())
     assert be.writes == 0
+
+
+def test_pusher_without_a_drive_connection_keeps_the_key(tmp_path):
+    """The factory returns None: nothing is written, nothing is lost."""
+    db = tmp_path / "d.db"
+    init_db(db)
+
+    async def run():
+        pusher = ProgressPusher(db, lambda: None, delay_s=0.01)
+        pusher.schedule("movie:603")
+        await _pushed(pusher)
+        return pusher.unsynced
+
+    assert asyncio.run(run()) == {"movie:603"}
 
 
 def test_push_key_for(tmp_path):
@@ -105,10 +132,14 @@ def test_push_key_for(tmp_path):
 
 
 class SlowBackend(CountingBackend):
-    """A backend whose writes take a while, like a real Drive push."""
+    """A write that takes until the event loop says it's done."""
+    def __init__(self, root):
+        super().__init__(root)
+        self.started, self.release = threading.Event(), threading.Event()
+
     def write_title(self, key, data):
-        import time
-        time.sleep(0.5)
+        self.started.set()
+        self.loop_ran = self.release.wait(5)
         return super().write_title(key, data)
 
 
@@ -131,18 +162,13 @@ def test_pusher_fire_does_not_block_the_event_loop(tmp_path):
     async def run():
         pusher = ProgressPusher(db, lambda: be, delay_s=0.01)
         pusher.schedule("movie:603")
-        ticks = 0
-        loop = asyncio.get_running_loop()
-        start = loop.time()
-        # 0.4 s of 10 ms ticks while the 0.5 s push is in flight.
-        while loop.time() - start < 0.4:
-            await asyncio.sleep(0.01)
-            ticks += 1
+        while not be.started.is_set():
+            await asyncio.sleep(0.005)
+        be.release.set()  # only gets here while the push runs elsewhere
         await pusher.flush()  # waits for the in-flight push
-        return ticks
 
-    ticks = asyncio.run(run())
-    assert ticks >= 20, f"event loop was blocked ({ticks} ticks in 0.4 s)"
+    asyncio.run(run())
+    assert be.loop_ran, "the event loop was blocked until the push gave up"
     assert be.writes == 1
 
 
@@ -158,7 +184,7 @@ def test_pusher_logs_a_failed_push(tmp_path, caplog):
     async def run():
         pusher = ProgressPusher(db, lambda: be, delay_s=0.01)
         pusher.schedule("movie:603")
-        await asyncio.sleep(0.2)
+        await _pushed(pusher)
         pusher.schedule("movie:603")
         return await pusher.flush()
 
@@ -189,7 +215,7 @@ def test_flush_retries_a_failed_push(tmp_path):
     async def run():
         pusher = ProgressPusher(db, lambda: be, delay_s=0.01)
         pusher.schedule("movie:603")
-        await asyncio.sleep(0.2)          # timer fires, push fails
+        await _pushed(pusher)             # timer fires, push fails
         assert pusher.unsynced == {"movie:603"}
         be.down = False
         pushed = await pusher.flush()     # nothing pending, but retried
@@ -240,8 +266,6 @@ def test_flush_pushes_several_titles(tmp_path):
 
 def test_leave_sync_waits_for_a_running_full_sync(tmp_path):
     """Leaving waits for a full sync that's mid-write, then flushes."""
-    import threading
-    import time
     from app import sync as sync_mod
 
     order = []
@@ -260,7 +284,8 @@ def test_leave_sync_waits_for_a_running_full_sync(tmp_path):
 
     t = threading.Thread(target=full_sync)
     t.start()
-    time.sleep(0.05)
+    while not sync_mod._full_sync_lock.locked():
+        time.sleep(0.005)
     result = asyncio.run(sync_mod.leave_sync(P(), timeout=5.0))
     t.join()
     assert order == ["full sync done", "flush"]
@@ -272,8 +297,6 @@ def test_leave_sync_answers_before_the_frontend_gives_up():
     """Review 2026-12-08 §6: a loop sync holding the lock longer than the
     frontend's 15 s quit timeout must not keep leave_sync waiting past it.
     The pusher still flushes."""
-    import threading
-    import time
     from app import sync as sync_mod
 
     assert sync_mod.LEAVE_SYNC_WAIT_S < 15
@@ -292,7 +315,8 @@ def test_leave_sync_answers_before_the_frontend_gives_up():
 
     t = threading.Thread(target=stuck_full_sync)
     t.start()
-    time.sleep(0.05)
+    while not sync_mod._full_sync_lock.locked():
+        time.sleep(0.005)
     started = time.monotonic()
     result = asyncio.run(sync_mod.leave_sync(P(), timeout=0.3))
     waited = time.monotonic() - started

@@ -96,6 +96,8 @@ if not exist "%PY%" (echo ERROR: no venv python at %PY% & exit /b 1)
 "%PY%" -m PyInstaller --version > nul 2>&1 || (echo ERROR: PyInstaller is not installed in %REPO%\backend\.venv & exit /b 1)
 echo --- backend tests
 cd /d "%REPO%\backend" || exit /b 1
+rem Once per PC: the tests then use several cores. Without it they still run.
+"%PY%" -c "import xdist" > nul 2>&1 || "%PY%" -m pip install -q pytest-xdist
 "%PY%" -m pytest tests -q -p no:cacheprovider || exit /b 1
 echo --- PyInstaller backend
 if exist dist\home-media rmdir /s /q dist\home-media

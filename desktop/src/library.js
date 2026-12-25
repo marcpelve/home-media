@@ -285,153 +285,204 @@ async function renderDownloads() {
   const failedList = el("div", "dl-list");
   wrap.appendChild(failedList);
   app.appendChild(wrap);
-  await refreshDownloads(activeList, activeEmpty, failedList, failedHeader, seasonList);
+  const page = {
+    wrap, seasonList, activeList, activeEmpty, failedHeader, failedList,
+    clearAll: el("button", "btn btn-ghost dl-clear-all", "Clear all"),
+    cards: new Map(), // by the path that removes it: /downloads/<id>, /downloads/season/<id>
+    failed: [], // the cards in the Failed list
+    asked: 0, // refreshes sent
+    shown: 0, // the newest one on screen
+  };
+  page.clearAll.addEventListener("click", () => clearFailedDownloads(page));
+  await refreshDownloads(page);
+  if (!wrap.isConnected) return; // left while it loaded
   if (dlPollTimer) clearInterval(dlPollTimer);
   dlPollTimer = setInterval(() => {
     if (!wrap.isConnected) { clearInterval(dlPollTimer); dlPollTimer = null; return; } // left the page
-    refreshDownloads(activeList, activeEmpty, failedList, failedHeader, seasonList);
+    refreshDownloads(page);
   }, 3000);
   window.scrollTo(0, 0);
 }
 
-async function refreshDownloads(activeList, activeEmpty, failedList, failedHeader, seasonList) {
+async function refreshDownloads(page) {
+  const asked = ++page.asked;
   let data;
   try {
     data = await api("/downloads");
   } catch (e) {
     return;
   }
+  if (asked < page.shown) return; // a newer answer came first
+  page.shown = asked;
   const all = data.downloads || [];
   const active = all.filter((d) => d.status === "queued" || d.status === "downloading");
-  const failed = all.filter((d) => d.status === "failed");
   updateDlBadge(active.length);
-  renderSeasonJobs(seasonList, data.seasons || [],
-    () => refreshDownloads(activeList, activeEmpty, failedList, failedHeader, seasonList));
+  if (page.wrap.isConnected) showDownloads(page, active, all.filter((d) => d.status === "failed"), data.seasons || []);
+}
 
-  // Active section
-  activeList.innerHTML = "";
-  activeEmpty.style.display = active.length ? "none" : "";
-  for (const d of active) {
-    const name = dlName(d);
-    const pct = d.status === "downloading" ? Math.round((d.progress || 0) * 100) : 0;
-    const item = el("div", "dl-item");
-    const top = el("div", "dl-item-top");
-    top.appendChild(el("span", "dl-name", name));
-    let pctText = d.status === "queued" ? "Queued" : pct + "%";
-    if (d.status === "downloading" && d.speed) pctText += " " + fmtSpeed(d.speed);
-    top.appendChild(el("span", "dl-pct", pctText));
-    item.appendChild(top);
-    const track = el("div", "dl-progress-track");
-    const bar = el("div", "dl-progress");
-    bar.style.width = pct + "%";
-    track.appendChild(bar);
-    item.appendChild(track);
-    const foot = el("div", "dl-item-foot");
-    foot.appendChild(el("span", "dl-size", d.size_bytes ? fmtBytes(d.size_bytes) : ""));
-    const cancel = el("button", "btn btn-ghost dl-cancel", "Cancel");
-    cancel.addEventListener("click", async () => {
-      cancel.disabled = true;
-      try {
-        await api("/downloads/" + d.id, { method: "DELETE" });
-        await refreshDownloads(activeList, activeEmpty, failedList, failedHeader, seasonList);
-      } catch (e) {
-        alert("Could not cancel: " + e.message);
-        cancel.disabled = false;
-      }
-    });
-    foot.appendChild(cancel);
-    item.appendChild(foot);
-    activeList.appendChild(item);
+// The cards stay from one refresh to the next, and only what changed is
+// touched. Building them again (until v0.5.0) moved the highlight to the
+// first button on the page, so Enter stopped another download.
+function showDownloads(page, active, failed, seasons) {
+  // A card that comes or goes redraws the focus map, which scrolls to the
+  // highlight: not if you had scrolled away from it with the mouse.
+  const lit = currentFocus();
+  const box = lit && lit.getBoundingClientRect();
+  focusNoScroll = !!box && (box.top < 0 || box.bottom > window.innerHeight);
+
+  const cardFor = (path, info) => {
+    let card = page.cards.get(path);
+    if (!card) page.cards.set(path, card = makeDlCard(page, path));
+    updateDlCard(card, info);
+    return card;
+  };
+  const seasonCards = seasons.map((j) => cardFor("/downloads/season/" + j.id, seasonJobInfo(j)));
+  const activeCards = active.map((d) => cardFor("/downloads/" + d.id, downloadInfo(d)));
+  page.failed = failed.map((d) => cardFor("/downloads/" + d.id, downloadInfo(d)));
+
+  const listed = new Set([...seasonCards, ...activeCards, ...page.failed]);
+  for (const [path, card] of page.cards) {
+    if (listed.has(card)) continue;
+    // Every button here stops or deletes something, so no other one may
+    // take over the highlight by itself.
+    if (lit === card.btn) leaveFocusGap(page.wrap);
+    card.item.remove();
+    page.cards.delete(path);
   }
+  // Failed first: it takes its cards out of the active list, whose other
+  // cards then don't need to move.
+  placeDlCards(page.failedList, page.failed);
+  placeDlCards(page.activeList, activeCards);
+  placeDlCards(page.seasonList, seasonCards);
 
-  // Failed section
-  failedList.innerHTML = "";
-  failedHeader.style.display = failed.length ? "" : "none";
-  // The header is kept between refreshes (every 3 s): one Clear all, not
-  // one more per refresh.
-  for (const old of failedHeader.querySelectorAll(".dl-clear-all")) old.remove();
+  page.activeEmpty.style.display = active.length ? "none" : "";
+  page.failedHeader.style.display = failed.length ? "" : "none";
+  // Taken out, not just hidden: the arrow keys would still stop on it.
   if (failed.length) {
-    const clearAll = el("button", "btn btn-ghost dl-clear-all", "Clear all");
-    clearAll.addEventListener("click", async () => {
-      clearAll.disabled = true;
-      for (const d of failed) {
-        try { await api("/downloads/" + d.id, { method: "DELETE" }); } catch (e) { /* best-effort */ }
-      }
-      await refreshDownloads(activeList, activeEmpty, failedList, failedHeader, seasonList);
-    });
-    failedHeader.appendChild(clearAll);
-  }
-  for (const d of failed) {
-    const name = dlName(d);
-    const item = el("div", "dl-item dl-item-failed");
-    const top = el("div", "dl-item-top");
-    top.appendChild(el("span", "dl-name", name));
-    top.appendChild(el("span", "dl-pct", "Failed"));
-    item.appendChild(top);
-    // Why it failed (HTTP error, disk full, stopped when the app closed...).
-    if (d.error) item.appendChild(el("div", "muted dl-error", d.error));
-    const foot = el("div", "dl-item-foot");
-    foot.appendChild(el("span", "dl-size", d.size_bytes ? fmtBytes(d.size_bytes) : ""));
-    const remove = el("button", "btn btn-ghost dl-cancel", "Remove");
-    remove.addEventListener("click", async () => {
-      remove.disabled = true;
-      try {
-        await api("/downloads/" + d.id, { method: "DELETE" });
-        await refreshDownloads(activeList, activeEmpty, failedList, failedHeader, seasonList);
-      } catch (e) {
-        alert("Could not remove: " + e.message);
-        remove.disabled = false;
-      }
-    });
-    foot.appendChild(remove);
-    item.appendChild(foot);
-    failedList.appendChild(item);
+    if (!page.clearAll.isConnected) page.failedHeader.appendChild(page.clearAll);
+  } else if (page.clearAll.isConnected) {
+    if (lit === page.clearAll) leaveFocusGap(page.wrap);
+    page.clearAll.remove();
   }
 }
 
-// One card per season download: what it's doing, how far it got, and the
-// episodes that failed (with why). Stop (running) leaves what it started
-// downloading; Dismiss (finished) clears the card.
-function renderSeasonJobs(list, jobs, refresh) {
-  if (!list) return;
-  list.innerHTML = "";
-  for (const j of jobs) {
-    const item = el("div", "dl-item dl-season");
-    const top = el("div", "dl-item-top");
-    top.appendChild(el("span", "dl-name", [j.title, j.label].filter(Boolean).join(" \u00b7 ")));
-    const state = j.status === "running" ? (j.current || "Starting\u2026")
-      : j.status === "stopped" ? "Stopped" : "Done";
-    top.appendChild(el("span", "dl-pct", state));
-    item.appendChild(top);
-    const handled = j.started + j.skipped + j.failed.length;
-    const track = el("div", "dl-progress-track");
-    const bar = el("div", "dl-progress");
-    bar.style.width = (j.total ? Math.round((handled / j.total) * 100) : 0) + "%";
-    track.appendChild(bar);
-    item.appendChild(track);
-    const parts = [`${j.started} of ${j.total} episodes started`];
-    if (j.skipped) parts.push(`${j.skipped} already downloaded`);
-    if (j.failed.length) parts.push(`${j.failed.length} failed`);
-    item.appendChild(el("div", "muted dl-season-sum", parts.join(" \u00b7 ")));
-    for (const f of j.failed) item.appendChild(el("div", "muted dl-error", `${f.episode}: ${f.error}`));
-    const foot = el("div", "dl-item-foot");
-    foot.appendChild(el("span", "dl-size", ""));
-    const btn = el("button", "btn btn-ghost dl-cancel", j.status === "running" ? "Stop" : "Dismiss");
-    btn.title = j.status === "running"
-      ? "Start no more episodes (the ones downloading carry on)" : "Clear this";
-    btn.addEventListener("click", async () => {
-      btn.disabled = true;
-      try {
-        await api("/downloads/season/" + j.id, { method: "DELETE" });
-      } catch (e) {
-        console.warn("[downloads] season stop/dismiss failed:", e);
-      }
-      await refresh();
-    });
-    foot.appendChild(btn);
-    item.appendChild(foot);
-    list.appendChild(item);
+function placeDlCards(list, cards) {
+  cards.forEach((card, i) => {
+    if (list.children[i] !== card.item) list.insertBefore(card.item, list.children[i] || null);
+  });
+}
+
+function downloadInfo(d) {
+  const size = d.size_bytes ? fmtBytes(d.size_bytes) : "";
+  if (d.status === "failed") {
+    // The error says why (HTTP error, disk full, stopped when the app closed...).
+    return { name: dlName(d), state: "Failed", failed: true, errors: d.error ? [d.error] : [], size, action: "Remove" };
   }
+  const pct = d.status === "downloading" ? Math.round((d.progress || 0) * 100) : 0;
+  let state = d.status === "queued" ? "Queued" : pct + "%";
+  if (d.status === "downloading" && d.speed) state += " " + fmtSpeed(d.speed);
+  return { name: dlName(d), state, pct, size, action: "Cancel" };
+}
+
+// A season download: what it's doing, how far it got, and the episodes that
+// failed (with why). Stop (running) leaves what it started downloading;
+// Dismiss (finished) clears the card.
+function seasonJobInfo(j) {
+  const running = j.status === "running";
+  const handled = j.started + j.skipped + j.failed.length;
+  const parts = [`${j.started} of ${j.total} episodes started`];
+  if (j.skipped) parts.push(`${j.skipped} already downloaded`);
+  if (j.failed.length) parts.push(`${j.failed.length} failed`);
+  return {
+    name: [j.title, j.label].filter(Boolean).join(" \u00b7 "),
+    state: running ? (j.current || "Starting\u2026") : j.status === "stopped" ? "Stopped" : "Done",
+    pct: j.total ? Math.round((handled / j.total) * 100) : 0,
+    season: true,
+    summary: parts.join(" \u00b7 "),
+    errors: j.failed.map((f) => `${f.episode}: ${f.error}`),
+    action: running ? "Stop" : "Dismiss",
+    title: running ? "Start no more episodes (the ones downloading carry on)" : "Clear this",
+  };
+}
+
+function makeDlCard(page, path) {
+  // Starts with a text node, for setDlText.
+  const text = (tag, cls) => { const n = el(tag, cls); n.append(document.createTextNode("")); return n; };
+  const card = {
+    path, busy: false, item: el("div", "dl-item"),
+    name: text("span", "dl-name"), state: text("span", "dl-pct"),
+    track: el("div", "dl-progress-track"), bar: el("div", "dl-progress"),
+    summary: text("div", "muted dl-season-sum"), errors: el("div"), errorText: "",
+    size: text("span", "dl-size"), btn: text("button", "btn btn-ghost dl-cancel"),
+  };
+  const top = el("div", "dl-item-top");
+  top.append(card.name, card.state);
+  card.track.append(card.bar);
+  const foot = el("div", "dl-item-foot");
+  foot.append(card.size, card.btn);
+  card.item.append(top, card.track, card.summary, card.errors, foot);
+  card.btn.addEventListener("click", () => removeDownload(page, card));
+  return card;
+}
+
+function updateDlCard(card, info) {
+  setDlText(card.name, info.name);
+  setDlText(card.state, info.state);
+  setDlText(card.summary, info.summary || "");
+  setDlText(card.size, info.size || "");
+  setDlText(card.btn, info.action);
+  card.btn.title = info.title || "";
+  // Still off while its own request is out, whatever this refresh says.
+  card.btn.disabled = card.busy;
+  card.item.classList.toggle("dl-item-failed", !!info.failed);
+  card.item.classList.toggle("dl-season", !!info.season);
+  card.track.style.display = info.failed ? "none" : "";
+  card.summary.style.display = info.summary ? "" : "none";
+  card.bar.style.width = (info.pct || 0) + "%";
+  const errors = info.errors || [];
+  if (errors.join("\n") !== card.errorText) {
+    card.errorText = errors.join("\n");
+    card.errors.replaceChildren(...errors.map((e) => el("div", "muted dl-error", e)));
+  }
+}
+
+// Changes the text node itself: textContent swaps it for a new one, which
+// main.js's observer sees as a changed page, and scrolls to the highlight.
+function setDlText(node, text) {
+  if (node.firstChild.data !== text) node.firstChild.data = text;
+}
+
+// The card's button: Cancel or Remove a download, Stop or Dismiss a season.
+async function removeDownload(page, card) {
+  const action = card.btn.textContent;
+  card.busy = card.btn.disabled = true;
+  try {
+    await api(card.path, { method: "DELETE" });
+  } catch (e) {
+    if (action === "Cancel" || action === "Remove") {
+      alert(`Could not ${action.toLowerCase()}: ${e.message}`);
+      card.busy = card.btn.disabled = false;
+      return;
+    }
+    console.warn("[downloads] season stop/dismiss failed:", e);
+  }
+  // The button comes back with the next answer, which knows what it does now.
+  card.busy = false;
+  await refreshAfterRemoving(page);
+}
+
+async function clearFailedDownloads(page) {
+  page.clearAll.disabled = true;
+  for (const card of [...page.failed]) {
+    try { await api(card.path, { method: "DELETE" }); } catch (e) { /* best-effort */ }
+  }
+  await refreshAfterRemoving(page);
+  page.clearAll.disabled = false;
+}
+
+function refreshAfterRemoving(page) {
+  page.shown = page.asked + 1; // answers already on their way still list what was removed
+  return refreshDownloads(page);
 }
 
 // Download a season: the top source of each aired episode, found and

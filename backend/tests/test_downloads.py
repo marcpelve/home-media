@@ -406,7 +406,7 @@ def test_cancelled_download_is_failed_with_reason(db: Path, tmp_path: Path):
         async def go():
             async with mgr:
                 dl_id = mgr.start("h", "https://cdn/f", filename="f.mkv")
-                await asyncio.sleep(0.1)
+                await _until(lambda: _rows(p)[0]["status"] == "downloading")
                 if how == "cancel":
                     mgr.cancel(dl_id)
                     await mgr.wait_all()
@@ -512,9 +512,8 @@ def test_remove_while_downloading_deletes_after_the_file_closes(db: Path, tmp_pa
     async def body(m):
         dl_id = started["id"] = m.start("h", "https://cdn/f", size_bytes=200 * 1024,
                                         filename="f.mkv")
-        await asyncio.sleep(0.2)  # mid-stream
+        await _until(lambda: Path(_rows(db)[0]["file_path"] or "?").exists())  # mid-stream
         path = _rows(db)[0]["file_path"]
-        assert Path(path).exists()
         assert m.remove(dl_id) is True
         assert unlinked == [], "not deleted while the task has it open"
         return path

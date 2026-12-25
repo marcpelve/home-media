@@ -34,6 +34,8 @@ import sys
 
 from playwright.sync_api import sync_playwright
 
+from hm_fakes import settle, wait_for_home, wait_until
+
 FRONTEND = os.environ.get("HM_FRONTEND", "http://127.0.0.1:5173/index.html")
 results = []
 
@@ -191,12 +193,10 @@ def main():
         page.route("http://127.0.0.1:8790/**", fake.route)
         page.route("https://image.tmdb.org/**", lambda r: r.abort())
         page.goto(FRONTEND)
-        page.wait_for_selector("#power")
-        # #power is in index.html; main.js (the last file) may not have run yet (a loaded PC).
-        page.wait_for_function("typeof boot === 'function'")
+        wait_for_home(page)
         page.evaluate("() => navPush('detail', { id: 207347, type: 'tv' })")
         page.wait_for_selector(".ep-card")
-        page.wait_for_timeout(300)
+        settle(page)  # what's watched comes after the cards
 
         items = season_items(page)
         check("two real seasons listed",
@@ -223,21 +223,17 @@ def main():
 
         before = len(fake.posts("/sources/207347"))
         page.locator(".ep-card").first.click()
-        page.wait_for_timeout(600)
+        page.wait_for_selector(".picker-empty")  # the fake has no sources
         bodies = fake.posts("/sources/207347")[before:]
         check("playing S2 E1 asks for TMDB S1E26",
               any(b and b.get("season") == 1 and b.get("episode") == 26 for b in bodies), bodies)
         page.keyboard.press("Escape")
-        page.wait_for_timeout(200)
-        if not page.query_selector(".ep-picker .season-btn"):
-            page.evaluate("() => navPush('detail', { id: 207347, type: 'tv' })")
-            page.wait_for_selector(".ep-card")
+        page.wait_for_selector(".overlay", state="detached")
 
         # Mark season watched (Season 2): only its aired episodes, TMDB numbers.
         page.click(".ep-picker .group-toggle:has-text('Watched')")
         page.click(".ep-picker .btn-group.open .group-item:has-text('Season 2')")
-        page.wait_for_timeout(500)
-        marks = fake.posts("/watch/complete")
+        marks = wait_until(page, lambda: fake.posts("/watch/complete"))
         check("Mark season watched marks TMDB S1E27-34 (E26 already watched)",
               marks and marks[-1].get("season") == 1
               and marks[-1].get("episodes") == list(range(27, 35)), marks[-1:] if marks else marks)
@@ -247,13 +243,9 @@ def main():
         page.on("dialog", lambda d: (dialogs.append(d.message), d.accept()))
         page.locator(".ep-card[data-ep='3']").click(button="right")
         page.wait_for_function("() => { const m = document.querySelector('.ctx-menu'); "
-                               "return m && !m.textContent.includes('Loading'); }", timeout=5000)
+                               "return m && !m.textContent.includes('Loading'); }")
         page.locator(".ctx-menu .ctx-item", has_text="Download season 2").first.click()
-        for _ in range(50):
-            if fake.posts("/downloads/season"):
-                break
-            page.wait_for_timeout(100)
-        sent = fake.posts("/downloads/season")
+        sent = wait_until(page, lambda: fake.posts("/downloads/season"))
         body = sent[-1] if sent else {}
         check("asked first, with the episode count",
               dialogs and "Season 2 (9 episodes)" in dialogs[-1], dialogs)
@@ -278,12 +270,11 @@ def main():
         check("its bar: handled of total",
               page.eval_on_selector(".dl-season .dl-progress", "e => e.style.width") == "56%")
         page.click(".dl-season .dl-cancel:has-text('Stop')")
-        page.wait_for_function("() => !document.querySelector('.dl-season')", timeout=5000)
+        page.wait_for_function("() => !document.querySelector('.dl-season')")
         check("Stop asks the backend", any(c[0] == "DELETE" and c[1] == "/downloads/season/1"
                                            for c in fake.calls))
         page.evaluate("() => navPush('detail', { id: 207347, type: 'tv' })")
         page.wait_for_selector(".ep-card")
-        page.wait_for_timeout(300)
 
         # Season layout choice -> TMDB order.
         check("Season layout choice shown", page.query_selector("#layout-choice") is not None)
@@ -291,7 +282,7 @@ def main():
         page.click(".set-dropdown .season-item:has-text('TMDB order')")
         page.wait_for_function("document.querySelector('.ep-picker .season-btn') && "
                                "document.querySelector('.ep-picker .season-btn').textContent === 'Season 1' && "
-                               "document.querySelectorAll('.ep-card').length === 37", timeout=5000)
+                               "document.querySelectorAll('.ep-card').length === 37")
         check("choice saved as tmdb", fake.posts("/tmdb/layout/207347")[-1:] == [{"choice": "tmdb"}],
               fake.posts("/tmdb/layout/207347"))
         check("no season name heading for a plain Season 1",
@@ -304,8 +295,7 @@ def main():
         # A show whose TMDB seasons have their own names.
         page.evaluate("() => navPush('detail', { id: 67075, type: 'tv' })")
         page.wait_for_function("document.querySelector('.ep-picker .season-btn') && "
-                               "document.querySelector('.ep-picker .season-btn').textContent === 'Season 2'",
-                               timeout=5000)
+                               "document.querySelector('.ep-picker .season-btn').textContent === 'Season 2'")
         page.wait_for_selector(".ep-card")
         items = season_items(page)
         check("TMDB season names under Season N",
@@ -317,8 +307,7 @@ def main():
         # A season named like the show: no subtitle, no heading.
         page.evaluate("() => navPush('detail', { id: 64196, type: 'tv' })")
         page.wait_for_function("document.querySelector('.ep-picker .season-btn') && "
-                               "document.querySelector('.ep-picker .season-btn').textContent === 'Season 1'",
-                               timeout=5000)
+                               "document.querySelector('.ep-picker .season-btn').textContent === 'Season 1'")
         page.wait_for_selector(".ep-card")
         items = season_items(page)
         check("season 1 named like the show: no subtitle",

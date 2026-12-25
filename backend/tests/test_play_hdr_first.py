@@ -207,18 +207,17 @@ def test_a_failed_load_switches_back_and_unpauses(env):
 
 
 def test_settle_time_only_after_a_switch(env, monkeypatch):
-    import time
-    monkeypatch.setattr(play_router, "_HDR_SETTLE_S", 3.0)
-    mpv, sw = FakeMpv("bt.1886"), FakeSwitcher()
-    _setup(mpv, sw)
-    t = time.monotonic()
-    _play(env)
-    assert time.monotonic() - t < 2.5   # SDR: no settle wait
-    mpv, sw = FakeMpv("pq"), FakeSwitcher()
-    _setup(mpv, sw)
-    t = time.monotonic()
-    _play(env)
-    assert time.monotonic() - t >= 2.9  # HDR: the display gets its time
+    monkeypatch.setattr(play_router, "_HDR_SETTLE_S", 1.75)
+    for gamma, waits in (("bt.1886", []), ("pq", [("wait", 1.75)])):
+        mpv = FakeMpv(gamma)
+        sw = FakeSwitcher(mpv=mpv)
+        _setup(mpv, sw)
+        with monkeypatch.context() as m:
+            m.setattr(play_router.time, "sleep", lambda s: mpv.calls.append(("wait", s)))
+            _play(env)
+        # Between the switch and the first frame: the display gets its time.
+        after = mpv.calls[mpv.calls.index("hdr") + 1:]
+        assert after == [*waits, "resume"]
 
 
 # --- The watcher honours hdr_checked ----------------------------------------

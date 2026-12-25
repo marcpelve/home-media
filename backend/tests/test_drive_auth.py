@@ -417,15 +417,6 @@ def test_make_cloud_backend_explicit_local_rollback(db: str, tmp_path: Path):
     assert backend.root == root
 
 
-def test_make_cloud_backend_explicit_drive_no_tokens(db: str):
-    """Explicit drive + no tokens -> None."""
-    _set(db, "storage_backend", "drive")
-    _set(db, "drive_root_folder_id", "folder_123")
-
-    backend = make_cloud_backend(db)
-    assert backend is None
-
-
 # ---------------------------------------------------------------------------
 # Tests: settings view/update
 # ---------------------------------------------------------------------------

@@ -15,13 +15,16 @@ bridge is a stub, so no backend, DB or keys are needed.
   python desktop/tests/smoke_nowplaying.py
 
 HM_FRONTEND overrides the frontend URL (the test runner serves on a free
-port). Takes about 20 s (the screen polls every 2 s). Exit code 0 when every
-check passes.
+port). The page's clock is Playwright's, so the 2 s between the screen's polls
+take no time. Exit code 0 when every check passes.
 """
 import os
 import sys
 
+from playwright.sync_api import TimeoutError as PlaywrightTimeout
 from playwright.sync_api import sync_playwright
+
+from hm_fakes import freeze, settle, wait_for_home
 
 FRONTEND = os.environ.get("HM_FRONTEND", "http://127.0.0.1:5173/index.html")
 results = []
@@ -62,10 +65,10 @@ def open_now_playing(browser, positions):
         return r.fulfill(json={})
 
     page.route("http://127.0.0.1:8790/**", route)
+    page.clock.install()
     page.goto(FRONTEND)
-    page.wait_for_selector("#power")
-    # #power is in index.html; main.js (the last file) may not have run yet (a loaded PC).
-    page.wait_for_function("typeof boot === 'function'")
+    wait_for_home(page)
+    freeze(page)  # the screen polls only when poll() says so
     page.evaluate("""() => {
       cacheSet(detailKey(79744, "tv"), { id: 79744, _type: "tv", name: "The Rookie" });
       navPush("nowplaying", { id: 79744, type: "tv", source: { quality: "1080p" },
@@ -75,8 +78,24 @@ def open_now_playing(browser, positions):
     return page, posts
 
 
+def left_screen(page):
+    try:
+        page.wait_for_selector(".nowplaying", state="detached", timeout=15000)
+        return True
+    except PlaywrightTimeout:
+        return False
+
+
 PLAYING = {"playing": True, "ended": False, "error": None,
            "time_pos": 100.0, "duration": 2700.0, "pause": False}
+
+
+def poll(page, times=1):
+    """The screen's next poll(s) of /play/position, 2 s apart, and what it
+    does with the answer. One that no longer polls just gets the time."""
+    for _ in range(times):
+        page.clock.run_for(2000)
+        settle(page)
 
 
 def view(page):
@@ -90,17 +109,13 @@ def main():
         # Plays for a few polls, then the backend reports the end of file.
         ended = dict(PLAYING, playing=False, ended=True, time_pos=None)
         page, posts = open_now_playing(browser, [PLAYING, PLAYING, PLAYING, ended])
-        page.wait_for_timeout(4500)
+        poll(page, 3)
         check("playing: shows the position", "1:40" in page.inner_text(".nowplaying"),
               page.inner_text(".nowplaying")[:80])
         check("playing: no /play/progress saves from the screen",
               "/play/progress" not in posts, str(posts))
-        try:
-            page.wait_for_selector(".nowplaying", state="detached", timeout=8000)
-            left = True
-        except Exception:
-            left = False
-        check("ended: leaves Now Playing by itself", left)
+        poll(page)
+        check("ended: leaves Now Playing by itself", left_screen(page))
         check("ended: back on the previous screen", view(page) != "nowplaying", str(view(page)))
         check("ended: no save calls (the backend saved)", "/play/progress" not in posts,
               str(posts))
@@ -109,22 +124,21 @@ def main():
         # mpv closed with its own keys: the watcher reports playing false.
         closed = dict(PLAYING, playing=False, ended=False)
         page, posts = open_now_playing(browser, [PLAYING, closed])
-        try:
-            page.wait_for_selector(".nowplaying", state="detached", timeout=8000)
-            left = True
-        except Exception:
-            left = False
-        check("closed with q: leaves Now Playing", left)
+        poll(page)
+        check("playing: stays on the screen", view(page) == "nowplaying", str(view(page)))
+        poll(page)
+        check("closed with q: leaves Now Playing", left_screen(page))
         page.close()
 
         # A file that never played.
         failed = {"playing": False, "ended": True, "error": "Couldn't play this file",
                   "time_pos": None, "duration": None, "pause": None}
         page, posts = open_now_playing(browser, [failed])
-        page.wait_for_selector(".np-error", timeout=6000)
+        poll(page)
+        page.wait_for_selector(".np-error")
         check("load error: says Couldn't play this file",
               "Couldn't play this file" in page.inner_text(".np-error"))
-        page.wait_for_timeout(2500)
+        poll(page, 2)
         check("load error: stays on the screen", view(page) == "nowplaying", str(view(page)))
         focused = page.evaluate("() => document.activeElement && document.activeElement.textContent")
         check("load error: Back button has focus", focused == "Back", str(focused))
@@ -137,7 +151,7 @@ def main():
                                "starting": False, "error": None, **kw}
         steps = [dict(PLAYING, playing_now=ep(10), next=None, source=None)]
         page, posts = open_now_playing(browser, steps)
-        page.wait_for_timeout(2300)
+        poll(page)
         check("next: no button before there is one", page.locator(".np-next").count() == 0)
         steps_now = dict(PLAYING, playing_now=ep(10), next=nxt(11), source=None)
         page.unroute("http://127.0.0.1:8790/**")
@@ -156,18 +170,20 @@ def main():
             return r.fulfill(json={})
 
         page.route("http://127.0.0.1:8790/**", route)
-        page.wait_for_selector(".np-next", timeout=5000)
+        poll(page)
+        page.wait_for_selector(".np-next")
         check("next: the button names the episode",
               page.inner_text(".np-next") == "Next episode (S8 E11)", page.inner_text(".np-next"))
         page.keyboard.press("ArrowRight")
         page.keyboard.press("Enter")
-        page.wait_for_timeout(2300)
+        settle(page)
+        poll(page)
         check("next: the arrow keys and Enter reach it", "/play/next" in posts, str(posts))
         check("next: says it's starting", "Starting S8 E11" in page.inner_text(".nowplaying")
               and page.locator(".np-next").is_disabled(), page.inner_text(".nowplaying"))
         state["p"] = dict(PLAYING, playing_now=ep(11), next=nxt(12), time_pos=5.0,
                           source={"quality": "4K", "size": 9.5, "provider": "nyaa"})
-        page.wait_for_timeout(2300)
+        poll(page)
         txt = page.inner_text(".nowplaying")
         check("next: the screen follows", "Season 8, Episode 11" in txt and "4K" in txt
               and "9.5 GB" in txt and "S8 E12" in txt and "Starting" not in txt, txt)
@@ -176,7 +192,7 @@ def main():
         check("next: the show's page opens on it", page.evaluate(
             "() => playedOn && playedOn.left.has('8:10') && playedOn.episode === 11"))
         state["p"] = dict(state["p"], next=nxt(12, error="no sources found"))
-        page.wait_for_timeout(2300)
+        poll(page)
         check("next: says why it couldn't", "Couldn't get S8 E12: no sources found"
               in page.inner_text(".nowplaying") and page.locator(".np-next").is_enabled())
         page.screenshot(path=os.environ["HM_SHOT"]) if os.environ.get("HM_SHOT") else None
@@ -184,9 +200,9 @@ def main():
 
         # Stop: only /play/quit, which saves on the backend.
         page, posts = open_now_playing(browser, [PLAYING])
-        page.wait_for_timeout(2500)
+        poll(page)
         page.click(".np-controls .btn")
-        page.wait_for_selector(".nowplaying", state="detached", timeout=5000)
+        page.wait_for_selector(".nowplaying", state="detached")
         check("stop: sends /play/quit", "/play/quit" in posts, str(posts))
         check("stop: no /play/progress", "/play/progress" not in posts, str(posts))
         page.close()

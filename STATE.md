@@ -1123,6 +1123,31 @@ Full design: PLAN.md. This file tracks multi-session progress.
   2 s. No warnings in its log. Silo S1E2 on the dev PC had no chapters
   either, so Skip intro still waits for a file that names its intro; the user
   will report when he finds one.
+- (2026-12-24) Downloads: the highlight stays on its button (review
+  2026-12-24 §1, branch v0.5.1/round-1). The page kept rebuilding its cards
+  every 3 s; now a card stays and only its text changes. When the highlighted
+  card goes away, nothing is highlighted until an arrow key: every button
+  there stops or deletes something. Late answers no longer undo a newer state.
+- (2026-12-24) The tests, audited for speed (the user's wish, left over from
+  the refactor). Backend: 300 s to 31 s on GitHub's Windows machine. Nearly
+  all of it was starting the app for each test: the certificate list, 0.15 s
+  for each of its clients, and SQLite waiting for the disk after every
+  statement. Then several processes, and waiting for events instead of fixed
+  times. Two duplicates removed; three tests that checked too little fixed
+  (one never tested what its name said: a Stop during the lookup). Each
+  changed test was seen failing on broken code.
+- (2026-12-24) Browser tests: 201 s of work to 59 s (113 s to 45 s for the
+  whole run on 2 cores). They wait for what happens, and the app's own timers
+  run on Playwright's clock. Half the logical cores (4 to 8) instead of a
+  fixed 4, the longest first. No check lost; 67 of 70 deliberate breaks in
+  the frontend were caught, and the other 3 changed nothing you could see.
+- (2026-12-24) The user's build of v0.5.1/round-1 (e2813ad): Downloads fix
+  good. Backend tests 6 s (were 120 s). Browser tests 53 s, because 7 of 20
+  failed side by side and only passed alone. Cause, there since they first ran
+  in parallel: the web server in run_all.py let 5 connections wait, and
+  Windows refuses the next ones (Linux doesn't), so a page missed a script.
+  Now 128. On GitHub's Windows machine, 8 at a time, three runs each: 7 to 12
+  failures before, none after, 28 to 31 s.
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 
