@@ -221,6 +221,7 @@ function toast(msg) {
   let t = document.getElementById("app-toast");
   if (!t) {
     t = el("div", "app-toast");
+    t.id = "app-toast"; // or a second one leaves the first on screen
     document.body.appendChild(t);
   }
   t.textContent = msg;
