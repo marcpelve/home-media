@@ -129,7 +129,7 @@ STATE.md has one entry per step, PLAN.md S22 the as-built notes.
   version, so the next sync doesn't read it back (0.4.4).
 - **A test that measures time needs a wide gap** between working and broken:
   GitHub's Windows machines stall for seconds, and `time.monotonic()` ticks
-  every 16 ms there on Python 3.12.
+  every 16 ms on Python 3.12 (what CI used up to 0.5.0).
 - **A page that waits for data must check `viewGen`** before drawing, or a
   slow answer replaces the page the user moved on to.
 - **About can show a different backend build than the app's:** the app

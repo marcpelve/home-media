@@ -49,21 +49,25 @@ Playback design and the Kodi comparison: docs/playback-smoothness.md.
               mpv_news.py (what changed in mpv since our pin),
               anime_survey.py (how TMDB lays out anime seasons),
               anime_source_probe.py (which anime sources answer),
+              update-python-packages.bat ("Python" below),
               scrape_timing.py (time per source provider).
               The test worktree has no venv: run Python scripts with
               C:\ai\repos\home-media\backend\.venv\Scripts\python.
 - desktop/tests/  headless browser tests (Playwright), all faked (no
               backend). run_all.py serves desktop/src on a free port and runs
-              every smoke_*.py; build-test.bat runs it as step 3/7 (needs
-              Playwright in backend/.venv once; SKIP_BROWSER_TESTS=1 skips).
+              every smoke_*.py; build-test.bat runs it as step 3/7
+              (SKIP_BROWSER_TESTS=1 skips).
               A test that needs a real backend sets REQUIRES_DEV_BACKEND = True
               and is skipped there.
 - data/       runtime (dev): SQLite DB, caches, downloads (gitignored).
               The installed app uses %LOCALAPPDATA%\HomeMedia instead.
 - backend/.env  secrets - gitignored. NEVER commit, NEVER print, NEVER sync.
-- .github/workflows/release.yml  tag `v*.*.*` -> build, bundle pinned mpv,
-              sign, publish. It also builds in the Google client from the
-              DRIVE_CLIENT_* repository secrets (app/drive_client.py).
+- .github/workflows/release.yml  tag `v*.*.*` -> tests, build (with the
+              pinned mpv), sign, publish. Started by hand it is a trial run:
+              everything but publish. Only the sign job has the signing key,
+              only publish can change releases: keep it that way. The build
+              job builds in the Google client from the DRIVE_CLIENT_*
+              repository secrets (app/drive_client.py).
 - .github/workflows/tests.yml  every push except .md-only ones: backend
               tests on Windows, browser tests on Linux, and the pinned
               mpv.exe itself on Windows ("mpv" below). A test that measures
@@ -77,10 +81,19 @@ Playback design and the Kodi comparison: docs/playback-smoothness.md.
               logs to the console).
 
 ## Python
-- Python 3.14 on this box (the plan said 3.11); CI builds with 3.12. Both
-  work for our stack. Venv lives at backend/.venv.
+- Python 3.14 everywhere: this box, GitHub's tests and releases (3.14.6 or
+  newer). Venv lives at backend/.venv.
 - Create venv:   py -3.14 -m venv backend/.venv
 - Install deps:  backend/.venv/Scripts/pip install -r backend/requirements.txt -r backend/requirements-dev.txt
+  then once `backend/.venv/Scripts/python -m playwright install --only-shell chromium`.
+  build-test.bat and sync-main.bat do both by themselves (sync-main without
+  the browser).
+- Packages: requirements.in and requirements-dev.in are the lists to edit. The
+  .txt files are made from them, with exact versions and checksums, and
+  releases, GitHub's tests and the venv all install those: never edit them.
+  To get newer versions, about once per release: on a branch in a worktree,
+  `scripts\update-python-packages.bat`, commit both .txt files, push, and build
+  it like any change. It skips versions younger than 7 days.
 - Run backend:   from backend/ ->  .venv/Scripts/python -m uvicorn app.main:app --host 127.0.0.1 --port 8790
 - Run tests:     backend/.venv/Scripts/python -m pytest backend/tests -q
   The whole folder runs in up to 8 processes (pytest-xdist, set in
@@ -237,13 +250,18 @@ for the hm-test cleanup in step 5.
 1. Bump the version in five files: desktop/package.json,
    desktop/package-lock.json (two places), desktop/src-tauri/tauri.conf.json,
    desktop/src-tauri/Cargo.toml, and the `desktop` package in Cargo.lock.
-   Open a release PR (release/vX.Y.Z).
+   Open a release PR (release/vX.Y.Z). After changes to release.yml, the user
+   can do a trial run once it's merged: on GitHub, Actions > Release > Run
+   workflow. It publishes nothing. From main its Sign job is refused once the
+   `release` environment is limited to `v*` tags; the build is tested then.
 2. After the user merges, the user pushes the tag (Claude's GitHub access
    can't push tags) with the dashboard's Tag release, or: `git tag -a vX.Y.Z -m "Home Media vX.Y.Z"` on main, then
    `git push origin vX.Y.Z`.
-3. Check the release: published (not draft), workflow green, assets = setup
-   .exe + .sig, .nsis.zip + .sig, latest.json; latest.json's version matches
-   and its url downloads.
+3. Check the release: workflow green, published (not a draft) and marked
+   Latest, assets = Home.Media_X.Y.Z_x64-setup.exe, its .sig and latest.json
+   (no .nsis.zip since 0.5.1: no version ever used it); latest.json's version
+   matches and its url downloads. A draft means Publish stopped halfway:
+   Re-run failed jobs replaces it.
 4. The user deletes the merged branches on GitHub (the dashboard's Delete
    finished, or the branch's PR page). gh-pages stays.
 5. The user runs Sync main, or `scripts\sync-main.bat`, on the dev PC (parity + cleanup +
@@ -255,6 +273,31 @@ for the hm-test cleanup in step 5.
    agents. Dates are the user's local date.
 7. If a release changes what the app does with Google data, update
    privacy.html on gh-pages too.
+
+Going back after a bad release (the user does it):
+1. On GitHub, edit the bad release and tick "Set as a pre-release". The app
+   is then offered the version before it (check that it now says "Latest").
+2. The updater never goes back by itself: on each PC that has the bad one,
+   close the app and run the setup .exe of the version before it.
+3. The older version opens today's database (checked up to 0.5.0).
+4. Fix it in a new version number. Never reuse or move a tag.
+
+### Changing the signing key
+An installed app accepts only updates signed with the key it was built with
+(`pubkey` in tauri.conf.json). So a new key takes two releases, and the
+user does everything that touches the private key; never ask for it.
+1. The user makes the pair (`tauri signer generate`) and keeps the private key
+   and its password in the password manager. Only the .pub text goes into
+   `pubkey`, in the release PR.
+2. That release is still signed with the OLD key. Its secrets stay as they are.
+3. When every PC runs it (Settings > About: that version, no "Test build"):
+   the new key and password become secrets of the `release` environment, a
+   trial run from that release's tag proves them, and the old repository
+   secret is deleted. The DRIVE_CLIENT_* secrets stay.
+4. A PC that missed that release refuses the next one ("signature" error, the
+   old version keeps working): run the newest setup .exe there by hand.
+The Sign job stops, before anything is published, when the key isn't the one
+that the version out now accepts.
 
 ## Domain rules that bit us
 - A title is (tmdb_id, type). TMDB reuses numbers across movies and shows
@@ -370,6 +413,9 @@ for the hm-test cleanup in step 5.
   kodi_stub.py - never edit the library's own files. One deliberate
   exception exists: the piratebay.py shadowed-import fix (commit 88b0242);
   re-apply it if the vendored copy is ever refreshed.
+  Never "fix" the functions in its modules/client.py that work with code from
+  a page, even if they look broken: they must stay as they are. Look at them
+  again whenever the vendored copy is refreshed.
 - The API only accepts browser requests from the Tauri webview and local
   dev origins (ALLOWED_ORIGINS / ALLOWED_ORIGIN_REGEX in backend/app/main.py;
   anything else gets 403). If the frontend's origin changes, update that

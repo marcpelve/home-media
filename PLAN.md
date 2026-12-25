@@ -48,7 +48,7 @@ implementation differs.
   As built: Tauri v2 with a vanilla JS/CSS frontend (desktop/src/, no
   framework or bundler) - lighter, and nothing needed React. The backend
   (not the shell) spawns mpv.
-- Backend: Python 3.11 (as built: 3.14 on the dev box, 3.12 in CI), FastAPI (async), SQLite (stdlib sqlite3). Runs as a
+- Backend: Python 3.11 (as built: 3.14, in CI too since 0.5.1), FastAPI (async), SQLite (stdlib sqlite3). Runs as a
   local service bound to 127.0.0.1.
 - Scrape: Cocoscrapers (standalone, see S8.4) -> best {hash, magnet, quality,
   size, seeders}.
