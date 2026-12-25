@@ -621,11 +621,14 @@ P-M7 Rollback / safety (runbook)
 
   Rollback levels:
   - L1 — stop Drive sync (keep local-folder snapshot sync):
-      `PUT /settings {"storage_backend": "local"}` (or delete the key).
+      `PUT /settings {"storage_backend": "local"}`.
       make_cloud_backend() then builds a LocalFolderBackend rooted at
-      `data/storage` (machine-local, never shared), so the 5-minute loop
+      `storage` next to the database (machine-local, never shared; or
+      `storage_local_root`), so the 5-minute loop
       keeps writing a local snapshot and nothing reaches Google Drive.
       No code change; effective on the next sync tick (~5 min).
+      Without that setting a PC that isn't connected to Drive syncs nowhere
+      (v0.5.1); its changes stay pending until it is.
   - L2 — stop Drive permanently: L1 + delete the Drive credentials from
       settings (drive_client_id/secret, drive_access_token/refresh_token,
       drive_root_folder_id). The /drive/* routes then report disconnected.

@@ -14,6 +14,7 @@ import logging
 import secrets
 import sqlite3
 import time
+from pathlib import Path
 from urllib.parse import urlencode
 
 import httpx
@@ -343,6 +344,10 @@ def make_cloud_backend(
     WHY per-use: a cached access token expires after ~1h, so every sync
     operation goes through this factory to get a fresh (or refreshed) token.
     Returns None when Drive is not connected or configuration is incomplete.
+    The local folder is only for tests, development and the rollback in PLAN
+    S16: it's used when a setting asks for it. Without one, a PC that isn't
+    connected (or after Disconnect) used to sync to data/storage in the
+    working directory: inside the program folder, for the installed app.
     *timeout* goes to create_backend (a short one while the app closes).
     """
     settings: dict = {}
@@ -391,6 +396,11 @@ def make_cloud_backend(
             eff["drive_root_folder_id"] = _get_setting(
                 db_path, "drive_root_folder_id"
             )
+    elif not settings.get("storage_local_root"):
+        if settings.get("storage_backend") != "local":
+            return None
+        # Next to the database: data/storage in a checkout.
+        eff["storage_local_root"] = str(Path(db_path).parent / "storage")
 
     try:
         return create_backend(eff, timeout)

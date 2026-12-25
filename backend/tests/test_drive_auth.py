@@ -392,8 +392,27 @@ def test_make_cloud_backend_auto_drive_when_connected(db: str):
     assert backend.access_token == "at_valid"
 
 
+def test_make_cloud_backend_without_drive_or_a_folder(db: str, tmp_path: Path, monkeypatch):
+    """Never connected, or after Disconnect: nothing to sync to. It was
+    data/storage in the working directory, which for the installed app is
+    inside its own program folder."""
+    program = tmp_path / "program"
+    program.mkdir()
+    monkeypatch.chdir(program)
+    assert make_cloud_backend(db) is None
+    for key in ("drive_access_token", "drive_refresh_token", "drive_access_expires_at"):
+        _set(db, key, "")  # what Disconnect leaves behind
+    _set(db, "drive_root_folder_id", "folder_123")
+    assert make_cloud_backend(db) is None
+    # Asked for in the settings: next to the database.
+    _set(db, "storage_backend", "local")
+    assert make_cloud_backend(db).root == Path(db).parent / "storage"
+    assert list(program.iterdir()) == []
+
+
 def test_make_cloud_backend_auto_local_when_unconnected(db: str, tmp_path: Path):
-    """No tokens, no explicit storage_backend -> LocalFolderBackend."""
+    """No tokens, no explicit storage_backend, but a folder is set ->
+    LocalFolderBackend."""
     root = tmp_path / "storage"
     _set(db, "storage_local_root", str(root))
 
