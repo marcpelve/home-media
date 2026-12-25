@@ -577,6 +577,7 @@ class TorboxClient:
         Torbox's mylist cache. Bounded by _ADD_WAIT_SECONDS."""
         deadline = time.monotonic() + _ADD_WAIT_SECONDS
         last = None
+        not_there = False
         for delay in _ADD_POLL_DELAYS:
             await self._sleep(delay)
             try:
@@ -585,7 +586,13 @@ class TorboxClient:
                 if not last or not last.get("files"):
                     last = await self.find_in_account(hash, bypass_cache=True) or last
             except TorboxError as e:
-                log.warning("resolve %s: polling the new torrent failed: %s", hash[:12], e)
+                if e.status != 404:
+                    log.warning("resolve %s: polling the new torrent failed: %s", hash[:12], e)
+                elif not not_there:
+                    # Normal for a few seconds after adding it. resolve warns
+                    # when the wait ends without files.
+                    not_there = True
+                    log.info("resolve %s: not in Torbox's list yet, waiting", hash[:12])
             except httpx.HTTPError as e:
                 log.warning("resolve %s: polling the new torrent failed: %s", hash[:12],
                             type(e).__name__)

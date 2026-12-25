@@ -250,6 +250,29 @@ def test_network_failure_while_polling_new_torrent(tmp_path):
     assert "still preparing" in result["error"]
 
 
+@pytest.mark.parametrize("appears", [True, False])
+def test_a_new_torrent_not_listed_yet_is_a_normal_wait(tmp_path, caplog, appears):
+    """Torbox answers 404 ITEM_NOT_FOUND for a moment after adding: one INFO
+    line, and a warning only when the files never come."""
+    class SlowToList(FakeTorbox):
+        asked = 0
+
+        def __call__(self, request):
+            if request.url.path.endswith("/mylist") and "id" in request.url.params:
+                self.asked += 1
+                if not appears or self.asked <= 4:
+                    return err(404, "ITEM_NOT_FOUND", "Torrent not found")
+            return super().__call__(request)
+
+    with caplog.at_level(logging.INFO, logger="app.torbox"):
+        result, _ = run_resolve(tmp_path, SlowToList())
+    assert bool(result["files"]) == appears
+    said = [r for r in caplog.records if "not in Torbox's list yet" in r.getMessage()]
+    assert [r.levelname for r in said] == ["INFO"]
+    warned = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    assert len(warned) == (0 if appears else 1) and all("not ready after" in w for w in warned)
+
+
 # ---------------------------------------------------------------------------
 # /sources/resolve
 # ---------------------------------------------------------------------------
