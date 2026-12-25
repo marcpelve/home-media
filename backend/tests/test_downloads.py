@@ -600,3 +600,259 @@ def test_a_lookup_never_holds_downloads_for_long(db: Path, tmp_path: Path, monke
 
     _run(mgr, client, body)
     assert stream.read == 10 and _rows(db)[0]["status"] == "done"
+
+
+# -- what may be written ---------------------------------------------------------
+
+@pytest.mark.parametrize("filename,url", [
+    ("Some.Movie.2160p.mkv.exe", "https://cdn/x.mkv"), ("a/readme.txt", "https://cdn/x.mkv"),
+    (None, "https://cdn/setup.exe"), (None, "https://cdn/x")])
+def test_only_videos_are_ever_written(db: Path, tmp_path: Path, filename, url):
+    _seed_title(db, type_="movie", title="Film")
+    asked = []
+    client = _client(lambda r: asked.append(r) or httpx.Response(200, content=b"body"))
+    mgr = DownloadManager(db_path=db, dest_dir=tmp_path / "d", client=client)
+
+    def body(m):
+        with pytest.raises(dl_mod.DownloadRefused):
+            m.start("h", url, title_id=1, media_type="movie", filename=filename)
+
+    _run(mgr, client, body)
+    assert not asked and _rows(db) == [] and list((tmp_path / "d").rglob("*")) == []
+
+
+# -- a full disk -------------------------------------------------------------------
+
+GB = 1024 ** 3
+
+
+@pytest.fixture
+def disk(monkeypatch):
+    """disk["free"] is what Windows says is free."""
+    free = {"free": 100 * GB}
+    monkeypatch.setattr(dl_mod.shutil, "disk_usage",
+                        lambda p: type("Usage", (), {"free": free["free"]})())
+    return free
+
+
+def _start(m, episode=1, **kw):
+    return m.start("h", f"https://cdn/{episode}.mkv", title_id=1, media_type="tv", season=1,
+                   episode=episode, **kw)
+
+
+def test_a_download_that_wouldnt_fit_isnt_started(db: Path, tmp_path: Path, disk):
+    _seed_title(db)
+    disk["free"] = 11 * GB
+    client = _client(lambda r: httpx.Response(200, content=b"body"))
+    mgr = DownloadManager(db_path=db, dest_dir=tmp_path / "d", client=client)
+
+    def body(m):
+        with pytest.raises(dl_mod.NoSpace) as e:
+            _start(m, size_bytes=10 * GB)
+        assert str(e.value) == ("Not enough disk space. This needs 10.0 GB plus 2.0 GB to spare, "
+                                "and 11.0 GB is free.")
+        assert m.list() == []
+        disk["free"] = 12 * GB
+        _start(m, size_bytes=10 * GB)
+
+    _run(mgr, client, body)
+    assert [r["status"] for r in _rows(db)] == ["done"]
+
+
+def test_what_running_downloads_still_need_isnt_free(db: Path, tmp_path: Path, disk):
+    _seed_title(db)
+    disk["free"] = 20 * GB
+    client = _client(lambda r: httpx.Response(200, content=b"body"))
+    mgr = DownloadManager(db_path=db, dest_dir=tmp_path / "d", client=client)
+
+    async def body(m):
+        _start(m, 1, size_bytes=12 * GB)
+        with pytest.raises(dl_mod.NoSpace, match="8.0 GB is free after the downloads"):
+            _start(m, 2, size_bytes=12 * GB)
+        await m.wait_all()
+        _start(m, 2, size_bytes=12 * GB)  # nothing is running any more
+
+    _run(mgr, client, body)
+    assert [r["status"] for r in _rows(db)] == ["done", "done"]
+
+
+def test_a_retry_only_needs_room_for_the_rest(db: Path, tmp_path: Path, disk):
+    _seed_title(db, type_="movie", title="M")
+    dest = tmp_path / "d" / "M (2020)" / "M (2020).mkv"
+    dest.parent.mkdir(parents=True)
+    dest.write_bytes(b"x" * 1000)
+    conn = sqlite3.connect(db)
+    conn.execute("INSERT INTO downloads (title_id, type, hash, file_path, status) "
+                 "VALUES (1, 'movie', 'h', ?, 'failed')", (str(dest),))
+    conn.commit(); conn.close()
+    disk["free"] = dl_mod.KEEP_FREE_BYTES + 500
+    client = _client(lambda r: httpx.Response(206, content=b"y" * 500,
+                                              headers={"content-range": "bytes 1000-1499/1500"}))
+    mgr = DownloadManager(db_path=db, dest_dir=tmp_path / "d", client=client)
+
+    def body(m):
+        with pytest.raises(dl_mod.NoSpace):
+            m.start("h", "https://cdn/m.mkv", title_id=1, media_type="movie", size_bytes=1501)
+        assert [r["status"] for r in m.list()] == ["failed"], "the earlier try is still listed"
+        m.start("h", "https://cdn/m.mkv", title_id=1, media_type="movie", size_bytes=1500)
+
+    _run(mgr, client, body)
+    assert dest.read_bytes() == b"x" * 1000 + b"y" * 500
+
+
+def test_an_unknown_size_is_checked_once_the_server_says(db: Path, tmp_path: Path, disk):
+    _seed_title(db)
+    client = _client(lambda r: httpx.Response(200, headers={"content-length": str(200 * GB)},
+                                              stream=_CountingBody()))
+    mgr = DownloadManager(db_path=db, dest_dir=tmp_path / "d", client=client)
+    _run(mgr, client, lambda m: _start(m))
+    row = _rows(db)[0]
+    assert row["status"] == "failed" and "This needs 200.0 GB" in row["error"]
+    assert not Path(row["file_path"]).exists()
+
+    disk["free"] = GB  # and with nothing known, there has to be some room
+    mgr = DownloadManager(db_path=db, dest_dir=tmp_path / "d", client=client)
+
+    async def body():
+        with pytest.raises(dl_mod.NoSpace, match="Only 1.0 GB is free"):
+            _start(mgr, 2)
+    asyncio.run(body())
+
+
+def _full_database(mgr, monkeypatch):
+    """The database takes nothing while full["on"]."""
+    full, real = {"on": True}, mgr._db_update
+
+    def update(dl_id, **fields):
+        if full["on"]:
+            e = sqlite3.OperationalError("database or disk is full")
+            e.sqlite_errorcode = sqlite3.SQLITE_FULL
+            raise e
+        real(dl_id, **fields)
+
+    monkeypatch.setattr(mgr, "_db_update", update)
+    return full
+
+
+def test_a_disk_that_fills_up_ends_as_failed_without_the_database(
+        db: Path, tmp_path: Path, monkeypatch):
+    _seed_title(db)
+    client = _client(lambda r: httpx.Response(200, content=b"body"))
+    mgr = DownloadManager(db_path=db, dest_dir=tmp_path / "d", client=client)
+    full = _full_database(mgr, monkeypatch)
+
+    class FullFile:
+        def write(self, chunk):
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(dl_mod, "open", lambda *a: FullFile(), raising=False)
+
+    async def body(m):
+        first = _start(m)
+        await m.wait_all()
+        assert _rows(db)[0]["status"] == "queued", "the database never heard"
+        [d] = m.list()
+        assert (d["status"], d["error"]) == ("failed", "Disk full")
+        assert m.row_state(first) == {"status": "failed", "error": "Disk full"}
+        assert not m.has_episode(1, "tv", 1, 1)
+        full["on"] = False
+        m.list()  # the page asks every few seconds
+        assert (_rows(db)[0]["status"], _rows(db)[0]["error"]) == ("failed", "Disk full")
+        monkeypatch.delattr(dl_mod, "open")
+        assert _start(m) != first
+
+    _run(mgr, client, body)
+    assert [r["status"] for r in _rows(db)] == ["done"]
+
+
+def test_a_full_disk_gets_some_room_back(db: Path, tmp_path: Path, monkeypatch):
+    """The partial file is kept to go on from, as after any failure, minus its
+    end: SQLite can't even be read without any room."""
+    _seed_title(db)
+    monkeypatch.setattr(dl_mod, "ROOM_BYTES", 1000)
+    served = []
+
+    def handler(r):
+        served.append(r.headers.get("range"))
+        if len(served) == 1:
+            return httpx.Response(200, stream=_CountingBody())
+        return httpx.Response(206, content=b"end", headers={
+            "content-range": f"bytes 0-2/{dl_mod.CHUNK_BYTES + 3}"})
+
+    client = _client(handler)
+    mgr = DownloadManager(db_path=db, dest_dir=tmp_path / "d", client=client)
+
+    class Fills:
+        def __init__(self, path, mode):
+            self.f = open(path, mode)
+
+        def write(self, chunk):
+            if self.f.tell() >= dl_mod.CHUNK_BYTES:
+                raise OSError(errno.ENOSPC, "No space left on device")
+            self.f.write(chunk)
+
+        def close(self):
+            self.f.close()
+
+    monkeypatch.setattr(dl_mod, "open", Fills, raising=False)
+
+    async def body(m):
+        _start(m)
+        await m.wait_all()
+        [d] = m.list()
+        assert (d["status"], d["error"]) == ("failed", "Disk full")
+        assert Path(d["file_path"]).stat().st_size == dl_mod.CHUNK_BYTES - 1000
+        monkeypatch.delattr(dl_mod, "open")
+        _start(m)
+
+    _run(mgr, client, body)
+    assert served == [None, f"bytes={dl_mod.CHUNK_BYTES - 1000}-"]
+
+
+def test_a_finished_download_is_finished_even_if_the_database_is_full(
+        db: Path, tmp_path: Path, monkeypatch, caplog):
+    _seed_title(db)
+    monkeypatch.setattr(dl_mod, "PROGRESS_WRITE_INTERVAL_S", 0.0)
+    client = _client(lambda r: httpx.Response(200, stream=_CountingBody()))
+    mgr = DownloadManager(db_path=db, dest_dir=tmp_path / "d", client=client)
+    full = _full_database(mgr, monkeypatch)
+
+    async def body(m):
+        _start(m, size_bytes=10 * dl_mod.CHUNK_BYTES)
+        await m.wait_all()
+        assert [d["status"] for d in m.list()] == ["done"]
+        full["on"] = False
+
+    _run(mgr, client, body)  # closing writes it
+    assert _rows(db)[0]["status"] == "done"
+    assert sum("couldn't save its row" in r.message for r in caplog.records) == 1, "not every second"
+
+
+def test_running_without_a_task_is_failed_and_can_be_tried_again(db: Path, tmp_path: Path):
+    _seed_title(db)
+    dest = tmp_path / "d" / "T" / "Season 01" / "T S01E01.mkv"
+    conn = sqlite3.connect(db)
+    conn.execute("INSERT INTO downloads (title_id, type, season, episode, hash, file_path, status) "
+                 "VALUES (1, 'tv', 1, 1, 'h', ?, 'downloading')", (str(dest),))
+    conn.commit(); conn.close()
+    client = _client(lambda r: httpx.Response(200, content=b"body"))
+    mgr = DownloadManager(db_path=db, dest_dir=tmp_path / "d", client=client)
+
+    def body(m):
+        old = m.list()[0]
+        assert (old["status"], old["error"]) == ("failed", dl_mod.STOPPED)
+        assert not m.has_episode(1, "tv", 1, 1)
+        assert _start(m) != old["id"]
+        assert m.has_episode(1, "tv", 1, 1), "the new one is running"
+
+    _run(mgr, client, body)
+    assert [r["status"] for r in _rows(db)] == ["done"], "in place of the old row"
+
+
+def test_a_full_database_reads_as_disk_full(db: Path):
+    e = sqlite3.OperationalError("database or disk is full")
+    e.sqlite_errorcode = sqlite3.SQLITE_FULL
+    assert _error_text(e) == "Disk full"

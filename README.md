@@ -294,12 +294,13 @@ running it again picks up where it stopped.
 - **Releases come from CI only.** Push a `v*.*.*` tag, and
   `.github/workflows/release.yml` builds the backend (PyInstaller), bundles a
   pinned mpv build, builds and signs the installer, and publishes it with the
-  updater manifest. Don't upload locally built installers to a release.
+  updater manifest. Started by hand (Actions > Release > Run workflow) it
+  does all of that except publishing. Don't upload locally built installers to a release.
 - **Test a branch** (dev PC): `C:\ai\repos\home-media\scripts\build-test.bat
   <branch>` builds a pushed branch in a separate, reusable worktree
   (`C:\ai\repos\home-media-test`) after running the backend tests and the
-  browser tests (`desktop\tests\run_all.py`; Playwright installed once in
-  `backend\.venv`). Run it from the main checkout, never from the test
+  browser tests (`desktop\tests\run_all.py`), with the package versions of
+  `backend\requirements*.txt`. Run it from the main checkout, never from the test
   worktree. Then run
   `C:\ai\repos\home-media-test\desktop\src-tauri\target\release\desktop.exe`;
   the installer for another PC is in `target\release\bundle\nsis\`.

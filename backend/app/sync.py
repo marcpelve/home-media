@@ -17,10 +17,10 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
-from typing import Callable
+from typing import Callable, NamedTuple
 
-from app.storage import (StorageBackend, WriteSkipped, build_doc, make_key,
-                         parse_key)
+from app.storage import (DOC_VERSION, StorageBackend, WriteSkipped, build_doc,
+                         doc_problem, make_key, parse_key)
 from app.title_identity import TYPES, resolve_type
 from app.trakt import TraktClient
 from app.watch import _device_id
@@ -351,6 +351,39 @@ def build_local_doc(db_path, key: str) -> dict | None:
         conn.close()
 
 
+class UnreadableDoc(Exception):
+    """The title's doc on Drive isn't one this version can merge (see
+    storage.doc_problem): the title is skipped and the doc never written
+    over. *first*: not reported before."""
+
+    def __init__(self, message: str, first: bool):
+        super().__init__(message)
+        self.first = first
+
+
+# (database, key) -> (version, problem) of the docs left alone, for as long
+# as the app runs. Such a doc is reported once, not on every sync, and isn't
+# downloaded again until it changes. Not stored: after an update of the app
+# it has to be read again.
+_unreadable: dict[tuple[str, str], tuple[str | None, str]] = {}
+
+
+def _note_unreadable(db_path, key: str, version: str | None,
+                     problem: str) -> UnreadableDoc:
+    k = (str(db_path), key)
+    first = _unreadable.get(k) != (version, problem)
+    _unreadable[k] = (version, problem)
+    return UnreadableDoc(
+        f"{key}: skipped, its doc on Drive is left as it is: {problem}", first)
+
+
+def _known_unreadable(db_path, key: str, version: str | None) -> UnreadableDoc | None:
+    known = _unreadable.get((str(db_path), key))
+    if version is None or known is None or known[0] != version:
+        return None
+    return _note_unreadable(db_path, key, *known)
+
+
 def push_title(backend, db_path, key: str,
                deadline: float | None = None) -> bool:
     """Build the doc for *key* from the local DB and write it to *backend*.
@@ -374,30 +407,42 @@ def _write_doc(backend, db_path, key: str, doc: dict,
     A write replaces the whole doc, so when Drive holds a version this PC
     hasn't merged, it's merged first and the doc built again. Before, an
     episode the HTPC had just pushed was gone from Drive once the dev PC
-    pushed the same show. A failed read fails the push, which is retried.
+    pushed the same show. A failed read fails the push, which is retried,
+    and a doc this version can't merge is left alone (UnreadableDoc).
 
     The new version is recorded as seen, so the next sync doesn't download
     our own push. Safe because everything in *doc* came from the local DB:
-    reading it back could change nothing here. The other PC's next write has
+    reading it back could change nothing here. A version seen before is
+    still merged when it holds something this PC's data doesn't (a hide for
+    a title this PC didn't have yet, v0.5.1). The other PC's next write has
     a new version, so it's still read. Recording is best effort: without it
     the doc is read once more."""
     kwargs: dict = {} if deadline is None else {"deadline": deadline}
     scope = getattr(backend, "seen_scope", None)
     if scope:
         version = backend.title_version(key)
-        seen = _seen_version(db_path, scope, key)
-        if version != seen and _merge_remote(backend, db_path, scope, key, version):
+        seen, times = _seen(db_path, scope, key)
+        if ((version != seen or times is None or _has_newer(times, _row_times(doc)))
+                and _merge_remote(backend, db_path, key, version)):
             doc = build_local_doc(db_path, key) or doc
         # Both are in doc now. *seen* too: a file we wrote seconds ago may
         # not be listed yet, and leaving it makes two docs for one title.
         kwargs["replaces"] = (version, seen)
+    else:
+        try:
+            there = backend.read_title(key)
+        except ValueError:
+            there = None  # corrupt: ours replaces it
+        problem = None if there is None else doc_problem(there)
+        if problem:
+            raise _note_unreadable(db_path, key, None, problem)
     version = backend.write_title(key, doc, **kwargs)
     if not version or not scope:
         return
     try:
         conn = _conn(db_path)
         try:
-            _record_seen(conn, scope, key, version, doc_data_ts(doc))
+            _record_seen(conn, scope, key, version, [doc])
             conn.commit()
         finally:
             conn.close()
@@ -414,6 +459,9 @@ def doc_data_ts(doc: dict) -> str:
     with the build time (now_iso), which is not comparable across sides. The
     data rows' timestamps are the LWW-relevant values. Returns "" when
     nothing is present (sorts before any real timestamp).
+
+    What to push is decided row by row (_row_times) since v0.5.1; this is
+    stored for the versions before it (db.py, remote_seen).
     """
     ts: list[str] = []
     t = doc.get("title") or {}
@@ -430,6 +478,39 @@ def doc_data_ts(doc: dict) -> str:
     return max(ts) if ts else ""
 
 
+def _row_times(*docs: dict) -> dict[str, str]:
+    """When each part of a title's doc last changed: {"title": time, "1x5":
+    time, ...}, plus "hidden" and "layout" when the doc has them. With more
+    than one copy of the doc, the newest time of each."""
+    times = {"title": ""}
+
+    def add(name: str, value) -> None:
+        times[name] = max(times.get(name, ""), normalize_ts(value))
+
+    for doc in docs:
+        add("title", (doc.get("title") or {}).get("updated_at"))
+        for w in doc.get("watch") or []:
+            add(_watch_name(w.get("season"), w.get("episode")), w.get("updated_at"))
+        if doc.get("hidden_at"):
+            add("hidden", doc["hidden_at"])
+        if (doc.get("season_layout") or {}).get("chosen_at"):
+            add("layout", doc["season_layout"]["chosen_at"])
+    return times
+
+
+def _watch_name(season: int | None, episode: int | None) -> str:
+    return "movie" if season is None and episode is None else f"{season}x{episode}"
+
+
+def _has_newer(mine: dict[str, str], theirs: dict[str, str]) -> bool:
+    """Is there a row in *mine* that *theirs* lacks or has an older version
+    of? Row by row: one newest time for a whole title hid an episode watched
+    offline once the other PC had watched a later one (until v0.5.0). Equal
+    times never count, whatever the values: the merge changes nothing then,
+    so the two PCs would push back and forth for good."""
+    return any(name not in theirs or ts > theirs[name] for name, ts in mine.items())
+
+
 def pull(backend, db_path) -> tuple[int, list[str], dict[str, dict]]:
     """Pull every stored doc and LWW-merge it into the local DB.
 
@@ -441,59 +522,87 @@ def pull(backend, db_path) -> tuple[int, list[str], dict[str, dict]]:
     doc read succeeded to its doc (keys that raised or returned None are
     absent).
     """
-    changed, errors, docs, _unread, _skipped = _pull(backend, db_path)
-    return changed, errors, docs
+    pulled = _pull(backend, db_path)
+    return pulled.changed, pulled.errors, pulled.docs
 
 
-def _load_seen(conn: sqlite3.Connection, scope: str) -> dict[str, tuple[str, str]]:
-    """{key: (version, data_ts)} for *scope*; rows of any other scope (an
-    earlier HomeMedia folder) are dropped."""
+def _load_seen(conn: sqlite3.Connection,
+               scope: str) -> dict[str, tuple[str, dict[str, str] | None]]:
+    """{key: (version, row times)} for *scope*; rows of any other scope (an
+    earlier HomeMedia folder) are dropped. No row times: recorded by a
+    version before v0.5.1, so nobody compared the doc row by row yet and it
+    has to be read again. That happens once per doc, also when a sync in
+    between fails."""
     conn.execute(
         "CREATE TABLE IF NOT EXISTS remote_seen (scope TEXT NOT NULL, "
         "key TEXT NOT NULL, version TEXT NOT NULL, data_ts TEXT NOT NULL, "
-        "PRIMARY KEY (scope, key))")
+        "row_times TEXT, PRIMARY KEY (scope, key))")
     conn.execute("DELETE FROM remote_seen WHERE scope != ?", (scope,))
     rows = conn.execute(
-        "SELECT key, version, data_ts FROM remote_seen WHERE scope = ?", (scope,)
+        "SELECT key, version, row_times FROM remote_seen WHERE scope = ?", (scope,)
     ).fetchall()
     conn.commit()
-    return {r["key"]: (r["version"], r["data_ts"]) for r in rows}
+    return {r["key"]: (r["version"], _parse_times(r["version"], r["row_times"]))
+            for r in rows}
 
 
 def _record_seen(conn: sqlite3.Connection, scope: str, key: str,
-                 version: str, data_ts: str) -> None:
+                 version: str, docs: list[dict]) -> None:
+    """*docs*: every copy that *version* covers."""
     conn.execute(
-        "INSERT INTO remote_seen (scope, key, version, data_ts) "
-        "VALUES (?, ?, ?, ?) ON CONFLICT(scope, key) DO UPDATE SET "
-        "version = excluded.version, data_ts = excluded.data_ts",
-        (scope, key, version, data_ts))
+        "INSERT INTO remote_seen (scope, key, version, data_ts, row_times) "
+        "VALUES (?, ?, ?, ?, ?) ON CONFLICT(scope, key) DO UPDATE SET "
+        "version = excluded.version, data_ts = excluded.data_ts, "
+        "row_times = excluded.row_times",
+        (scope, key, version, max(map(doc_data_ts, docs)),
+         json.dumps({"version": version, "format": DOC_VERSION,
+                     "times": _row_times(*docs)})))
 
 
-def _seen_version(db_path, scope: str, key: str) -> str | None:
+def _parse_times(version: str, stored: str | None) -> dict[str, str] | None:
+    """The row times _record_seen stored with *version*. None when another
+    version of the app wrote the row: v0.5.0 updates the version and leaves
+    the times, and one with a higher DOC_VERSION read more than we can."""
+    if not stored:
+        return None
+    seen = json.loads(stored)
+    if seen["version"] != version or seen["format"] != DOC_VERSION:
+        return None
+    return seen["times"]
+
+
+def _seen(db_path, scope: str, key: str) -> tuple[str | None, dict[str, str] | None]:
+    """(version, row times) of the doc this PC last merged or wrote."""
     conn = _conn(db_path)
     try:
-        row = conn.execute("SELECT version FROM remote_seen WHERE scope = ? AND key = ?",
-                           (scope, key)).fetchone()
-        return row["version"] if row else None
+        row = conn.execute(
+            "SELECT version, row_times FROM remote_seen WHERE scope = ? AND key = ?",
+            (scope, key)).fetchone()
+        return (row["version"], _parse_times(*row)) if row else (None, None)
     except sqlite3.OperationalError:  # no table yet: nothing was read
-        return None
+        return None, None
     finally:
         conn.close()
 
 
-def _merge_remote(backend, db_path, scope: str, key: str,
-                  version: str | None) -> int:
+def _merge_remote(backend, db_path, key: str, version: str | None) -> int:
     """Read and merge every copy of *key*'s doc; returns how many. A corrupt
     doc counts as none (the push that follows heals it), and so does a file
     that's gone since the listing."""
     if version is None:
         return 0
+    known = _known_unreadable(db_path, key, version)
+    if known is not None:
+        raise known
     try:
         docs = backend.read_copies(key, missing_ok=True)
     except ValueError:
         return 0
     if not docs:
         return 0
+    problem = next(filter(None, map(doc_problem, docs)), None)
+    if problem:
+        raise _note_unreadable(db_path, key, version, problem)
     conn = _conn(db_path)
     try:
         for doc in docs:
@@ -502,17 +611,28 @@ def _merge_remote(backend, db_path, scope: str, key: str,
         conn.commit()
     finally:
         conn.close()
-    log.info("push %s: merged %d newer cop%s from Drive first",
+    log.info("push %s: merged %d cop%s from Drive first",
              key, len(docs), "y" if len(docs) == 1 else "ies")
     return len(docs)
 
 
-def _pull(backend, db_path) -> tuple[int, list[str], dict[str, dict], set[str],
-                                     dict[str, str]]:
-    """pull(), plus the keys whose doc couldn't be read (a network error or
-    timeout, not a doc that is absent or corrupt): sync_all_cloud must not
-    push those, since it doesn't know what the remote holds. And the keys
-    not read because they hadn't changed: {key: data_ts}.
+class _Pulled(NamedTuple):
+    changed: int             # rows changed here
+    errors: list[str]
+    known_errors: list[str]  # reported before (see _unreadable)
+    docs: dict[str, dict]    # the docs that were read
+    # Not read or not merged (a network error or timeout, a doc from a newer
+    # version of the app; not a doc that is absent or corrupt): they must not
+    # be pushed, since we don't know what we'd write over.
+    unread: set[str]
+    # What Drive has, by key: _row_times of the docs read now, and the stored
+    # ones for those that hadn't changed.
+    times: dict[str, dict[str, str]]
+    skipped: int             # how many hadn't changed
+
+
+def _pull(backend, db_path) -> _Pulled:
+    """pull(), plus what sync_all_cloud needs to decide what to push.
 
     Each read is its own future. It was pool.map, whose results iterator
     stops for good at the first read that raises: on 2026-12-09 one Drive
@@ -522,32 +642,43 @@ def _pull(backend, db_path) -> tuple[int, list[str], dict[str, dict], set[str],
     A doc whose version (backend.list_versions) is the one this PC last read
     and merged isn't downloaded again: its data is already here. Reading
     all of them every 5 minutes was most of the sync's Drive requests, and
-    of its timeouts. Its stored data_ts takes its place in sync_all_cloud's
+    of its timeouts. Its stored row times take its place in sync_all_cloud's
     push check. A version is recorded only after its doc merged without
     error, so a failed merge is retried on the next sync. A push records the
     version it wrote (_write_doc)."""
     keys = backend.list_titles()
     versions = backend.list_versions() if hasattr(backend, "list_versions") else None
     scope = getattr(backend, "seen_scope", None)
-    seen: dict[str, tuple[str, str]] = {}
+    seen: dict[str, tuple[str, dict[str, str] | None]] = {}
     if versions is not None and scope:
         conn = _conn(db_path)
         try:
             seen = _load_seen(conn, scope)
         finally:
             conn.close()
-    skipped: dict[str, str] = {}
+    times: dict[str, dict[str, str]] = {}
     to_read: list[str] = []
+    errors: list[str] = []
+    known_errors: list[str] = []
+    unread: set[str] = set()
+
+    def leave_alone(key: str, why: UnreadableDoc) -> None:
+        unread.add(key)
+        (errors if why.first else known_errors).append(str(why))
+
     for key in keys:
-        known = seen.get(key)
-        if versions is not None and known and versions.get(key) == known[0]:
-            skipped[key] = known[1]
+        left = _known_unreadable(db_path, key, versions.get(key) if versions else None)
+        if left is not None:
+            leave_alone(key, left)
+            continue
+        version, known_times = seen.get(key, (None, None))
+        if version and known_times is not None and versions.get(key) == version:
+            times[key] = known_times
         else:
             to_read.append(key)
+    skipped = len(times)
     remote_docs: dict[str, dict] = {}
     remote_copies: dict[str, list[dict]] = {}
-    errors: list[str] = []
-    unread: set[str] = set()
     with ThreadPoolExecutor(max_workers=8) as pool:
         # Every copy, when a title has more than one: each can hold progress
         # the others don't.
@@ -565,9 +696,19 @@ def _pull(backend, db_path) -> tuple[int, list[str], dict[str, dict], set[str],
                 errors.append(f"{key}: {type(e).__name__}: {e}")
                 unread.add(key)
                 continue
+            problems = [doc_problem(doc) for doc in copies]
+            if any(problems):
+                leave_alone(key, _note_unreadable(
+                    db_path, key, versions.get(key) if versions else None,
+                    next(filter(None, problems))))
+                # What the title's other copies hold is still welcome here.
+                copies = [d for d, p in zip(copies, problems) if p is None]
+            else:
+                _unreadable.pop((str(db_path), key), None)
             if copies:
                 remote_copies[key] = copies
                 remote_docs[key] = copies[-1]
+                times[key] = _row_times(*copies)
 
     conn = _conn(db_path)
     rows_changed = 0
@@ -578,15 +719,16 @@ def _pull(backend, db_path) -> tuple[int, list[str], dict[str, dict], set[str],
                     rows_changed += _merge_doc(conn, doc)
             except Exception as e:
                 errors.append(f"{key}: {type(e).__name__}: {e}")
+                unread.add(key)  # ours doesn't hold what it has: no push
                 continue
             version = versions.get(key) if versions is not None else None
-            if version and scope:
-                _record_seen(conn, scope, key, version,
-                             max(doc_data_ts(doc) for doc in copies))
+            if version and scope and key not in unread:
+                _record_seen(conn, scope, key, version, copies)
         conn.commit()
     finally:
         conn.close()
-    return rows_changed, errors, remote_docs, unread, skipped
+    return _Pulled(rows_changed, errors, known_errors, remote_docs, unread,
+                   times, skipped)
 
 
 def _valid_watch_entries(watch, media_type: str) -> list[dict]:
@@ -611,12 +753,12 @@ def _merge_doc(conn: sqlite3.Connection, doc: dict) -> int:
     """LWW-merge one per-title doc into the local DB. Returns rows changed.
 
     A doc whose (tmdb_id, type) has no local title row creates one only if
-    the doc carries watch progress valid for its type, so a fresh machine
-    gets the other machine's progress (and Continue Watching) on its first
-    sync (PLAN S16: "a fresh machine pulling the folder gets library + watch
-    state"). The row is copied from the doc with its updated_at and device
+    the doc carries watch progress valid for its type, a hide or a season
+    layout (v0.5.1), so a fresh machine gets the other machine's progress
+    (and Continue Watching) on its first sync (PLAN S16: "a fresh machine
+    pulling the folder gets library + watch state"). The row is copied from the doc with its updated_at and device
     verbatim, so the next push comparison finds nothing newer and nothing is
-    re-pushed. Docs without such progress (titles that were only browsed, or
+    re-pushed. Docs without any of these (titles that were only browsed, or
     a movie doc holding only episode rows from the old tmdb_id-only bug) are
     still skipped, so browsing on one PC doesn't fill the other's DB.
 
@@ -639,7 +781,9 @@ def _merge_doc(conn: sqlite3.Connection, doc: dict) -> int:
     ).fetchone()
     changed = 0
     if row is None:
-        if not _valid_watch_entries(doc.get("watch"), media_type):
+        # A hide or a layout can be for a title that was never watched.
+        if not (_valid_watch_entries(doc.get("watch"), media_type)
+                or doc.get("hidden_at") or doc.get("season_layout")):
             return 0
         conn.execute(
             "INSERT INTO titles (tmdb_id, type, title, year, imdb_id, overview, "
@@ -833,7 +977,9 @@ def pending_push_count(db_path, pusher: "ProgressPusher | None" = None) -> int:
     - the pusher is waiting to push it, or its last push failed; or
     - it has a row from this device newer than the last full sync that the
       pusher hasn't pushed since (a change from before this launch, say a
-      crash before the close sync, or one made without scheduling a push).
+      crash before the close sync, or one made without scheduling a push),
+      unless Drive is known to have it: a row can carry a time that's still
+      to come (watch.newer_than).
     At least as many as the last full sync couldn't push: that sync's time
     is stored as the last push, so the row check misses them.
     """
@@ -848,17 +994,21 @@ def pending_push_count(db_path, pusher: "ProgressPusher | None" = None) -> int:
         last_push = normalize_ts((row[0] if row else None) or "")
         failed = row[1] if row else 0
         rows = conn.execute(
-            f"SELECT title_id, type, MAX({_NORM_SQL}) AS ts FROM watch_progress "
-            f"WHERE device = ? AND {_NORM_SQL} > ? GROUP BY title_id, type",
+            f"SELECT title_id, type, season, episode, {_NORM_SQL} AS ts "
+            f"FROM watch_progress WHERE device = ? AND {_NORM_SQL} > ?",
             (_device_id(conn), last_push),
         ).fetchall()
+        on_drive = {r["key"]: _parse_times(r["version"], r["row_times"]) or {}
+                    for r in conn.execute("SELECT key, version, row_times FROM remote_seen")
+                    } if rows else {}
     finally:
         conn.close()
     for r in rows:
         # A legacy row with no type can't be matched to a push: it stays
         # pending until the next full sync, which records a new last_push_at.
         key = make_key(r["type"], r["title_id"]) if r["type"] else f"?:{r['title_id']}"
-        if pushed_at.get(key, "") < r["ts"]:
+        there = on_drive.get(key, {}).get(_watch_name(r["season"], r["episode"]), "")
+        if max(pushed_at.get(key, ""), there) < r["ts"]:
             keys.add(key)
     # Not added up: a title can be in both.
     return max(len(keys), failed)
@@ -869,25 +1019,25 @@ def sync_all_cloud(backend, db_path) -> dict:
     remotely), record sync status.
 
     Unchanged titles are not re-pushed: a title is pushed only when its
-    remote doc is absent or corrupt (self-heal) or its data timestamp is
-    strictly newer than the remote's (see doc_data_ts). A doc that couldn't
+    remote doc is absent or corrupt (self-heal) or a row here is newer than
+    the remote's, or missing there (see _has_newer). A doc that couldn't
     be read (a timeout) isn't pushed this round, and nothing is when the
     listing itself fails: either would write over a doc nobody read. Pushes run in
     parallel; each worker writes the doc already built for its comparison,
     so no title is built twice.
+
+    A doc this version can't merge (storage.doc_problem) is in "error" the
+    first time only, so the loop doesn't warn every 5 minutes; the status
+    in Settings names it as long as it's there.
 
     Never raises: per-title failures are recorded in "error" and the loop
     continues (a bad doc or a failed push must not stop the rest). Returns
     {"pushed", "pulled", "error"}.
     """
     errors: list[str] = []
-    pulled = 0
-    remote_docs: dict[str, dict] = {}
-    unread: set[str] = set()
-    skipped: dict[str, str] = {}
     try:
-        pulled, pull_errors, remote_docs, unread, skipped = _pull(backend, db_path)
-        errors.extend(pull_errors)
+        pulled = _pull(backend, db_path)
+        errors.extend(pulled.errors)
     except Exception as e:
         errors.append(f"pull: {type(e).__name__}: {e}")
         # Nothing was read, so nothing is known about the remote docs:
@@ -895,6 +1045,7 @@ def sync_all_cloud(backend, db_path) -> dict:
         # used to push every title here.) The status isn't recorded either:
         # that would count this PC's changes as pushed.
         return {"pushed": 0, "pulled": 0, "error": "; ".join(errors)}
+    known_errors = list(pulled.known_errors)
 
     conn = _conn(db_path)
     try:
@@ -910,31 +1061,25 @@ def sync_all_cloud(backend, db_path) -> dict:
     finally:
         conn.close()
 
-    duplicates = backend.duplicates() if hasattr(backend, "duplicates") else set()
+    duplicates = (backend.duplicates() if hasattr(backend, "duplicates") else set()) - pulled.unread
     if duplicates:
         log.info("sync: more than one doc on Drive for %s; merging them",
                  ", ".join(sorted(duplicates)))
 
-    # Select what to push: build each local doc once and compare its data ts
-    # against the remote's. Missing remote -> push (self-heal).
+    # Select what to push: build each local doc once and compare its rows
+    # with the remote's. Missing remote -> push (self-heal).
     to_push: list[tuple[str, dict]] = []
     for t in titles:
         key = make_key(t["type"], t["tmdb_id"])
-        if key in unread:
+        if key in pulled.unread:
             continue  # its remote doc wasn't read: try again next round
         local_doc = build_local_doc(db_path, key)
         if local_doc is None:
             continue
-        remote = remote_docs.get(key)
-        if remote is not None:
-            remote_ts = doc_data_ts(remote)
-        elif key in skipped:
-            remote_ts = skipped[key]  # unchanged since we read it
-        else:
-            remote_ts = None  # missing on Drive (or corrupt): self-heal
-        if key in duplicates:
-            remote_ts = None  # one write puts everything back in one doc
-        if remote_ts is None or doc_data_ts(local_doc) > remote_ts:
+        there = pulled.times.get(key)  # None: missing on Drive, or corrupt
+        # A duplicate: one write puts everything back in one doc.
+        if (there is None or key in duplicates
+                or _has_newer(_row_times(local_doc), there)):
             to_push.append((key, local_doc))
 
     pushed = 0
@@ -948,13 +1093,16 @@ def sync_all_cloud(backend, db_path) -> dict:
             try:
                 fut.result()
                 pushed += 1
+            except UnreadableDoc as e:
+                (errors if e.first else known_errors).append(str(e))
             except Exception as e:
                 errors.append(f"push {key}: {type(e).__name__}: {e}")
 
     error = "; ".join(errors) if errors else None
-    record_sync_status(db_path, len(to_push) - pushed, error)
-    return {"pushed": pushed, "pulled": pulled, "error": error,
-            "read": len(remote_docs), "skipped": len(skipped)}
+    record_sync_status(db_path, len(to_push) - pushed,
+                       "; ".join(errors + known_errors) or None)
+    return {"pushed": pushed, "pulled": pulled.changed, "error": error,
+            "read": len(pulled.docs), "skipped": pulled.skipped}
 
 
 # One full sync at a time (v0.3.0 item 18). The quit/close sync, Sync now and
@@ -1007,9 +1155,9 @@ LEAVE_SYNC_WAIT_S = 10.0
 # 15 s for the request itself.
 LEAVE_SYNC_BUDGET_S = 13.0
 # Each Drive request made while closing gives up after this long, with no
-# retry (the full sync allows 15 s and retries a read). A replace needs two
-# requests after its delete, so a title is started only with at least
-# twice this left (DriveBackend.write_title).
+# retry (the full sync allows 15 s and retries a read). Creating the new
+# doc takes two requests, so a title is started only with at least twice
+# this left (DriveBackend.write_title).
 QUIT_HTTP_TIMEOUT_S = 3.0
 # The lifespan's own flush at shutdown: the shell kills the backend 5 s
 # after asking it to stop (GRACEFUL_STOP in lib.rs).
@@ -1132,8 +1280,8 @@ class ProgressPusher:
     def _fire(self, key: str) -> None:
         self._timers.pop(key, None)
         self._pending.discard(key)
-        # The push is blocking network I/O (token refresh, Drive delete +
-        # create). _fire runs on the event loop thread (call_later), so doing
+        # The push is blocking network I/O (token refresh, Drive create +
+        # delete). _fire runs on the event loop thread (call_later), so doing
         # it inline froze every request for a second or more each time a
         # push fired. Run it in a worker thread and keep a handle so flush()
         # can wait for it at shutdown.
@@ -1156,10 +1304,16 @@ class ProgressPusher:
         """
         if not keys:
             return 0
-        if timeout_s is not None and self._make_quick_backend is not None:
-            backend = self._make_quick_backend(timeout_s)
-        else:
-            backend = self._make_backend()
+        try:
+            if timeout_s is not None and self._make_quick_backend is not None:
+                backend = self._make_quick_backend(timeout_s)
+            else:
+                backend = self._make_backend()
+        except Exception as e:
+            # Nobody waits for a debounced push, so this was lost, and the
+            # titles with it: nothing here showed them as pending.
+            log.warning("push of %s failed: %s: %s", ", ".join(keys), type(e).__name__, e)
+            backend = None
         if backend is None:
             # Not connected: keep the keys so a flush after reconnecting
             # (or the next full sync) still pushes them.
@@ -1177,6 +1331,10 @@ class ProgressPusher:
             try:
                 written = push_title(backend, self._db_path, key, deadline)
             except WriteSkipped:
+                self._unsynced.add(key)
+                return False
+            except UnreadableDoc as e:
+                (log.warning if e.first else log.debug)("push %s", e)
                 self._unsynced.add(key)
                 return False
             except Exception as e:
@@ -1221,7 +1379,7 @@ class ProgressPusher:
         keys = sorted(self._pending | self._unsynced)
         self._pending.clear()
         # Pushes already running finish first, so shutdown doesn't cut one
-        # off between Drive's delete and create. With a budget, the wait is
+        # off between Drive's create and delete. With a budget, the wait is
         # capped: such a push uses the full sync's timeouts.
         if self._inflight:
             if deadline is None:

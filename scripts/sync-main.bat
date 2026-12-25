@@ -96,8 +96,13 @@ if not exist "%PY%" (echo ERROR: no venv python at %PY% & exit /b 1)
 "%PY%" -m PyInstaller --version > nul 2>&1 || (echo ERROR: PyInstaller is not installed in %REPO%\backend\.venv & exit /b 1)
 echo --- backend tests
 cd /d "%REPO%\backend" || exit /b 1
-rem Once per PC: the tests then use several cores. Without it they still run.
-"%PY%" -c "import xdist" > nul 2>&1 || "%PY%" -m pip install -q pytest-xdist
+rem main's own package versions, the same as in a release. A second and no
+rem internet when they are installed already.
+"%PY%" -m pip install -q --disable-pip-version-check --no-warn-conflicts --only-binary :all: -r requirements.txt -r requirements-dev.txt || (
+  echo ERROR: could not install the Python packages of backend\requirements.txt and requirements-dev.txt, see above.
+  echo New versions need internet. If a file is in use, close every program that runs from %REPO%\backend\.venv and try again.
+  exit /b 1
+)
 "%PY%" -m pytest tests -q -p no:cacheprovider || exit /b 1
 echo --- PyInstaller backend
 if exist dist\home-media rmdir /s /q dist\home-media
@@ -112,7 +117,13 @@ call npm run build || exit /b 1
 echo --- Tauri build
 call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" > nul || exit /b 1
 cd /d "%REPO%\desktop\src-tauri" || exit /b 1
-call npx --yes @tauri-apps/cli@2 build
+rem The Tauri CLI from package-lock.json, the crates from Cargo.lock, as in a
+rem release. npm runs only when the lock file changed: it needs internet.
+fc /b "%REPO%\desktop\package-lock.json" "%REPO%\desktop\node_modules\installed-lock.json" > nul 2>&1 || (
+  call npm ci --prefix "%REPO%\desktop" --ignore-scripts --no-audit --no-fund || exit /b 1
+  copy /y "%REPO%\desktop\package-lock.json" "%REPO%\desktop\node_modules\installed-lock.json" > nul
+)
+call "%REPO%\desktop\node_modules\.bin\tauri.cmd" build -- --locked || exit /b 1
 if not exist "%REPO%\desktop\src-tauri\target\release\desktop.exe" exit /b 1
 echo.
 findstr /c:"\"version\"" "%REPO%\desktop\src-tauri\tauri.conf.json"

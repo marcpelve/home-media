@@ -57,8 +57,8 @@ def _fast_start():
 @pytest.fixture(autouse=True)
 def _own_data(monkeypatch, tmp_path_factory):
     """TestClient(app) runs the app's real startup, which uses the checkout's
-    data/ and backend/.env. Its background pull also reads data/storage (the
-    local sync folder, relative to the working directory) and could write
+    data/ and backend/.env. Its background pull also read data/storage (the
+    local sync folder, until v0.5.1 the default without Drive) and could write
     what it found into a test's DB: on the dev PC a real show turned up in
     test_library (2026-12-23). In a checkout connected to Drive, a test could
     have pushed to it. So: an empty folder per test, and no keys."""

@@ -19,14 +19,19 @@ Watched = COMPLETE_FRACTION of the duration, as before, or moving on to the
 next episode (app/play_next.py, which gets a call on every poll). In between
 the two episodes state() stays "playing", so Now Playing waits for the next. The Now Playing
 screen only reads state() through /play/position; it no longer saves.
+
+When saving fails SAVE_FAILS_BEFORE_NOTICE times in a row, mpv says so over the
+video, once per file: the app's own page is behind it, in fullscreen.
 """
 
 from __future__ import annotations
 
 import logging
+import shutil
 import threading
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Callable
 
 from app import hdr_lowspec, watch
@@ -41,6 +46,11 @@ QUICK_POLL_S = 0.25
 # hdr_lowspec.FallbackWatch counts normal polls (a little early is fine).
 LATE_CHECK_S = POLL_S * 0.9
 SAVE_EVERY_S = 10.0
+# Once can be a moment's lock; it is tried again on the next poll.
+SAVE_FAILS_BEFORE_NOTICE = 2
+NOTICE_MS = 10_000
+# Less free than this: that's why. SQLite's own error is often another one.
+DISK_FULL_BYTES = 16 * 1024 ** 2
 COMPLETE_FRACTION = 0.90
 # Playing something already watched (it starts from the beginning) turns it
 # back into "in progress" once this much has played, so a rewatch stopped
@@ -87,6 +97,8 @@ class PlaybackWatcher:
         self._seen_playing = False
         self._last_pos: dict | None = None   # last {time_pos, duration}
         self._last_saved_pos: float | None = None
+        self._save_fails = 0  # in a row
+        self._save_notice_shown = False
         self._paused = False
         self._started_at = 0.0
         # HdrSwitcher (app/hdr.py) or None: switches the display to HDR for
@@ -169,6 +181,8 @@ class PlaybackWatcher:
             self._seen_playing = False
             self._last_pos = None
             self._last_saved_pos = None
+            self._save_fails = 0
+            self._save_notice_shown = False
             self._paused = False
             self._started_at = time.monotonic()
             self._hdr_checked = hdr_checked
@@ -424,7 +438,11 @@ class PlaybackWatcher:
             )
         except Exception as e:
             log.warning("saving progress for %s failed: %s", _describe(session), e)
+            self._save_fails += 1
+            if self._save_fails >= SAVE_FAILS_BEFORE_NOTICE and not final:
+                self._notice_unsaved()
             return
+        self._save_fails = 0
         if restart:
             self._rewatch = False
             log.info("rewatch: %s is in progress again", _describe(session))
@@ -444,6 +462,21 @@ class PlaybackWatcher:
             except Exception as e:
                 log.warning("scheduling the push for %s failed: %s",
                             _describe(session), e)
+
+    def _notice_unsaved(self) -> None:
+        if self._save_notice_shown:
+            return
+        try:
+            full = shutil.disk_usage(Path(self._db_path).parent).free < DISK_FULL_BYTES
+        except OSError:
+            full = False
+        text = "Home Media can't save how far you are" + (
+            ": the disk is full." if full else " right now.")
+        try:
+            self._client.command(["show-text", text, NOTICE_MS])
+            self._save_notice_shown = True
+        except MpvError as e:
+            log.warning("the notice about saving didn't reach mpv: %s", e)
 
     def _finish(self, session: PlaybackSession, playing: bool,
                 ended: bool = False, error: str | None = None,

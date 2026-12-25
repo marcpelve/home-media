@@ -40,6 +40,14 @@ def _device_id(conn: sqlite3.Connection) -> str:
     return os.environ.get("USERNAME", "default")
 
 
+def newer_than(column: str) -> str:
+    """SQL for the time of a save that changes a row: now, but at least one
+    second after the time in *column*. The newest time wins in sync, so
+    after a PC whose clock ran ahead, a plain "now" lost to its row until
+    that date came."""
+    return f"MAX(datetime('now'), COALESCE(datetime({column}, '+1 second'), ''))"
+
+
 def upsert_progress(
     db_path: str | Path,
     title_id: int,
@@ -94,7 +102,7 @@ def upsert_progress(
                 + ("completed = ?, " if restart else "completed = MAX(completed, ?), ") +
                 "completed_at = CASE WHEN completed = 0 AND ? = 1 "
                 "THEN datetime('now') ELSE completed_at END, "
-                "device = ?, updated_at = datetime('now') WHERE id = ?",
+                f"device = ?, updated_at = {newer_than('updated_at')} WHERE id = ?",
                 (
                     position_ms, duration_ms, completed_flag,
                     completed_flag, device, new_id,
@@ -170,7 +178,7 @@ def upsert_complete(
                 "completed_at = CASE WHEN completed = 1 AND COALESCE(completed_at, '') != '' "
                 "THEN completed_at ELSE datetime('now') END, "
                 "completed = 1, device = ?, "
-                "updated_at = datetime('now') WHERE id = ?",
+                f"updated_at = {newer_than('updated_at')} WHERE id = ?",
                 (device, row["id"]),
             )
         conn.commit()
@@ -192,7 +200,7 @@ def upsert_uncomplete(
     """Mark a title (or episode) as not watched: clears completed and the
     saved position, so it reads as never started.
 
-    The row is kept, not deleted, with a fresh updated_at: cloud sync merges
+    The row is kept, not deleted, with a newer updated_at: cloud sync merges
     rows last-write-wins and never deletes, so a deleted row would come back
     from another device's doc, while a newer "unwatched" row wins there too.
     Returns False when there was no row (nothing to unmark).
@@ -203,7 +211,7 @@ def upsert_uncomplete(
         device = _device_id(conn)
         cur = conn.execute(
             "UPDATE watch_progress SET completed = 0, completed_at = NULL, "
-            "position_ms = 0, device = ?, updated_at = datetime('now') "
+            f"position_ms = 0, device = ?, updated_at = {newer_than('updated_at')} "
             "WHERE title_id = ? AND type = ? AND season IS ? AND episode IS ?",
             (device, title_id, media_type, season, episode),
         )

@@ -433,3 +433,48 @@ def test_cached_sources_are_tried_first(db, tmp_path):
 
     _, listed = _run(db, tmp_path, body)
     assert tried == ["h3", "h4"] and listed[0]["started"] == 1
+
+
+def test_no_room_ends_the_job_instead_of_looking_up_every_episode(db, tmp_path, monkeypatch):
+    GB = 1024 ** 3
+    monkeypatch.setattr("app.downloads.shutil.disk_usage",
+                        lambda p: type("Usage", (), {"free": 5 * GB})())
+    asked = []
+
+    async def find(s, e):
+        asked.append(e)
+        return [{"hash": "big"}, {"hash": "small"}] if e == 1 else [{"hash": "big"}]
+
+    async def resolve(h, s, e):
+        res = _resolved(h, f"Show S01E0{e}.mkv", url=f"https://cdn/{h}{e}.mkv")
+        res["files"][0]["size"] = 4 * GB if h == "big" else 4
+        return res
+
+    async def body(mgr, jobs):
+        return jobs.start(TITLE, "Blue Box", "Season 1", [Target(1, n) for n in (1, 2, 3)],
+                          find, resolve)
+
+    _, listed = _run(db, tmp_path, body)
+    assert asked == [1, 2], "E1's second source fits; E2 has none that does"
+    assert [(r["episode"], r["hash"]) for r in _rows(db)] == [(1, "small")]
+    job = listed[0]
+    assert (job["status"], job["started"], job["current"]) == ("done", 1, None)
+    assert [f["episode"] for f in job["failed"]] == ["S01E02", "S01E03"]
+    assert "This needs 4.0 GB plus 2.0 GB to spare" in job["failed"][0]["error"]
+    assert job["failed"][1]["error"] == "Not started: not enough disk space."
+
+
+def test_the_route_says_why_a_download_was_refused(db, tmp_path, monkeypatch):
+    monkeypatch.setattr("app.downloads.shutil.disk_usage",
+                        lambda p: type("Usage", (), {"free": 1024 ** 3})())
+    app = FastAPI()
+    app.state.downloads = DownloadManager(db_path=db, dest_dir=tmp_path / "d")
+    app.include_router(dl_router.router)
+    with TestClient(app) as tc:
+        ask = {"hash": "h", "file_url": "https://cdn/x.mkv", "title_id": TITLE, "type": "tv",
+               "season": 1, "episode": 1, "size_bytes": 5 * 1024 ** 3, "filename": "x.mkv"}
+        r = tc.post("/downloads", json=ask)
+        assert r.status_code == 507 and "Not enough disk space" in r.json()["detail"]
+        r = tc.post("/downloads", json={**ask, "filename": "x.mkv.exe"})
+        assert r.status_code == 400 and "isn't a video" in r.json()["detail"]
+    assert _rows(db) == []

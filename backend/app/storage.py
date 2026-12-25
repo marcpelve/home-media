@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import abc
 import json
+import logging
 import os
 import threading
 import time
@@ -19,6 +20,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import httpx
+
+from app import tls
+
+log = logging.getLogger("app.storage")
 
 DOC_VERSION = 1
 
@@ -30,7 +35,7 @@ DOC_VERSION = 1
 # DriveBackend instance (the factory builds a fresh one for token
 # freshness), so instance-level state — e.g. the listing cache — cannot
 # serialize them. Drive's index is eventually consistent, so an
-# interleaved replace (find -> delete -> create) can resolve an id that a
+# interleaved replace (find -> create -> delete) can resolve an id that a
 # concurrent writer already deleted (404) and leave two same-name files
 # behind. A process-wide lock per storage key serializes the whole
 # replace for that title.
@@ -106,6 +111,72 @@ def build_doc(
 def doc_is_valid(doc: dict) -> bool:
     """True iff *doc* is a dict with ``version == DOC_VERSION``."""
     return isinstance(doc, dict) and doc.get("version") == DOC_VERSION
+
+
+def _is_num(value) -> bool:
+    # bool counts: completed has always been read as 0/1 or true/false.
+    return isinstance(value, (int, float))
+
+
+def _is_int(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def doc_problem(doc) -> str | None:
+    """Why sync must leave *doc* alone, or None when it can be merged.
+
+    A field that isn't there is fine, and so is one we don't know: both
+    happen between versions of the app. The wrong kind of value is not:
+    merging would fail halfway, and writing our own doc over it would lose
+    what it holds."""
+    if not isinstance(doc, dict):
+        return "not a doc (no object at the top)"
+    version = doc.get("version")
+    if version is not None:
+        if not _is_num(version) or isinstance(version, bool):
+            return "its version isn't a number"
+        if version > DOC_VERSION:
+            return ("written by a newer version of Home Media (format "
+                    f"{version}, this one reads {DOC_VERSION}): update this PC")
+    if not _is_int(doc.get("tmdb_id")):
+        return "tmdb_id isn't a number"
+    title = doc.get("title")
+    if title is not None and not isinstance(title, dict):
+        return "title isn't an object"
+    title = title or {}
+    if (doc.get("type") or title.get("type")) not in ("movie", "tv"):
+        return "type isn't movie or tv"
+    for name in ("title", "year", "imdb_id", "overview", "poster_path",
+                 "backdrop_path", "device"):
+        if isinstance(title.get(name), (dict, list)):
+            return f"title.{name} isn't text or a number"
+    if not isinstance(title.get("updated_at"), (str, type(None))):
+        return "title.updated_at isn't text"
+    watch = doc.get("watch")
+    if watch is not None and not isinstance(watch, list):
+        return "watch isn't a list"
+    for w in watch or []:
+        if not isinstance(w, dict):
+            return "a watch entry isn't an object"
+        for name in ("season", "episode"):
+            if w.get(name) is not None and not _is_int(w[name]):
+                return f"a watch entry's {name} isn't a whole number"
+        for name in ("position_ms", "duration_ms", "completed"):
+            if not _is_num(w.get(name, 0)):
+                return f"a watch entry's {name} isn't a number"
+        for name in ("completed_at", "device", "updated_at"):
+            if not isinstance(w.get(name), (str, type(None))):
+                return f"a watch entry's {name} isn't text"
+    if not isinstance(doc.get("hidden_at"), (str, type(None))):
+        return "hidden_at isn't text"
+    layout = doc.get("season_layout")
+    if layout is not None:
+        if not isinstance(layout, dict):
+            return "season_layout isn't an object"
+        for name in ("choice", "chosen_at"):
+            if not isinstance(layout.get(name), (str, type(None))):
+                return f"season_layout.{name} isn't text"
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -226,6 +297,9 @@ DRIVE_TIMEOUT = httpx.Timeout(15.0, connect=10.0)
 # A GET that times out is tried once more (reads change nothing on Drive).
 # Writes are not retried: a create that timed out may still have landed.
 DRIVE_GET_TRIES = 2
+# A title with this many files or more has deletes that keep failing: each
+# further push would add one, so then the older ones have to go first.
+MAX_COPIES = 4
 
 
 class WriteSkipped(Exception):
@@ -260,20 +334,20 @@ class DriveBackend(StorageBackend):
         # make_cloud_backend(timeout=...)): the frontend gives the quit sync
         # 15 s, and the shell kills the backend 5 s after asking it to stop.
         self._get_tries = max(1, get_tries)
-        # A replace is delete, then create (POST + PUT). Once the delete is
-        # sent, the two create requests must fit before the deadline, or
-        # the title has no doc on Drive until a later sync puts it back.
+        # A replace is create (POST + PUT), then delete. While the app
+        # closes, a write is only started when the two create requests fit
+        # before the deadline: a create that's cut off is wasted.
         self._write_reserve_s = 2 * (timeout.read or DRIVE_TIMEOUT.read)
         self.client = (
             client if client is not None
-            else httpx.Client(base_url=base_url, timeout=timeout)
+            else httpx.Client(verify=tls.context(), base_url=base_url, timeout=timeout)
         )
         # File CONTENT goes to the upload endpoint (upload/drive/v3); the
         # plain drive/v3 endpoint only does metadata and cannot parse a
         # multipart body (it answers "Parse Error").
         self.upload_client = (
             upload_client if upload_client is not None
-            else httpx.Client(base_url=upload_base_url, timeout=timeout)
+            else httpx.Client(verify=tls.context(), base_url=upload_base_url, timeout=timeout)
         )
         # Folder ids are stable for the app's lifetime; caching them spares
         # a lookup request on every title operation.
@@ -409,7 +483,7 @@ class DriveBackend(StorageBackend):
 
     def list_versions(self) -> dict[str, str] | None:
         """From the cached listing (no extra request after list_titles).
-        Every write replaces the file (delete + create), so the id alone
+        Every write replaces the file (create + delete), so the id alone
         changes on each write; modifiedTime is kept with it in case a file
         is ever updated in place."""
         out: dict[str, str] = {}
@@ -473,50 +547,56 @@ class DriveBackend(StorageBackend):
         content = json.dumps(data, indent=2, sort_keys=True).encode("utf-8")
         meta: dict = {"name": name, "mimeType": "application/json",
                       "parents": [fid]}
-        # Serialize the whole replace (find + delete + create) per title:
+        # Serialize the whole replace (find + create + delete) per title:
         # a concurrent writer on a separate backend instance (progress
-        # push vs manual sync) could otherwise delete the id we resolved,
-        # 404 on ours, and leave two same-name files behind.
+        # push vs manual sync) could otherwise resolve the same old file,
+        # and both would leave their new one.
         with _writer_lock(key):
             if replaces is None:
                 old_ids = [f["id"] for f in self._find_files(fid, str(tmdb_id))]
             else:
                 old_ids = list(dict.fromkeys(
                     i for v in replaces for i in self._version_ids(v)))
-            # Checked after the lookups (a slow one only fails the write)
-            # and before the delete: past this point, stopping leaves the
-            # title without a doc.
-            # Each delete after the first needs room as well.
+            # Checked after the lookups (a slow one only fails the write).
+            # Each delete after the first needs room as well, to keep to
+            # the time closing the app may take.
             reserve_s = self._write_reserve_s * (1 + max(0, len(old_ids) - 1) / 2)
             if (deadline is not None
                     and time.monotonic() + reserve_s > deadline):
                 raise WriteSkipped(f"{key}: too close to the deadline")
             # Invalidate the cached listing BEFORE mutating: replace-on-
-            # update (delete + create) changes the file id, so a stale
-            # entry would 404 on the next read; and if the create fails,
-            # a re-list self-heals.
+            # update (create + delete) changes the file id, so a stale
+            # entry would 404 on the next read.
             self._files_cache.pop(fid, None)
-            for old_id in old_ids:
-                # Update = replace. In-place content updates (PUT
-                # /files/{id}) are unroutable on this network (HTML 404),
-                # and the sync pushes every local title each run, so
-                # deleting the old file before creating the new one is
-                # self-healing. Lookup is name-based, so the id swap is
-                # invisible.
-                try:
-                    self._delete_file(old_id)
-                except RuntimeError as e:
-                    # 404 = the old version is already gone (a concurrent
-                    # writer, or an out-of-band delete, removed it) —
-                    # which is the state we wanted after the delete.
-                    # Anything else is a real failure.
-                    if "404" not in str(e):
-                        raise
+            if len(old_ids) >= MAX_COPIES:
+                for old_id in old_ids[:-1]:
+                    self._delete_old(old_id)
+                old_ids = old_ids[-1:]
+            # Update = replace. In-place content updates (PUT /files/{id})
+            # are unroutable on this network (HTML 404). The new file comes
+            # first: a refusal (Drive full, 5xx) or a kill in between leaves
+            # two files, which the next sync merges, and never none.
             created = self._resumable_create(meta, content)
+            for old_id in old_ids:
+                try:
+                    self._delete_old(old_id)
+                except (RuntimeError, httpx.HTTPError) as e:
+                    # The new doc is there, so the write worked.
+                    log.warning("drive: the old file of %s wasn't deleted; the next "
+                                "sync tidies up: %s", key, e)
         # Without both, the version can't match the listing's.
         if created.get("id") and created.get("modifiedTime"):
             return self._version([created])
         return None
+
+    def _delete_old(self, fid: str) -> None:
+        """Delete a replaced file. A 404 is fine: another writer, or a
+        delete by hand, already removed it."""
+        try:
+            self._delete_file(fid)
+        except RuntimeError as e:
+            if "404" not in str(e):
+                raise
 
     def _delete_file(self, fid: str) -> None:
         resp = self.client.delete(f"/files/{fid}", headers=self._headers())

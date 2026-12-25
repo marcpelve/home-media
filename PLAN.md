@@ -48,7 +48,7 @@ implementation differs.
   As built: Tauri v2 with a vanilla JS/CSS frontend (desktop/src/, no
   framework or bundler) - lighter, and nothing needed React. The backend
   (not the shell) spawns mpv.
-- Backend: Python 3.11 (as built: 3.14 on the dev box, 3.12 in CI), FastAPI (async), SQLite (stdlib sqlite3). Runs as a
+- Backend: Python 3.11 (as built: 3.14, in CI too since 0.5.1), FastAPI (async), SQLite (stdlib sqlite3). Runs as a
   local service bound to 127.0.0.1.
 - Scrape: Cocoscrapers (standalone, see S8.4) -> best {hash, magnet, quality,
   size, seeders}.
@@ -281,7 +281,15 @@ Watch tracking model (the key requirement):
   torrent never showed up in the old 6 s poll. Torbox's error codes become
   readable reasons in the response's `error`; network failures give
   "Couldn't reach Torbox". The file is picked by season/episode (SxxEyy or
-  8x09 in the file name, samples skipped), else the largest video.
+  8x09 in the file name, samples skipped), else the largest video. A torrent
+  without a video file gives an error, and a download is refused unless its
+  file name ends in a video extension (since v0.5.1).
+- Disk space (since v0.5.1): a download starts only if it fits next to what
+  the running ones still need, with 2 GB to spare; else POST /downloads
+  answers 507 with a `detail` to show, and a season download stops there. One
+  that fills the disk anyway ends as "Disk full" and keeps its partial file,
+  minus the last 256 MB. A row that says it's running without a task counts
+  as failed.
 
 ### 8.4 Cocoscrapers (standalone) - the P1 spike
 Verified from source (v1.0.32): it is pure Python. The ONLY files that touch
@@ -331,7 +339,8 @@ ranked list of {hash, magnet, quality, size, seeders} without Kodi installed.
 
 As built (v0.2.3, 2026-12-05), see docs/playback-smoothness.md:
 - One mpv process is spawned on demand (`--idle`, a named-pipe IPC server)
-  with BASE_ARGS (`--hwdec=auto-safe --fs`), the chosen playback mode's
+  with BASE_ARGS (`--hwdec=auto-safe --fs`, and since v0.5.1 `--ytdl=no
+  --access-references=no`), the chosen playback mode's
   options, and `--screen=<app's monitor>`:
   - `exclusive` (the default): `--d3d11-exclusive-fs=yes`,
     `--video-sync=display-resample`, `--interpolation`, `--tscale=oversample`.
@@ -571,7 +580,8 @@ P-M3 Sync engine (rewrite backend/app/sync.py)
   - merge(): LWW per title/episode (later updated_at wins).
     As built (2026-12-05): a doc for a title this machine doesn't have
     creates the title only when the doc has watch progress valid for its
-    type, copied verbatim so nothing is re-pushed. Browse-only docs are
+    type (or, since v0.5.1, a hide or a season layout), copied verbatim so
+    nothing is re-pushed. Browse-only docs are
     skipped. Until then, unknown titles were always skipped, so a fresh
     install's Continue Watching stayed empty.
   - Sync button = pull() + push pending. Debounce progress pushes.
@@ -620,11 +630,14 @@ P-M7 Rollback / safety (runbook)
 
   Rollback levels:
   - L1 — stop Drive sync (keep local-folder snapshot sync):
-      `PUT /settings {"storage_backend": "local"}` (or delete the key).
+      `PUT /settings {"storage_backend": "local"}`.
       make_cloud_backend() then builds a LocalFolderBackend rooted at
-      `data/storage` (machine-local, never shared), so the 5-minute loop
+      `storage` next to the database (machine-local, never shared; or
+      `storage_local_root`), so the 5-minute loop
       keeps writing a local snapshot and nothing reaches Google Drive.
       No code change; effective on the next sync tick (~5 min).
+      Without that setting a PC that isn't connected to Drive syncs nowhere
+      (v0.5.1); its changes stay pending until it is.
   - L2 — stop Drive permanently: L1 + delete the Drive credentials from
       settings (drive_client_id/secret, drive_access_token/refresh_token,
       drive_root_folder_id). The /drive/* routes then report disconnected.
@@ -793,7 +806,15 @@ release PR #22. Differences from the plan and the new surface:
 - **Shell (lib.rs):**
   - The window's X hands over to the frontend's `exitAndSync`, with
     `cancel_close` when the user says no.
-  - `stop_backend` asks `/shutdown` first and kills after 5 s.
+  - `stop_backend` asks `/shutdown` first and kills after 5 s (since 0.5.1
+    `backend::stop`).
+  - Since 0.5.1 the shell watches the backend for as long as the window is
+    open and starts it again when it dies (`backend.rs`: at most twice in 10
+    minutes, not when it was asked to stop). The page waits for it, or shows
+    "The backend stopped." with Retry (`start_backend`).
+  - The backend and mpv end with the app's process, also when that is killed
+    (`job.rs`, a Windows job object). A film's HDR is put back at the next
+    start then, as after a crash.
 - **Frontend screens:**
   - Settings is a rail of five categories (Playback: Play button,
     Fullscreen mode, HDR; Language; Accounts: Torbox, TMDB, Google Drive,
@@ -822,7 +843,10 @@ v0.3.1 (PRs #25-#26), as built:
   background after the backend answers (`GET /sync/startup` reports
   done / changed; Continue Watching refreshes once if rows changed). The
   frontend checks `/health` every 150 ms; `POST /startup-timing` logs a
-  "startup:" line.
+  "startup:" line. Since 0.5.1 the shell checks the port by taking it
+  (`port.rs`), the backend takes the port before it loads the app, so the
+  page's one `/health` request waits in line (20 s at most), and all HTTP
+  clients share one TLS context (`app/tls.py`).
 - **Watch status on every card:** `POST /watch/status {titles: [{id,
   type}]}` -> per title `{frac, done}` (movie position; show watched /
   aired regular episodes, plus `watched`, `aired`). `decorateCards` in
@@ -976,16 +1000,24 @@ As built (released 2026-12-19, tag v0.4.3 on 9c3e8f2; PRs #41-#43):
   `ProgressPusher.flush(budget_s, timeout_s)`. Leaving the app:
   `LEAVE_SYNC_BUDGET_S` 13 s in all, `QUIT_HTTP_TIMEOUT_S` 3 s per request;
   the lifespan flush: `SHUTDOWN_FLUSH_BUDGET_S` 4 s, 1.5 s per request.
-  `write_title(deadline=)` raises `WriteSkipped` before the delete when less
+  `write_title(deadline=)` raises `WriteSkipped` before writing when less
   than two request timeouts are left; skipped titles stay unsynced.
 - **Only changed docs are read:** `DriveBackend.list_versions()` ->
   `{key: "fileId@modifiedTime"}`; table `remote_seen(scope, key, version,
   data_ts)` with `scope = "drive:<root folder id>"` (rows of other scopes
   are dropped). `_pull` skips a doc whose version was already merged; its
-  stored data_ts stands in for the push check. A version is recorded only
+  stored row times stand in for the push check (next point). A version is recorded only
   after a merge without error, or after our own push (`sync._write_doc`,
   v0.4.4: `write_title` returns the new version from the upload's answer),
   so a push isn't downloaded again. Sync log lines add ", N read, M unchanged".
+- **What to push is decided row by row** (v0.5.1, `sync._row_times`,
+  `_has_newer`): a title is pushed when an episode, the hide, the season
+  layout or the title data here is newer than on Drive, or missing there.
+  Until v0.5.0 it was one newest time per title, so an episode watched
+  offline never got to Drive once the other PC had pushed a later one.
+  `remote_seen.row_times` holds the time of every row in the doc; rows
+  recorded before v0.5.1 have none, so the first full sync after the update
+  reads every doc once. Equal times are never pushed.
 - **Pushes don't lose the other PC's changes** (v0.4.4, `sync._write_doc`):
   when Drive's version of the title isn't the one this PC last merged, the
   push merges it first and builds the doc again. `write_title(replaces=)`
@@ -995,6 +1027,14 @@ As built (released 2026-12-19, tag v0.4.3 on 9c3e8f2; PRs #41-#43):
   `_list_subfolder` keeps every copy, a version covers all of them,
   `read_copies` reads them all, and the full sync merges them and writes one
   doc back (`duplicates()`, logged).
+- **A push creates the new doc first, then deletes the old one** (v0.5.1; it
+  was the other way round, so a full Drive left the title without a doc). A
+  delete that fails leaves two docs, and the next sync merges them.
+- **Docs this version can't merge** (v0.5.1, `storage.doc_problem`): a doc
+  with a higher `version` than `DOC_VERSION`, or a value of the wrong kind,
+  skips that title only. It's never written over, is reported once per launch
+  (`sync._unreadable`) and stays in the sync status. Missing and unknown
+  fields are fine. A file that isn't JSON is still replaced.
 - **Host check:** `main.reject_foreign_hosts` answers only Host
   127.0.0.1, localhost or [::1] (400 otherwise, logged); `ALLOWED_HOSTS`.
 - **Library:** `library._cached_details` reads `movie/{id}` / `tv/{id}`

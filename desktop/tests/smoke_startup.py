@@ -7,6 +7,8 @@ What it checks:
   Watching is refreshed once (added at the top when it wasn't there yet).
 - A pull with no changes doesn't re-fetch Continue Watching.
 - One startup timing report is posted, with whole milliseconds.
+- A backend that takes the request but never answers ends in "Backend didn't
+  start." after 20 s; Retry then finds one that does.
 
 Fully faked: every backend call is answered in the browser and the Tauri
 bridge is a stub, so no backend, DB or keys are needed.
@@ -22,7 +24,7 @@ import sys
 
 from playwright.sync_api import sync_playwright
 
-from hm_fakes import settle, wait_until
+from hm_fakes import freeze, settle, wait_until
 
 FRONTEND = os.environ.get("HM_FRONTEND", "http://127.0.0.1:5173/index.html")
 results = []
@@ -52,6 +54,7 @@ class Fake:
         self.held = []          # status requests kept unanswered
         self.hold_status = True
         self.startup_polls = 0
+        self.hang = False       # /health is never answered
 
     def release(self):
         self.hold_status = False
@@ -67,6 +70,8 @@ class Fake:
         path = r.request.url.split("8790", 1)[1].split("?")[0]
         method = r.request.method
         self.calls.append((method, path, r.request.post_data))
+        if path == "/health" and self.hang:
+            return
         if path in STATUS_PATHS:
             if self.hold_status:
                 self.held.append(r)
@@ -155,6 +160,27 @@ def main():
         check("pull finished", fake.startup_polls == 2, str(fake.startup_polls))
         check("no refresh when nothing changed", fake.count("GET", "/watch") == 1,
               str(fake.count("GET", "/watch")))
+        page.close()
+
+        # A backend that hangs: the request is taken but never answered.
+        fake = Fake(changed=0)
+        fake.hang = True
+        page = open_page(browser, fake)
+        wait_until(page, lambda: fake.count("GET", "/health"))
+        freeze(page)
+        page.clock.run_for(10_000)
+        settle(page)
+        check("still starting after 10 s and more", page.locator(".boot").inner_text() == "Starting...",
+              page.locator(".boot").inner_text())
+        page.clock.run_for(12_000)
+        page.wait_for_selector(".boot .btn")
+        check("says so after 20 s", "Backend didn't start." in page.locator(".boot").inner_text())
+        asked = fake.count("GET", "/health")
+        check("one request waited all that time", asked == 1, str(asked))
+        fake.hang = False
+        page.keyboard.press("Enter")  # Retry has the highlight
+        page.wait_for_selector("#app .row")
+        check("Retry gets to Home", page.locator(".boot").count() == 0)
         page.close()
 
         browser.close()

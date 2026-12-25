@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import html
+import secrets
 import sqlite3
 
 from fastapi import APIRouter, HTTPException, Request
@@ -87,9 +88,25 @@ def _fail(db: str, message: str) -> HTMLResponse:
     )
 
 
+def _expired_page() -> HTMLResponse:
+    # A stale tab from an older attempt: don't clobber a newer one.
+    return _page(
+        "Link expired",
+        "This sign-in link is from an earlier attempt. Start again "
+        "from Home Media &rarr; Settings &rarr; Sync.",
+        status_code=400,
+    )
+
+
 @router.get("/callback")
 async def callback(request: Request) -> HTMLResponse:
     db = _db_path(request)
+    state = request.query_params.get("state", "")
+    # Checked before anything it says is believed: an error ends the attempt
+    # too. Google sends the state back with an error as well.
+    pending = _get_setting(db, "drive_oauth_state")
+    if not pending or not secrets.compare_digest(pending.encode(), state.encode()):
+        return _expired_page()
     # Cancelling on Google's consent screen comes back as ?error=access_denied
     # with no code; before, that surfaced as a bare "token endpoint 400".
     google_error = request.query_params.get("error", "")
@@ -98,21 +115,14 @@ async def callback(request: Request) -> HTMLResponse:
             return _fail(db, "Google sign-in was cancelled.")
         return _fail(db, f"Google returned an error: {google_error}.")
     code = request.query_params.get("code", "")
-    state = request.query_params.get("state", "")
     client_id, client_secret = drive_client.credentials(db) or ("", "")
     try:
         await asyncio.to_thread(
             complete_connect, db, client_id, client_secret, code, state
         )
     except DriveAuthError as e:
-        if str(e) == "state mismatch":
-            # A stale tab from an older attempt: don't clobber a newer one.
-            return _page(
-                "Link expired",
-                "This sign-in link is from an earlier attempt. Start again "
-                "from Home Media &rarr; Settings &rarr; Sync.",
-                status_code=400,
-            )
+        if str(e) == "state mismatch":  # replaced or used in the meantime
+            return _expired_page()
         return _fail(db, f"Google sign-in failed ({e}).")
     return _page(
         "Drive connected &check;",

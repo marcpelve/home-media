@@ -251,7 +251,11 @@ async function posterMenuItems(item, inContinue) {
       {
         label: done ? "Unmark show watched" : "Mark show watched",
         disabled: !d || !airedSeasons(d).length,
-        action: async () => { await setShowWatched(d, wm, !done); await refreshContinueWatching(); },
+        action: async () => {
+          if (done && !confirmUnmark(d.name || "this show", watchedCount(wm))) return;
+          await setShowWatched(d, wm, !done);
+          await refreshContinueWatching();
+        },
       },
     );
   }

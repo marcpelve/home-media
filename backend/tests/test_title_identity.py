@@ -9,6 +9,7 @@ that don't send one.
 
 import sqlite3
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app import watch
@@ -110,6 +111,30 @@ def test_migration_backs_up_the_old_db_once(tmp_path):
     mtime = bak.stat().st_mtime_ns
     init_db(path)
     assert bak.stat().st_mtime_ns == mtime     # not overwritten later
+
+
+def test_a_backup_that_failed_is_made_on_the_next_start(tmp_path, monkeypatch):
+    """Disk full: it left an empty .bak, and the next start took that for the
+    backup and migrated without one."""
+    path = _old_db_like_the_bug_left_it(tmp_path)
+    bak = tmp_path / "old.db.pre-type-identity.bak"
+    connect = sqlite3.connect
+
+    class Full(sqlite3.Connection):
+        def backup(self, *args, **kwargs):
+            raise sqlite3.OperationalError("database or disk is full")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(sqlite3, "connect", lambda db, *a, **kw: connect(
+            db, *a, **({"factory": Full} if str(db) == path else {}), **kw))
+        with pytest.raises(sqlite3.OperationalError, match="full"):
+            init_db(path)
+    assert [p.name for p in tmp_path.iterdir()] == ["old.db"]
+    assert set(_titles(path)) == {"movie"}       # not migrated without a backup
+    bak.touch()                                  # as v0.5.0 left it
+    init_db(path)
+    assert _q(str(bak), "SELECT type FROM titles WHERE tmdb_id=?", (ID,)) == [{"type": "movie"}]
+    assert set(_titles(path)) == {"tv"}
 
 
 def test_fresh_db_gets_no_backup(tmp_path):

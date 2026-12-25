@@ -65,7 +65,7 @@ def test_a_write_too_close_to_its_deadline_changes_nothing():
     be.write_title("movie:603", _doc(603))
     before = dict(drv.files)
     sent = len(drv.requests)
-    # 6 s are needed after the delete (POST + PUT at 3 s each); 2 s are left.
+    # 6 s are needed for the new doc (POST + PUT at 3 s each); 2 s are left.
     with pytest.raises(WriteSkipped):
         be.write_title("movie:603", _doc(603), deadline=time.monotonic() + 2.0)
     assert drv.files == before

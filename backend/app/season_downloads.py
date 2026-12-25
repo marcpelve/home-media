@@ -13,6 +13,8 @@ backend, so it carries on while the app shows other pages.
 - An episode whose top source fails (not cached, a pack without the episode,
   no link) tries the next one, up to MAX_TRIES: nobody is there to pick from
   a list.
+- When the disk has no room for any of an episode's sources, the job stops
+  there: every other episode would need a lookup only to fail the same way.
 - Once its downloads are done, the job tries once more every episode that
   isn't there: a lookup that came back empty, or a download that failed.
   It is "running" until then. A download you cancelled or removed is left
@@ -36,7 +38,7 @@ from typing import Awaitable, Callable
 
 from fastapi import HTTPException
 
-from app.downloads import DownloadManager
+from app.downloads import DownloadManager, DownloadRefused, NoSpace
 
 log = logging.getLogger("app.downloads")
 
@@ -68,6 +70,10 @@ def _reason(exc: BaseException) -> str:
     if isinstance(exc, HTTPException):
         return str(exc.detail)
     return f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
+
+
+class _DiskFull(Exception):
+    """No room for this episode: the job ends. The message says how much."""
 
 
 class SeasonJobs:
@@ -151,7 +157,8 @@ class SeasonJobs:
 
     async def _attempt(self, job: dict, t: Target, find_sources: FindSources,
                        resolve: Resolve, dl_ids: list[int]) -> str | None:
-        """Find and start one episode: None when it started, else why not."""
+        """Find and start one episode: None when it started, else why not.
+        Raises _DiskFull when only the disk stood in the way."""
         job["current"] = f"{t.label}: finding sources"
         try:
             sources = await find_sources(t.season, t.episode)
@@ -160,6 +167,7 @@ class SeasonJobs:
         if not sources:
             return "No sources found."
         errors: list[str] = []
+        no_space: NoSpace | None = None
         # Cached on Torbox first (best first within each): only those can be
         # downloaded. Unknown for all when Torbox couldn't be asked.
         sources = sorted(sources, key=lambda s: not s.get("cached"))
@@ -177,13 +185,22 @@ class SeasonJobs:
             files = res.get("files") or []
             target = next((f for f in files if f.get("file_id") == res.get("file_id")),
                           files[0] if files else {})
-            dl_ids.append(self._mgr.start(
-                src["hash"], url, title_id=job["title_id"], episode=t.episode,
-                season=t.season, size_bytes=target.get("size"),
-                filename=target.get("name"), media_type="tv",
-                display_season=t.display_season, display_episode=t.display_episode,
-            ))
+            try:
+                dl_ids.append(self._mgr.start(
+                    src["hash"], url, title_id=job["title_id"], episode=t.episode,
+                    season=t.season, size_bytes=target.get("size"),
+                    filename=target.get("name"), media_type="tv",
+                    display_season=t.display_season, display_episode=t.display_episode,
+                ))
+            except NoSpace as e:
+                no_space = no_space or e  # the next source can be smaller
+                continue
+            except DownloadRefused as e:
+                errors.append(str(e))
+                continue
             return None
+        if no_space is not None:
+            raise _DiskFull(str(no_space))
         tried = min(MAX_TRIES, len(sources))
         return (errors[-1] if errors else "No download link.") + \
             (f" ({tried} sources tried)" if tried > 1 else "")
@@ -232,7 +249,11 @@ class SeasonJobs:
                 failed.pop(t.label, None)
                 return
             before = len(dl_ids)
-            err = await self._attempt(job, t, find_sources, resolve, dl_ids)
+            try:
+                err = await self._attempt(job, t, find_sources, resolve, dl_ids)
+            except _DiskFull as e:
+                failed[t.label] = str(e)
+                raise
             if len(dl_ids) > before:
                 ep_dl[t.label] = dl_ids[-1]
             if err is None:
@@ -243,7 +264,7 @@ class SeasonJobs:
                 log.info("season download %d: %s failed: %s", job["id"], t.label, err)
             publish()
 
-        try:
+        async def all_of_them() -> None:
             for t in targets:
                 if have(t):
                     skipped.add(t.label)
@@ -262,6 +283,18 @@ class SeasonJobs:
                          len(retry))
             for t in retry:
                 await one(t)
+
+        try:
+            try:
+                await all_of_them()
+            except _DiskFull as e:
+                log.warning("season download %d: stopping: %s", job["id"], e)
+                for t in targets:
+                    if t.label not in started and t.label not in failed and have(t):
+                        skipped.add(t.label)
+                    elif t.label not in started and t.label not in failed:
+                        failed[t.label] = "Not started: not enough disk space."
+                publish()
             await self._wait_for_downloads(job, dl_ids)
             for t in targets:
                 if (t.label not in skipped and t.label not in failed and not have(t)

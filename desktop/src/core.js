@@ -17,9 +17,23 @@ const searchInput = document.getElementById("search");
 let playPollTimer = null;
 let nowPlaying = null; // /play/progress body of the current playback: { title_id, type, season, episode }
 let homeStash = null; // detached live home DOM while we're away from home
+let booted = false; // the backend has answered once (main.js)
 
 async function api(path, opts) {
-  const res = await fetch(API + path, opts);
+  let res;
+  try {
+    res = await fetch(API + path, opts);
+  } catch (err) {
+    // No answer at all. If the backend died, the shell starts it again
+    // (backend.rs), and backendBack (main.js) waits for that. A question is
+    // then asked once more. Anything else may have been carried out before
+    // the connection broke, so that's up to whoever asked.
+    if (!booted || leaving || (opts && opts.signal && opts.signal.aborted)) throw err;
+    const back = backendBack();
+    if (opts && opts.method && opts.method !== "GET") throw err;
+    if (!(await back)) throw err;
+    res = await fetch(API + path, opts);
+  }
   if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
   return res.json();
 }
@@ -91,14 +105,35 @@ function initHero() {
   document.body.appendChild(heroEl);
 }
 
+// The backdrop and details follow the highlight once it has rested on a card:
+// with an arrow key held down, every card passed loaded a large picture and
+// asked for its details. A single step onto a card whose details are already
+// here shows it at once, and so does a title's own page (the "full" hero).
+const BACKDROP_REST_MS = 150;
+let backdropRestTimer = null;
+let backdropKey = null; // the title shown, or about to be
+let backdropAskedAt = -Infinity;
+
 function showBackdrop(item) {
   if (!item || !item.id) return;
-  if (backdropHideTimer) { clearTimeout(backdropHideTimer); backdropHideTimer = null; }
   const mt = item._type || item.type;
+  const key = item.id + "-" + (mt || "");
+  const full = heroEl.classList.contains("full");
+  // A hover asks twice (the hover, then the highlight it moves).
+  if (key === backdropKey && !full) return;
+  const moving = performance.now() - backdropAskedAt < BACKDROP_REST_MS;
+  backdropAskedAt = performance.now();
+  backdropKey = key;
+  clearTimeout(backdropRestTimer);
+  if (full || (titleCache[key] && !moving)) loadBackdrop(item, mt, key);
+  else backdropRestTimer = setTimeout(() => loadBackdrop(item, mt, key), BACKDROP_REST_MS);
+}
+
+function loadBackdrop(item, mt, key) {
+  if (backdropHideTimer) { clearTimeout(backdropHideTimer); backdropHideTimer = null; }
   const t = (mt === "movie" || mt === "tv") ? "?type=" + mt : "";
   heroBackdrop.querySelector("img").src = API + "/tmdb/backdrop/" + item.id + t + "&size=w1920";
   heroBackdrop.classList.add("show");
-  const key = item.id + "-" + (mt || "");
   if (titleCache[key]) {
     heroInfo.querySelector(".hero-title").textContent = titleCache[key].title;
     heroInfo.querySelector(".hero-synopsis").textContent = titleCache[key].overview;
@@ -107,7 +142,8 @@ function showBackdrop(item) {
       .then((d) => {
         const info = { title: d.title || d.name || "", overview: d.overview || "" };
         titleCache[key] = info;
-        if (heroBackdrop.classList.contains("show")) {
+        // Not when the highlight has moved on: that card's text is there.
+        if (key === backdropKey && heroBackdrop.classList.contains("show")) {
           heroInfo.querySelector(".hero-title").textContent = info.title;
           heroInfo.querySelector(".hero-synopsis").textContent = info.overview;
         }
@@ -117,6 +153,7 @@ function showBackdrop(item) {
 }
 
 function hideBackdrop() {
+  forgetBackdrop();
   if (backdropHideTimer) clearTimeout(backdropHideTimer);
   heroEl.classList.remove("full");
   backdropHideTimer = setTimeout(() => {
@@ -125,7 +162,13 @@ function hideBackdrop() {
   }, 250);
 }
 
+function forgetBackdrop() {
+  clearTimeout(backdropRestTimer);
+  backdropKey = null;
+}
+
 function hideHero() {
+  forgetBackdrop();
   if (backdropHideTimer) { clearTimeout(backdropHideTimer); backdropHideTimer = null; }
   heroBackdrop.classList.remove("show");
   heroEl.classList.remove("full");

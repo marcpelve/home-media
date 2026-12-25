@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import wave
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -41,6 +42,25 @@ def options_of(args: list[str]) -> dict[str, str]:
     return {name: value or "yes" for name, _, value in pairs}
 
 
+def make_files(folder: Path) -> tuple[Path, Path]:
+    """A file with a subtitle file next to it, and a "video" that is really a
+    playlist with that file in it."""
+    real = folder / "real.wav"
+    with wave.open(str(real), "wb") as w:
+        w.setnchannels(1), w.setsampwidth(2), w.setframerate(8000)
+        w.writeframes(bytes(2 * 8000 * 20))
+    (folder / "real.srt").write_text("1\n00:00:01,000 --> 00:00:02,000\nHello\n")
+    listing = folder / "film.mkv"
+    listing.write_text(f"#EXTM3U\n{real}\n")
+    return real, listing
+
+
+def opened(client: MpvClient, file: Path) -> str | None:
+    """The name of what mpv has open after being asked for *file*, or None."""
+    client.play(str(file))
+    return Path(client.get_property("path")).name if client.wait_loaded(timeout=5) else None
+
+
 def run_mode(path: str, mode: str, config_dir: str) -> None:
     print(f"--- {mode}", flush=True)
     # A software renderer: these machines have no graphics card.
@@ -58,6 +78,15 @@ def run_mode(path: str, mode: str, config_dir: str) -> None:
         check("a personal mpv.conf is ignored", client.get_property("volume") == 100,
               client.get_property("volume"))
         check("languages", client.set_track_prefs(["ja", "en"], ["en"]) == [])
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            real, listing = make_files(Path(tmp))
+            check("a file loads by its path", opened(client, real) == real.name)
+            check("with the subtitle file next to it", any(
+                t.get("type") == "sub" and t.get("external") for t in client.get_property("track-list")))
+            got = opened(client, listing)
+            check("a playlist inside a video isn't followed", got is None, got or "")
+        check("a notice over the video",
+              client.command(["show-text", "test", 500]).get("error") == "success")
         client.play(CLIP)
         check("a file loads", client.wait_loaded())
         time.sleep(3)
@@ -138,10 +167,15 @@ def main() -> int:
     personal.parent.mkdir(parents=True, exist_ok=True)
     personal.write_text("volume=37\n")
     # That it would count: the same mpv, started the way it was until 0.5.0.
-    bare = MpvClient(mpv_path=path, socket_name="check-bare", extra_args=["--vo=null", "--ao=null"])
+    bare = MpvClient(mpv_path=path, socket_name="check-bare",
+                     extra_args=["--vo=null", "--ao=null", "--access-references=yes"])
     bare.start()
     check("(without the app's folder it isn't)", bare.get_property("volume") == 37, bare.get_property("volume"))
-    bare.stop()
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        real, listing = make_files(Path(tmp))
+        got = opened(bare, listing)
+        check("(with access-references a playlist inside a video is followed)", got == real.name, got or "")
+        bare.stop()
 
     cache = Path(os.environ["LOCALAPPDATA"]) / "mpv" / "cache"
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:

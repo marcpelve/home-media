@@ -68,6 +68,37 @@ the arrow.
   next release; the total is what the gate checks.
 - The 0.2.6 and 0.3.0 rows are both in `measure.csv` on the HTPC.
 
+## v0.5.0 and the v0.5.1 candidate on the HTPC, 2026-12-24 and 25
+
+Same script, 60 s per scenario. 0.5.0 is the release (Python 3.12), 0.5.1 a
+test build of v0.5.1/round-2 (0df6f54, Python 3.14). Averages:
+
+| Scenario | 0.5.0: WS / private MB, CPU % | 0.5.1: WS / private MB, CPU % |
+|---|---|---|
+| Idle | 485 / 232, 0.07 | 494 / 240, 0.08 |
+| Browsing | 879 / 603, 2.7 | 906 / 619, 3.2 |
+| Downloading, 34 and 35 MB/s | 551 / 291, 6.7 | 586 / 319, 3.8 |
+| Playing a 4K film | 2527 / 2252, 2.9 | 2570 / 2278, 3.4 |
+
+Opening the app, ms from the start of its process until Home is drawn:
+
+| | 0.5.0 (8 openings) | 0.5.1 (3 openings) |
+|---|---|---|
+| Backend process starts | 1,253-1,305 | 464-520 |
+| Backend ready, inside its own start-up step | 838-855 | 33-36 |
+| Home drawn | 3,279-3,442, median 3,351 | 1,801-1,910, median 1,810 |
+
+- **Opening takes 1.5 s less.** For 0.5.0 a script started the app, for 0.5.1
+  the user did from its icon (Defender stops the backend of an app opened by
+  a script); that changes the start point by a few hundredths at most.
+- 0.5.0 right after a restart of the PC: 4,105 ms. Not measured for 0.5.1.
+- Within the gate: at most +6% memory, +0.6 points CPU. The backend is about
+  10 MB larger in every scenario.
+- **mpv uses 2.0 GB for a 4K HDR film** (1,982 and 2,008 MB, two runs), against
+  591 for an episode in 0.3.0: decoder and interpolation frames at 4K. No
+  frame was dropped in either measured minute; the graphics chip was 70-73%
+  busy.
+
 ## Home load: Continue Watching (v0.3.0 item 10, 2026-12-08)
 
 `scripts/measure_home.py` on the dev PC, against a copy of the user's DB

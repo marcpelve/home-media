@@ -241,8 +241,8 @@ def test_remove_download(tmp_path: Path):
 
     async def run():
         async with mgr:
-            dl_id = mgr.start(HASH, "https://cdn.example.com/f.bin",
-                              size_bytes=len(body), filename="f.bin")
+            dl_id = mgr.start(HASH, "https://cdn.example.com/f.mkv",
+                              size_bytes=len(body), filename="f.mkv")
             await mgr.wait_all()
             removed = mgr.remove(dl_id)
             return dl_id, removed, mgr.list()
@@ -251,7 +251,7 @@ def test_remove_download(tmp_path: Path):
     asyncio.run(http_client.aclose())
     assert removed is True
     assert rows == []
-    assert not (dest_dir / "f.bin").exists()
+    assert not (dest_dir / "f.mkv").exists()
 
 
 # ---------------------------------------------------------------------------

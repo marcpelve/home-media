@@ -16,7 +16,7 @@ def test_the_app_starts_on_an_empty_folder_of_its_own(tmp_path):
         assert client.get("/watch").json()["items"] == []
         assert not main.app.state.tmdb_client.is_configured()
         assert not main.app.state.torbox_client.is_configured()
-        # Where the background sync reads and writes without Drive.
-        paths.append(make_cloud_backend(main.app.state.db_path).root)
+        # Without Drive the background sync has nowhere to read or write.
+        assert make_cloud_backend(main.app.state.db_path) is None
     for p in paths:
         assert repo not in Path(p).resolve().parents, p

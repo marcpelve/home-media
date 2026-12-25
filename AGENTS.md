@@ -38,8 +38,10 @@ Playback design and the Kodi comparison: docs/playback-smoothness.md.
               needs a <script> line, or the build stops.
               `npm run build` (desktop/scripts/build.cjs) copies src/ ->
               dist/ and stamps content hashes on the .js/.css files in
-              index.html. Rust shell (sidecar spawn/kill, shell.log,
-              updater) in desktop/src-tauri/src/lib.rs.
+              index.html. Rust shell in desktop/src-tauri/src/: lib.rs
+              (commands, updater, shell.log, the window's X), backend.rs
+              (starts, watches and stops the backend), port.rs (is the port
+              free, or is a usable backend there).
 - scripts/    dev-PC helpers: build-test.bat (build a pushed branch in
               the reusable C:\ai\repos\home-media-test worktree),
               sync-main.bat (after a release: main = origin/main, prune
@@ -49,21 +51,25 @@ Playback design and the Kodi comparison: docs/playback-smoothness.md.
               mpv_news.py (what changed in mpv since our pin),
               anime_survey.py (how TMDB lays out anime seasons),
               anime_source_probe.py (which anime sources answer),
+              update-python-packages.bat ("Python" below),
               scrape_timing.py (time per source provider).
               The test worktree has no venv: run Python scripts with
               C:\ai\repos\home-media\backend\.venv\Scripts\python.
 - desktop/tests/  headless browser tests (Playwright), all faked (no
               backend). run_all.py serves desktop/src on a free port and runs
-              every smoke_*.py; build-test.bat runs it as step 3/7 (needs
-              Playwright in backend/.venv once; SKIP_BROWSER_TESTS=1 skips).
+              every smoke_*.py; build-test.bat runs it as step 3/7
+              (SKIP_BROWSER_TESTS=1 skips).
               A test that needs a real backend sets REQUIRES_DEV_BACKEND = True
               and is skipped there.
 - data/       runtime (dev): SQLite DB, caches, downloads (gitignored).
               The installed app uses %LOCALAPPDATA%\HomeMedia instead.
 - backend/.env  secrets - gitignored. NEVER commit, NEVER print, NEVER sync.
-- .github/workflows/release.yml  tag `v*.*.*` -> build, bundle pinned mpv,
-              sign, publish. It also builds in the Google client from the
-              DRIVE_CLIENT_* repository secrets (app/drive_client.py).
+- .github/workflows/release.yml  tag `v*.*.*` -> tests, build (with the
+              pinned mpv), sign, publish. Started by hand it is a trial run:
+              everything but publish. Only the sign job has the signing key,
+              only publish can change releases: keep it that way. The build
+              job builds in the Google client from the DRIVE_CLIENT_*
+              repository secrets (app/drive_client.py).
 - .github/workflows/tests.yml  every push except .md-only ones: backend
               tests on Windows, browser tests on Linux, and the pinned
               mpv.exe itself on Windows ("mpv" below). A test that measures
@@ -77,10 +83,19 @@ Playback design and the Kodi comparison: docs/playback-smoothness.md.
               logs to the console).
 
 ## Python
-- Python 3.14 on this box (the plan said 3.11); CI builds with 3.12. Both
-  work for our stack. Venv lives at backend/.venv.
+- Python 3.14 everywhere: this box, GitHub's tests and releases (3.14.6 or
+  newer). Venv lives at backend/.venv.
 - Create venv:   py -3.14 -m venv backend/.venv
 - Install deps:  backend/.venv/Scripts/pip install -r backend/requirements.txt -r backend/requirements-dev.txt
+  then once `backend/.venv/Scripts/python -m playwright install --only-shell chromium`.
+  build-test.bat and sync-main.bat do both by themselves (sync-main without
+  the browser).
+- Packages: requirements.in and requirements-dev.in are the lists to edit. The
+  .txt files are made from them, with exact versions and checksums, and
+  releases, GitHub's tests and the venv all install those: never edit them.
+  To get newer versions, about once per release: on a branch in a worktree,
+  `scripts\update-python-packages.bat`, commit both .txt files, push, and build
+  it like any change. It skips versions younger than 7 days.
 - Run backend:   from backend/ ->  .venv/Scripts/python -m uvicorn app.main:app --host 127.0.0.1 --port 8790
 - Run tests:     backend/.venv/Scripts/python -m pytest backend/tests -q
   The whole folder runs in up to 8 processes (pytest-xdist, set in
@@ -107,9 +122,11 @@ Playback design and the Kodi comparison: docs/playback-smoothness.md.
   when the version number is the same), and install the official
   setup by hand after the release (same version: the updater won't). Files
   and logs go over SSH: "Testing on the HTPC" below.
-- desktop.exe REUSES anything already on 127.0.0.1:8790. "Works on the dev
-  PC" proves nothing about the bundled backend unless the dev uvicorn was
-  stopped first. Check shell.log: "started backend pid ..." vs "reusing".
+- desktop.exe REUSES a backend already on 127.0.0.1:8790 (one that answers
+  /health and isn't stopping). "Works on the dev PC" proves nothing about the
+  bundled backend unless the dev uvicorn was stopped first. Check shell.log:
+  "started backend pid ..." vs "reusing"; "port check: ..." says what was
+  there and how long that took.
 - Don't hand-bump `?v=` in index.html; the build stamps content hashes.
 - Cloud sync is optional: nothing Drive-related may raise out of startup or
   the sync loop (an expired sign-in once killed the backend at launch).
@@ -217,6 +234,10 @@ App logs on the HTPC: AppData\Local\HomeMedia\logs
 1. Copy any needed files with `scp <file> htpc:AppData/Local/hm-test/`.
 2. Write the manual steps to steps.html (numbered, large text, copy button
    on each command) and copy it to htpc:AppData/Local/hm-test/steps.html.
+   Don't have commands pasted into Windows+R, and don't let a script open
+   Home Media: Defender takes that for an attack and stops the backend
+   (2026-12-24). Open PowerShell from the Start menu, and the app from its
+   own icon.
 3. Note the HTPC's current time, then STOP and wait for me to do the test.
    Don't launch the app over SSH; its window won't show on the TV.
    Never judge picture quality or smoothness yourself; ask me what I saw.
@@ -233,13 +254,18 @@ for the hm-test cleanup in step 5.
 1. Bump the version in five files: desktop/package.json,
    desktop/package-lock.json (two places), desktop/src-tauri/tauri.conf.json,
    desktop/src-tauri/Cargo.toml, and the `desktop` package in Cargo.lock.
-   Open a release PR (release/vX.Y.Z).
+   Open a release PR (release/vX.Y.Z). After changes to release.yml, the user
+   can do a trial run once it's merged: on GitHub, Actions > Release > Run
+   workflow. It publishes nothing. From main its Sign job is refused once the
+   `release` environment is limited to `v*` tags; the build is tested then.
 2. After the user merges, the user pushes the tag (Claude's GitHub access
    can't push tags) with the dashboard's Tag release, or: `git tag -a vX.Y.Z -m "Home Media vX.Y.Z"` on main, then
    `git push origin vX.Y.Z`.
-3. Check the release: published (not draft), workflow green, assets = setup
-   .exe + .sig, .nsis.zip + .sig, latest.json; latest.json's version matches
-   and its url downloads.
+3. Check the release: workflow green, published (not a draft) and marked
+   Latest, assets = Home.Media_X.Y.Z_x64-setup.exe, its .sig and latest.json
+   (no .nsis.zip since 0.5.1: no version ever used it); latest.json's version
+   matches and its url downloads. A draft means Publish stopped halfway:
+   Re-run failed jobs replaces it.
 4. The user deletes the merged branches on GitHub (the dashboard's Delete
    finished, or the branch's PR page). gh-pages stays.
 5. The user runs Sync main, or `scripts\sync-main.bat`, on the dev PC (parity + cleanup +
@@ -251,6 +277,31 @@ for the hm-test cleanup in step 5.
    agents. Dates are the user's local date.
 7. If a release changes what the app does with Google data, update
    privacy.html on gh-pages too.
+
+Going back after a bad release (the user does it):
+1. On GitHub, edit the bad release and tick "Set as a pre-release". The app
+   is then offered the version before it (check that it now says "Latest").
+2. The updater never goes back by itself: on each PC that has the bad one,
+   close the app and run the setup .exe of the version before it.
+3. The older version opens today's database (checked up to 0.5.0).
+4. Fix it in a new version number. Never reuse or move a tag.
+
+### Changing the signing key
+An installed app accepts only updates signed with the key it was built with
+(`pubkey` in tauri.conf.json). So a new key takes two releases, and the
+user does everything that touches the private key; never ask for it.
+1. The user makes the pair (`tauri signer generate`) and keeps the private key
+   and its password in the password manager. Only the .pub text goes into
+   `pubkey`, in the release PR.
+2. That release is still signed with the OLD key. Its secrets stay as they are.
+3. When every PC runs it (Settings > About: that version, no "Test build"):
+   the new key and password become secrets of the `release` environment, a
+   trial run from that release's tag proves them, and the old repository
+   secret is deleted. The DRIVE_CLIENT_* secrets stay.
+4. A PC that missed that release refuses the next one ("signature" error, the
+   old version keeps working): run the newest setup .exe there by hand.
+The Sign job stops, before anything is published, when the key isn't the one
+that the version out now accepts.
 
 ## Domain rules that bit us
 - A title is (tmdb_id, type). TMDB reuses numbers across movies and shows
@@ -266,13 +317,23 @@ for the hm-test cleanup in step 5.
   Read docs/playback-smoothness.md before changing them. Measure with mpv's
   stats (`i`: estimated vs specified refresh, Mistimed/Delayed) and PresentMon,
   not by eye alone.
+- mpv opens only the link or file it's given: `--access-references=no`
+  (BASE_ARGS) also blocks playlists, HLS (.m3u8) and linked mkv chapters. A
+  new kind of stream that needs them won't play until that's reconsidered.
+- An mpv command can carry a signed link: log its name, never its arguments.
 - Don't swallow errors on calls that save data (`.catch(() => {})`). At least
   log them.
 - A migration that rewrites rows must back up the DB first (see
   db._backup_before_type_migration).
 - Sync never deletes rows. To undo something (unmark watched), write a newer
   row that says so (completed 0, position 0, fresh updated_at); a deleted row
-  comes back from another PC's doc.
+  comes back from another PC's doc. A save that changes a row takes its time
+  from `watch.newer_than`, not a plain now: the row's time can be ahead of
+  this PC's clock.
+- Sync never writes over a doc it can't merge: one from a newer version of the
+  app, or with values of the wrong kind (`storage.doc_problem`). A new kind of
+  value in an existing field needs a higher `DOC_VERSION`; a new optional
+  field doesn't.
 - Build API test fixtures from the API's docs or a captured response, never
   from the code under test: the Trakt import's fixtures copied the parser's
   wrong assumptions, so tests passed while it imported nothing.
@@ -286,7 +347,24 @@ for the hm-test cleanup in step 5.
   shell only through `tauriInvoke` (core.js) and `#[tauri::command]`s
   registered in lib.rs's `generate_handler!`; app commands need no
   capability. WebView2 ignores `window.close()`: quit through `quit_app`.
-- The shell's `stop_backend` asks the backend to stop (POST /shutdown) and
+- server.py takes the port before it imports the app, so requests wait in line
+  until it's ready. A port that accepts connections doesn't mean the backend
+  is ready: ask /health, with a time limit.
+- The shell starts a backend that dies again, at most twice in 10 minutes
+  (backend.rs), and closes the mpv it left behind. Exit code 0 means it was
+  asked to stop, so it isn't started again: a failure must not exit with 0.
+  A reused backend isn't watched. `api()` (core.js) waits for the new one and
+  repeats a GET, never anything else.
+- Ending the app must always end all of it (the user, 2026-12-25): the backend
+  and its mpv are in a job object that ends with the app's process (job.rs).
+  Never start anything that outlives the window, starts the window again, or
+  starts with Windows.
+- Every `httpx.Client(...)` in the app gets `verify=tls.context()`
+  (app/tls.py): each context of its own reads all certificates again
+  (0.2 s on the HTPC). tests/test_tls.py fails without it.
+- The TMDB cache may fail (a damaged database): `_cache_*` in tmdb.py log it
+  and go on. Code that reads `tmdb_cache` itself must do the same.
+- The shell's `backend::stop` asks the backend to stop (POST /shutdown) and
   kills it only after 5 s, so the lifespan shutdown (final save, pusher
   flush) normally runs. Still, anything that must happen before exit (save,
   sync) goes through the API first, as the power button and the window's X
@@ -356,6 +434,9 @@ for the hm-test cleanup in step 5.
   kodi_stub.py - never edit the library's own files. One deliberate
   exception exists: the piratebay.py shadowed-import fix (commit 88b0242);
   re-apply it if the vendored copy is ever refreshed.
+  Never "fix" the functions in its modules/client.py that work with code from
+  a page, even if they look broken: they must stay as they are. Look at them
+  again whenever the vendored copy is refreshed.
 - The API only accepts browser requests from the Tauri webview and local
   dev origins (ALLOWED_ORIGINS / ALLOWED_ORIGIN_REGEX in backend/app/main.py;
   anything else gets 403). If the frontend's origin changes, update that

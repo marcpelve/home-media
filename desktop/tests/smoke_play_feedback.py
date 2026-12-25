@@ -7,7 +7,9 @@ makes no second resolve; a failed resolve shows its reason inline (no
 dialog) and the rows come back; Escape during the Torbox step closes the
 list and no /play follows; once "Starting the player" begins, Escape
 doesn't close the list (a late /play can't open mpv behind it); Download
-mode says "Adding to downloads" and shows failures inline too.
+mode says "Adding to downloads" and shows failures inline too. A resume
+position that can't be read stops the play (starting at 0 would save over it),
+but one failed read doesn't.
 
 Fully faked (hm_fakes.py): no backend, DB or keys needed. A "slow" resolve
 is one the fake holds until the test releases it.
@@ -19,6 +21,8 @@ is one the fake holds until the test releases it.
 
 HM_FRONTEND overrides the frontend URL. Exit code 0 when every check passes.
 """
+import re
+
 from playwright.sync_api import sync_playwright
 
 from hm_fakes import Checks, FakeBackend, open_detail, open_page, settle
@@ -120,6 +124,29 @@ def main():
         check("download: failure inline", "monthly limit" in err, err)
         check("download: no dialog", no_dialogs(page, dialogs), str(dialogs))
         page.close()
+
+        # The resume position can't be read: asked twice, then nothing plays.
+        for failures, plays in ((9, 0), (1, 1)):
+            be, page, dialogs = setup(browser)
+            be.hold.discard("resolve")
+            asked = []
+
+            def resume(route):
+                asked.append(route.request.url)
+                if len(asked) <= failures:
+                    route.fulfill(status=500, headers={"Access-Control-Allow-Origin": "*"}, body="{}")
+                else:
+                    route.fallback()
+
+            page.route(re.compile(r"/watch/progress/79744\?.*season=1&episode=1"), resume)
+            page.query_selector_all(".src-row")[0].click()
+            page.wait_for_selector(".nowplaying" if plays else ".src-error")
+            check(f"resume read fails {failures}x: {plays} plays", len(be.posts("/play")) == plays
+                  and len(asked) == 2, (len(be.posts("/play")), asked))
+            if not plays:
+                err = page.inner_text(".src-error")
+                check("resume read fails: says so", "where you left off" in err, err)
+            page.close()
 
         browser.close()
     check.finish()

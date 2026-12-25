@@ -24,6 +24,8 @@ from pathlib import Path
 
 import httpx
 
+from app import tls
+
 AUTH_HOST = "https://auth.trakt.tv"
 API_HOST = "https://api.trakt.tv"
 SCOPES = "scrobble:post history:read watchlist:read"
@@ -83,6 +85,7 @@ class TraktClient:
     async def __aenter__(self) -> "TraktClient":
         if self._client is None:
             self._client = httpx.AsyncClient(
+                verify=tls.context(),
                 base_url=self._api_host,
                 headers={
                     "Content-Type": "application/json",

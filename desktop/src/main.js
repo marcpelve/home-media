@@ -89,24 +89,88 @@ new MutationObserver(() => {
 }).observe(app, { childList: true, subtree: true });
 
 // ---- startup grace ----
-// The desktop webview loads before the sidecar binds :8790, so poll /health
-// until the backend is up (or time out) before rendering. This turns the
-// "frontend loads first" race into a brief "Starting..." state instead of a
-// dead-end error screen.
+// The page loads before the backend is ready, so ask /health until it answers
+// (or time out) before rendering. This turns the "frontend loads first" race
+// into a brief "Starting..." state instead of a dead-end error screen.
+// The backend takes its port before it's ready (server.py), so a request
+// waits in line for it. Hence the limit on each: one that never gets an
+// answer (the backend hangs) must end in "Backend didn't start" too.
 async function ensureBackend(timeoutMs = 20000) {
   const started = Date.now();
-  while (Date.now() - started < timeoutMs) {
+  let left;
+  while ((left = timeoutMs - (Date.now() - started)) > 0) {
+    const ctl = new AbortController();
+    const limit = setTimeout(() => ctl.abort(), left);
     try {
-      const res = await fetch(API + "/health");
+      const res = await fetch(API + "/health", { signal: ctl.signal });
       if (res.ok) return;
     } catch (_) {
       // not up yet
+    } finally {
+      clearTimeout(limit);
     }
     // Short: the backend is usually up within half a second, so a long
     // wait here was most of the "Starting..." time.
     await new Promise((r) => setTimeout(r, 150));
   }
   throw new Error("backend timeout");
+}
+
+// Retry: asking again isn't enough when no backend runs, so the shell starts
+// one if it has to (start_backend in lib.rs).
+function askShellForBackend() {
+  const p = tauriInvoke("start_backend");
+  if (p) p.catch((e) => console.error("[backend] start_backend failed:", e));
+}
+
+// ---- the backend went away while the window was open ----
+// Every call that gets no answer ends up here (api in core.js), and they all
+// wait together. The shell starts a dead backend again within a second or two,
+// so usually nothing shows but a note. Otherwise the page says so, with Retry;
+// it also comes back by itself, since the downloads badge keeps asking.
+let backendBackP = null;
+let backendLostShown = false;
+
+function backendGone() {
+  return !booted || backendLostShown || !!backendBackP;
+}
+
+function backendBack() {
+  if (!backendBackP) {
+    const since = Date.now();
+    backendBackP = ensureBackend().then(() => {
+      if (backendLostShown) {
+        backendLostShown = false;
+        homeStash = null; // it can hold the "stopped" page
+        const s = history.state || { view: "home", params: {} };
+        renderView(s.view, s.params);
+        updateBackButton();
+      } else if (Date.now() - since > 500) {
+        // Not for a single broken connection, which is back at once.
+        toast(nowPlaying ? "The backend stopped and was started again. Playback ended."
+          : "The backend stopped and was started again");
+      }
+      return true;
+    }, () => {
+      showBackendLost();
+      return false;
+    }).finally(() => { backendBackP = null; });
+  }
+  return backendBackP;
+}
+
+function showBackendLost() {
+  if (leaving || (backendLostShown && app.querySelector(".boot .btn"))) return; // there already
+  backendLostShown = true;
+  stopPlayPoll();
+  document.querySelectorAll(".overlay").forEach((o) => closeOverlay(o));
+  viewGen++; // a page still waiting for data must not draw over this
+  hideHero();
+  showBackendDown(() => {
+    askShellForBackend();
+    bootScreen(["Starting..."]);
+    backendBack();
+  }, "The backend stopped.");
 }
 
 // The Drive pull at launch runs in the background on the backend. When it
@@ -144,8 +208,8 @@ function bootScreen(lines) {
   return box;
 }
 
-function showBackendDown(retryFn) {
-  const box = bootScreen(["Backend didn't start."]);
+function showBackendDown(retryFn, text = "Backend didn't start.") {
+  const box = bootScreen([text]);
   const btn = el("button", "btn", "Retry");
   btn.addEventListener("click", retryFn);
   box.appendChild(btn);
@@ -157,10 +221,11 @@ async function boot() {
   try {
     await ensureBackend();
   } catch (_) {
-    showBackendDown(boot);
+    showBackendDown(() => { askShellForBackend(); boot(); });
     updateBackButton();
     return;
   }
+  booted = true;
   const backendMs = performance.now();
   const home = renderHome();
   updateBackButton();

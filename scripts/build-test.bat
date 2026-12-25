@@ -98,8 +98,13 @@ if "%BACKEND_SAME%"=="1" (
   echo SKIPPED: backend\ is the same as the staged one; its tests passed then.
 ) else (
   cd /d "%WT%\backend" || exit /b 1
-  rem Once per PC: the tests then use several cores. Without it they still run.
-  "%PY%" -c "import xdist" > nul 2>&1 || "%PY%" -m pip install -q pytest-xdist
+  rem The branch's own package versions, the same as in a release. A second and
+  rem no internet when they are installed already.
+  "%PY%" -m pip install -q --disable-pip-version-check --no-warn-conflicts --only-binary :all: -r requirements.txt -r requirements-dev.txt || (
+    echo ERROR: could not install the Python packages of backend\requirements.txt and requirements-dev.txt, see above.
+    echo New versions need internet. If a file is in use, close every program that runs from %REPO%\backend\.venv and try again.
+    exit /b 1
+  )
   "%PY%" -m pytest tests -q -p no:cacheprovider || exit /b 1
 )
 
@@ -111,8 +116,14 @@ if "%SKIP_BROWSER_TESTS%"=="1" (
 ) else (
   "%PY%" -c "import playwright" > nul 2>&1 || (
     echo ERROR: Playwright is not installed in %REPO%\backend\.venv. Install it once:
-    echo   "%PY%" -m pip install playwright
-    echo   "%PY%" -m playwright install chromium
+    echo   "%PY%" -m pip install -r "%WT%\backend\requirements-dev.txt"
+    echo Or set SKIP_BROWSER_TESTS=1 to build without the browser tests.
+    exit /b 1
+  )
+  rem Each Playwright version wants its own Chromium. Does nothing, offline too,
+  rem when it is there.
+  "%PY%" -m playwright install --only-shell chromium || (
+    echo ERROR: could not download the browser for the browser tests, see above. It needs internet once per Playwright version.
     echo Or set SKIP_BROWSER_TESTS=1 to build without the browser tests.
     exit /b 1
   )
@@ -148,7 +159,13 @@ call npm run build || exit /b 1
 echo === [7/7] Tauri build, the first in a new worktree compiles all Rust crates (%TIME%)
 call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" > nul || exit /b 1
 cd /d "%WT%\desktop\src-tauri" || exit /b 1
-call npx --yes @tauri-apps/cli@2 build || exit /b 1
+rem The Tauri CLI from package-lock.json, the crates from Cargo.lock, as in a
+rem release. npm runs only when the lock file changed: it needs internet.
+fc /b "%WT%\desktop\package-lock.json" "%WT%\desktop\node_modules\installed-lock.json" > nul 2>&1 || (
+  call npm ci --prefix "%WT%\desktop" --ignore-scripts --no-audit --no-fund || exit /b 1
+  copy /y "%WT%\desktop\package-lock.json" "%WT%\desktop\node_modules\installed-lock.json" > nul
+)
+call "%WT%\desktop\node_modules\.bin\tauri.cmd" build -- --locked || exit /b 1
 if not exist "%WT%\desktop\src-tauri\target\release\desktop.exe" exit /b 1
 echo.
 echo Built: %WT%\desktop\src-tauri\target\release\desktop.exe (%TIME%)

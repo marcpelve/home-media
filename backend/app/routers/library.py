@@ -465,7 +465,7 @@ def hide(req: HideRequest, request: Request):
         conn.execute(
             "INSERT INTO continue_hidden (title_id, type, hidden_at) "
             "VALUES (?, ?, datetime('now')) ON CONFLICT(title_id, type) "
-            "DO UPDATE SET hidden_at = excluded.hidden_at",
+            f"DO UPDATE SET hidden_at = {watch.newer_than('continue_hidden.hidden_at')}",
             (req.title_id, req.type),
         )
         conn.commit()

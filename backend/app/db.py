@@ -4,6 +4,7 @@ The local DB is the source of truth for all watch progress and library state.
 It works fully offline; Trakt sync is a best-effort overlay.
 """
 
+import os
 import re
 import sqlite3
 from pathlib import Path
@@ -140,14 +141,17 @@ CREATE TABLE IF NOT EXISTS season_layout (
 -- The version (file id + modifiedTime) and data timestamp of each remote
 -- doc this PC last read and merged, or wrote itself (v0.4.4), per storage location (v0.4.3). A doc
 -- whose version is unchanged isn't downloaded again (sync._pull); the
--- stored data_ts stands in for it when deciding whether to push. A
--- different location (a new HomeMedia folder) has no rows, so everything
--- is read once.
+-- stored row_times (v0.5.1, the time of each row in the doc) stand in for
+-- it when deciding whether to push. Without them the doc is read once more.
+-- A different location (a new HomeMedia folder) has no rows, so everything
+-- is read once. data_ts, the newest of those times, is only for v0.4.3 to
+-- v0.5.0, in case the user goes back to one.
 CREATE TABLE IF NOT EXISTS remote_seen (
     scope    TEXT NOT NULL,
     key      TEXT NOT NULL,
     version  TEXT NOT NULL,
     data_ts  TEXT NOT NULL,
+    row_times TEXT,
     PRIMARY KEY (scope, key)
 );
 
@@ -273,12 +277,34 @@ def _migrate_type_identity(conn: sqlite3.Connection) -> None:
     )
 
 
+def _backup_once(conn: sqlite3.Connection, backup_path: Path) -> None:
+    """Copy the DB to *backup_path*, unless an earlier start did.
+
+    Written under a temporary name first: a copy that failed (disk full)
+    used to leave an empty .bak, and the next start took that for the backup
+    and migrated without one. An empty file from then doesn't count either.
+    Uses SQLite's backup API, which is consistent even with a WAL file."""
+    if backup_path.exists() and backup_path.stat().st_size:
+        return
+    tmp = backup_path.with_name(backup_path.name + ".tmp")
+    tmp.unlink(missing_ok=True)
+    try:
+        dest = sqlite3.connect(str(tmp))
+        try:
+            conn.backup(dest)
+        finally:
+            dest.close()
+        os.replace(tmp, backup_path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def _backup_before_type_migration(conn: sqlite3.Connection, path: Path) -> None:
     """Copy an existing DB aside once, before the (tmdb_id, type) migration.
 
     That migration rewrites rows (and drops duplicate title rows), so keep
     the pre-migration state next to the DB as <name>.pre-type-identity.bak.
-    Uses SQLite's backup API, which is consistent even with a WAL file.
     """
     has_wp = conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='watch_progress'"
@@ -288,14 +314,7 @@ def _backup_before_type_migration(conn: sqlite3.Connection, path: Path) -> None:
     cols = {row[1] for row in conn.execute("PRAGMA table_info(watch_progress)")}
     if "type" in cols:
         return  # already migrated
-    backup_path = path.with_name(path.name + ".pre-type-identity.bak")
-    if backup_path.exists():
-        return
-    dest = sqlite3.connect(str(backup_path))
-    try:
-        conn.backup(dest)
-    finally:
-        dest.close()
+    _backup_once(conn, path.with_name(path.name + ".pre-type-identity.bak"))
 
 
 _SEASON_EP = re.compile(r"S(\d{1,3})E\d{1,4}", re.IGNORECASE)
@@ -318,14 +337,7 @@ def _backup_before_download_season(conn: sqlite3.Connection, path: Path) -> None
         return  # already migrated
     if not conn.execute("SELECT 1 FROM downloads LIMIT 1").fetchone():
         return  # nothing to rewrite
-    backup_path = path.with_name(path.name + ".pre-download-season.bak")
-    if backup_path.exists():
-        return
-    dest = sqlite3.connect(str(backup_path))
-    try:
-        conn.backup(dest)
-    finally:
-        dest.close()
+    _backup_once(conn, path.with_name(path.name + ".pre-download-season.bak"))
 
 
 def _migrate_download_columns(conn: sqlite3.Connection) -> None:
@@ -370,6 +382,15 @@ def _migrate_debrid_checked_at(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE debrid_state ADD COLUMN checked_at TEXT")
 
 
+def _migrate_seen_row_times(conn: sqlite3.Connection) -> None:
+    """Add remote_seen.row_times if absent. Idempotent. The existing rows
+    have none, so the first full sync reads every doc once and compares all
+    of it (sync._load_seen): that sends what earlier versions left out."""
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(remote_seen)")}
+    if "row_times" not in cols:
+        conn.execute("ALTER TABLE remote_seen ADD COLUMN row_times TEXT")
+
+
 def init_db(db_path: str | Path) -> None:
     """Create the data directory (if needed) and all tables (if not present)."""
     path = Path(db_path)
@@ -384,6 +405,7 @@ def init_db(db_path: str | Path) -> None:
         _migrate_type_identity(conn)
         _migrate_download_columns(conn)
         _migrate_debrid_checked_at(conn)
+        _migrate_seen_row_times(conn)
         conn.commit()
     finally:
         conn.close()

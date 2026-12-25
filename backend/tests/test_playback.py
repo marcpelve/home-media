@@ -5,7 +5,10 @@ Most tests drive the watcher one tick at a time (poll_s is huge, so its
 thread never ticks by itself); one test runs the real thread end to end.
 """
 
+import sqlite3
 import time
+
+import pytest
 
 from app import watch
 from app.db import init_db
@@ -270,3 +273,75 @@ def test_a_first_watch_never_restarts_and_completed_stays_monotonic(tmp_path):
     _tick(w, MOVIE)
     assert _progress(db, MOVIE)["completed"] == 1
     w.end(save=False)
+
+
+# -- saving that fails ---------------------------------------------------------
+
+def _broken_saves(monkeypatch):
+    """watch.upsert_progress fails while on["broken"]."""
+    on, real = {"broken": True}, watch.upsert_progress
+
+    def save(*a, **kw):
+        if on["broken"]:
+            raise sqlite3.OperationalError("disk I/O error")
+        return real(*a, **kw)
+
+    monkeypatch.setattr(watch, "upsert_progress", save)
+    return on
+
+
+def _notices(mpv):
+    mpv.sent = []
+    mpv.command = lambda cmd: mpv.sent.append(cmd) or {"error": "success"}
+    return mpv.sent
+
+
+@pytest.mark.parametrize("free,says", [(0, "the disk is full"), (10 ** 10, "right now")])
+def test_two_failed_saves_in_a_row_say_so_once_over_the_video(tmp_path, monkeypatch, free, says):
+    monkeypatch.setattr("app.playback.shutil.disk_usage",
+                        lambda p: type("Usage", (), {"free": free})())
+    w, mpv, _, _ = _setup(tmp_path)
+    sent = _notices(mpv)
+    _broken_saves(monkeypatch)
+    w.start(EP)
+    for i, t in enumerate((100.0, 102.0, 104.0, 130.0)):
+        mpv.push(time_pos=t, duration=2700.0)
+        _tick(w, EP)
+        assert len(sent) == (0 if i == 0 else 1), "after the second, and only then"
+    assert sent[0][0] == "show-text" and says in sent[0][1]
+    # The next episode is another playback.
+    w.start(MOVIE)
+    for t in (10.0, 12.0):
+        mpv.push(time_pos=t, duration=6000.0)
+        _tick(w, MOVIE)
+    assert len(sent) == 2
+
+
+def test_one_failed_save_now_and_then_says_nothing(tmp_path, monkeypatch):
+    w, mpv, _, db = _setup(tmp_path)
+    sent = _notices(mpv)
+    on = _broken_saves(monkeypatch)
+    w.start(EP)
+    for t, broken in ((100.0, True), (102.0, False), (120.0, True), (122.0, False)):
+        on["broken"] = broken
+        mpv.push(time_pos=t, duration=2700.0)
+        _tick(w, EP)
+    assert sent == [] and _progress(db, EP)["position_ms"] == 122000
+
+
+def test_a_notice_mpv_didnt_take_is_tried_again(tmp_path, monkeypatch):
+    w, mpv, _, _ = _setup(tmp_path)
+    _broken_saves(monkeypatch)
+    asked = []
+
+    def command(cmd):
+        asked.append(cmd)
+        if len(asked) == 1:
+            raise MpvError("busy")
+
+    mpv.command = command
+    w.start(EP)
+    for t in (100.0, 102.0, 104.0, 106.0):
+        mpv.push(time_pos=t, duration=2700.0)
+        _tick(w, EP)
+    assert len(asked) == 2 and w.active

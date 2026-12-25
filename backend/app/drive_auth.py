@@ -14,11 +14,12 @@ import logging
 import secrets
 import sqlite3
 import time
+from pathlib import Path
 from urllib.parse import urlencode
 
 import httpx
 
-from app import drive_client
+from app import drive_client, tls
 from app.storage import StorageBackend, create_backend
 
 log = logging.getLogger("app.drive_auth")
@@ -50,6 +51,10 @@ ROOT_SUBFOLDERS = ("movies", "shows")
 
 # Refresh a touch before expiry so a call can't straddle the boundary.
 _REFRESH_SKEW_S = 60.0
+
+# Google's access tokens last an hour. An expiry further away than that was
+# stored while this PC's clock ran ahead, and the token may be long dead.
+_TOKEN_LIFE_S = 3600.0
 
 
 class DriveAuthError(Exception):
@@ -209,7 +214,7 @@ def bootstrap_drive_root(
     (e.g. after a re-authorize) reuses the existing folders. Raises
     DriveAuthError on API failure; the caller decides the fallout."""
     if client is None:
-        with httpx.Client(base_url=DRIVE_API_URL) as c:
+        with httpx.Client(verify=tls.context(), base_url=DRIVE_API_URL) as c:
             return _bootstrap_root(db_path, access_token, c)
     return _bootstrap_root(db_path, access_token, client)
 
@@ -246,7 +251,7 @@ def _token_request(client: httpx.Client | None, form: dict) -> dict:
     *client* is injectable for tests (httpx.MockTransport).
     """
     if client is None:
-        with httpx.Client() as c:
+        with httpx.Client(verify=tls.context()) as c:
             resp = c.post(TOKEN_URL, data=form)
     else:
         resp = client.post(TOKEN_URL, data=form)
@@ -262,7 +267,7 @@ def _store_tokens(db_path: str, tokens: dict) -> None:
     # existing stored refresh token.
     if "refresh_token" in tokens:
         _set_setting(db_path, "drive_refresh_token", tokens["refresh_token"])
-    expires_in = tokens.get("expires_in", 3600)
+    expires_in = min(tokens.get("expires_in", _TOKEN_LIFE_S), _TOKEN_LIFE_S)
     _set_setting(
         db_path, "drive_access_expires_at", str(time.time() + expires_in)
     )
@@ -293,7 +298,7 @@ def get_valid_access_token(
         expires_at = 0.0
 
     # Token still valid (not within the skew window).
-    if time.time() < expires_at - _REFRESH_SKEW_S:
+    if _REFRESH_SKEW_S < expires_at - time.time() < _TOKEN_LIFE_S + _REFRESH_SKEW_S:
         return access
 
     # Need a refresh: requires a stored refresh token + client credentials.
@@ -339,6 +344,10 @@ def make_cloud_backend(
     WHY per-use: a cached access token expires after ~1h, so every sync
     operation goes through this factory to get a fresh (or refreshed) token.
     Returns None when Drive is not connected or configuration is incomplete.
+    The local folder is only for tests, development and the rollback in PLAN
+    S16: it's used when a setting asks for it. Without one, a PC that isn't
+    connected (or after Disconnect) used to sync to data/storage in the
+    working directory: inside the program folder, for the installed app.
     *timeout* goes to create_backend (a short one while the app closes).
     """
     settings: dict = {}
@@ -387,6 +396,11 @@ def make_cloud_backend(
             eff["drive_root_folder_id"] = _get_setting(
                 db_path, "drive_root_folder_id"
             )
+    elif not settings.get("storage_local_root"):
+        if settings.get("storage_backend") != "local":
+            return None
+        # Next to the database: data/storage in a checkout.
+        eff["storage_local_root"] = str(Path(db_path).parent / "storage")
 
     try:
         return create_backend(eff, timeout)

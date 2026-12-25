@@ -1,0 +1,27 @@
+# What the app needs, by name. requirements.txt is made from this list, with
+# every package's exact version and checksum: releases, GitHub's tests and
+# backend/.venv all install the same ones. After changing something here, and
+# to get newer versions: scripts\update-python-packages.bat
+fastapi
+uvicorn
+httpx
+
+# Vendored cocoscrapers/cfscrape runtime deps. These are NOT pulled
+# transitively by fastapi/httpx, so they must be declared explicitly: the CI
+# build installs a clean venv from this file and runs PyInstaller against it,
+# so any missing package here is absent from the bundle and crashes the
+# packaged app at import time (e.g. urllib3 - needed by cfscrape and by
+# kodi_stub's DEFAULT_CIPHERS patch). Only the deps on the default code path
+# are listed; cfscrape's optional captcha solvers / alternate JS interpreters
+# (js2py, v8eval, *captcha) are imported on demand and intentionally omitted.
+# So is pyaes: only client.py's bfcookie names it, and that stops with an error
+# (text pattern on bytes) before it gets there; 0.5.0 shipped without pyaes too.
+requests
+urllib3
+requests_toolbelt
+pyparsing
+brotli
+
+# Builds the backend (backend.spec). Here and not in requirements-dev.in,
+# because a release installs only this list.
+pyinstaller

@@ -8,6 +8,7 @@ never logged.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import time
@@ -18,6 +19,8 @@ from typing import Callable
 
 import httpx
 import sqlite3
+
+from app import tls
 
 log = logging.getLogger("app.tmdb")
 
@@ -90,6 +93,9 @@ def season_ttl(season: dict, today: date | None = None) -> int:
     return TTL_DETAILS
 
 
+# What a damaged database or row raises (_cache_failed).
+_CACHE_ERRORS = (sqlite3.Error, ValueError, TypeError)
+
 POSTER_SIZES = ["w92", "w154", "w185", "w342", "w500", "w780", "original"]
 
 
@@ -114,12 +120,14 @@ class TmdbClient:
         self._owns_client = client is None
         self._locks: dict[str, asyncio.Lock] = {}
         self._offline_until = 0.0  # time.monotonic()
+        self._cache_warned_at: float | None = None  # time.monotonic()
         # Requests that went to TMDB (cache misses), for timing log lines.
         self.network_fetches = 0
 
     async def __aenter__(self) -> "TmdbClient":
         if self._client is None:
             self._client = httpx.AsyncClient(
+                verify=tls.context(),
                 base_url="https://api.themoviedb.org/3",
                 headers={"Authorization": f"Bearer {self._token}"},
                 params={"language": "en-US"},
@@ -206,6 +214,17 @@ class TmdbClient:
                 await client.aclose()
 
     # -- cache helpers -------------------------------------------------------
+    # The cache is only a copy of TMDB's answers, but most of the database
+    # file, so damage to the file most likely hits it. An error in it is
+    # logged and counts as "nothing saved": it must not stop the app or a page.
+
+    def _cache_failed(self, what: str, e: Exception) -> None:
+        # Home alone reads it a hundred times: one line a minute will do.
+        now = time.monotonic()
+        if self._cache_warned_at is None or now - self._cache_warned_at >= 60:
+            self._cache_warned_at = now
+            log.warning("tmdb cache: couldn't %s, going on without it: %s: %s",
+                        what, type(e).__name__, e)
 
     def _cache_get(
         self,
@@ -220,12 +239,12 @@ class TmdbClient:
         longer TTL before ttl_for existed shorten straight away - no
         migration needed.
         """
-        conn = sqlite3.connect(self._db_path)
         try:
-            row = conn.execute(
-                "SELECT payload, created_at, ttl_seconds FROM tmdb_cache WHERE path = ?",
-                (path,),
-            ).fetchone()
+            with contextlib.closing(sqlite3.connect(self._db_path)) as conn:
+                row = conn.execute(
+                    "SELECT payload, created_at, ttl_seconds FROM tmdb_cache WHERE path = ?",
+                    (path,),
+                ).fetchone()
             if row is None:
                 return None
             payload, created_at, stored_ttl = row
@@ -236,18 +255,20 @@ class TmdbClient:
             if ttl_for is not None and age > ttl_for(data):
                 return None
             return data
-        finally:
-            conn.close()
+        except _CACHE_ERRORS as e:
+            self._cache_failed("read", e)
+            return None
 
     def _cache_any_age(self, path: str) -> dict | None:
         """The saved payload, expired or not."""
-        conn = sqlite3.connect(self._db_path)
         try:
-            row = conn.execute("SELECT payload FROM tmdb_cache WHERE path = ?",
-                               (path,)).fetchone()
-        finally:
-            conn.close()
-        return json.loads(row[0]) if row else None
+            with contextlib.closing(sqlite3.connect(self._db_path)) as conn:
+                row = conn.execute("SELECT payload FROM tmdb_cache WHERE path = ?",
+                                   (path,)).fetchone()
+            return json.loads(row[0]) if row else None
+        except _CACHE_ERRORS as e:
+            self._cache_failed("read", e)
+            return None
 
     def prune_cache(self) -> int:
         """Delete saved answers nothing reads again; returns how many.
@@ -256,29 +277,30 @@ class TmdbClient:
         they expire, the rest after 90 days. Titles' own details are kept:
         the offline library and the Anime tab use them at any age."""
         now = time.time()
-        conn = sqlite3.connect(self._db_path)
         try:
-            n = conn.execute(
-                "DELETE FROM tmdb_cache WHERE NOT (path GLOB 'tv/[0-9]*' AND path NOT GLOB 'tv/*/*') "
-                "AND NOT (path GLOB 'movie/[0-9]*' AND path NOT GLOB 'movie/*/*') "
-                "AND created_at + ttl_seconds < CASE WHEN path LIKE '%?%' THEN ? ELSE ? END",
-                (now - 7 * 86_400, now - 90 * 86_400)).rowcount
-            conn.commit()
-        finally:
-            conn.close()
-        return n
+            with contextlib.closing(sqlite3.connect(self._db_path)) as conn:
+                n = conn.execute(
+                    "DELETE FROM tmdb_cache WHERE NOT (path GLOB 'tv/[0-9]*' AND path NOT GLOB 'tv/*/*') "
+                    "AND NOT (path GLOB 'movie/[0-9]*' AND path NOT GLOB 'movie/*/*') "
+                    "AND created_at + ttl_seconds < CASE WHEN path LIKE '%?%' THEN ? ELSE ? END",
+                    (now - 7 * 86_400, now - 90 * 86_400)).rowcount
+                conn.commit()
+            return n
+        except _CACHE_ERRORS as e:
+            self._cache_failed("clean up", e)
+            return 0
 
     def _cache_set(self, path: str, payload: dict, ttl: int) -> None:
-        conn = sqlite3.connect(self._db_path)
         try:
-            conn.execute(
-                "INSERT OR REPLACE INTO tmdb_cache (path, payload, created_at, ttl_seconds) "
-                "VALUES (?, ?, ?, ?)",
-                (path, json.dumps(payload), time.time(), ttl),
-            )
-            conn.commit()
-        finally:
-            conn.close()
+            with contextlib.closing(sqlite3.connect(self._db_path)) as conn:
+                conn.execute(
+                    "INSERT OR REPLACE INTO tmdb_cache (path, payload, created_at, ttl_seconds) "
+                    "VALUES (?, ?, ?, ?)",
+                    (path, json.dumps(payload), time.time(), ttl),
+                )
+                conn.commit()
+        except _CACHE_ERRORS as e:
+            self._cache_failed("save to", e)
 
     # -- core fetch ----------------------------------------------------------
 

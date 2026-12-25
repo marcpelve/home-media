@@ -4,6 +4,7 @@ and disconnect forgets the sign-in so the user can start clean.
 """
 
 import sqlite3
+from urllib.parse import parse_qs, urlparse
 
 import pytest
 from fastapi import FastAPI
@@ -80,13 +81,31 @@ def test_reconnect_starts_pending_attempt(db, client):
 
 def test_cancelled_sign_in_ends_attempt_with_message(db, client):
     _connected(db)
-    client.post("/drive/connect")
-    r = client.get("/drive/callback", params={"error": "access_denied", "state": "x"})
+    url = client.post("/drive/connect").json()["authorization_url"]
+    state = parse_qs(urlparse(url).query)["state"][0]
+    r = client.get("/drive/callback", params={"error": "access_denied", "state": state})
     assert r.status_code == 400
     assert "cancelled" in r.text
     st = client.get("/drive/status").json()
     assert st["pending"] is False
     assert st["connect_error"] == "Google sign-in was cancelled."
+
+
+@pytest.mark.parametrize("params", [{}, {"state": ""}, {"state": "not-the-state"}, {"state": "é"}])
+def test_an_error_for_another_attempt_changes_nothing(db, client, params):
+    _connected(db)
+    client.post("/drive/connect")
+    r = client.get("/drive/callback", params={"error": "access_denied", **params})
+    assert r.status_code == 400 and "earlier attempt" in r.text
+    st = client.get("/drive/status").json()
+    assert st["pending"] is True and st["connect_error"] is None
+
+
+def test_an_error_without_an_attempt_changes_nothing(db, client):
+    _connected(db)
+    r = client.get("/drive/callback", params={"error": "access_denied", "state": ""})
+    assert "earlier attempt" in r.text
+    assert client.get("/drive/status").json()["connect_error"] is None
 
 
 def test_stale_callback_does_not_clobber_new_attempt(db, client):

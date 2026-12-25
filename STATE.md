@@ -1148,6 +1148,31 @@ Full design: PLAN.md. This file tracks multi-session progress.
   Windows refuses the next ones (Linux doesn't), so a page missed a script.
   Now 128. On GitHub's Windows machine, 8 at a time, three runs each: 7 to 12
   failures before, none after, 28 to 31 s.
+- (2026-12-24) Audits of speed, release safety and data, then a round of
+  fixes for 0.5.1 (branch v0.5.1/round-2). The HTPC was measured with a
+  script at the TV: 0.5.0 shows Home 3.3-3.4 s after starting (4.1 s after a
+  restart of the PC), idle, browsing and downloading a little lighter than
+  0.3.0. A 4K film takes 2.5 GB, nearly all of it mpv's decoder and
+  interpolation frames at 4K; that is a fixed size, so nothing was changed.
+  - Start: the shell takes the port instead of connecting to it (was 750 ms),
+    one TLS context for all clients, the backend takes its port first. The
+    page's backdrop waits for the highlight to rest 150 ms.
+    Measured on the HTPC (12-25): Home after 1.8 s instead of 3.35 s
+    (docs/perf-baseline.md).
+  - The shell starts the backend again when it dies (Defender killed it
+    during that test, because the test was started from Windows+R).
+  - Sync: what to push is decided row by row, so an episode watched offline
+    no longer stays on one PC. Every doc is read once more after the update.
+    The new doc is written before the old one is deleted. A doc of an
+    unexpected shape skips only its title.
+  - Downloads: free space is checked first, "Disk full" is said, and only
+    video files are ever saved. mpv opens nothing but the file it was given.
+  - Unmarking a season or show asks first.
+  - Releases: signed in a job of its own, a trial run by hand, exact package
+    versions, Python 3.14. The signing key is to be replaced (AGENTS.md).
+  - Left for the next round: a daily copy of the database with automatic
+    restore, Home from saved answers on the first start of the day, checks of
+    the Drive folder.
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 
@@ -1411,6 +1436,9 @@ Resolved since the prior handoff:
   than 10 s for 13 of the 74 both had, and are thin for new, smaller shows.
 - (2026-12-24) 0.6.0: 2 px more on all text (the user). The rest of the UI/UX
   list is his to pick from (docs/review-2026-12-24-v0.5.0.md).
+- (2026-12-24) The user has no copy of the update signing key, only GitHub
+  has it. 0.5.1 brings a new public key and is still signed with the old one;
+  the releases after it use the new key, which the user keeps himself.
 
 ## Already tried / didn't work
 - Delegating P0a to opencode: it wrote all files and passed 3 tests, but wedged

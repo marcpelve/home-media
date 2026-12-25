@@ -258,7 +258,9 @@ async function loadSyncStatus() {
   if (discLink) discLink.addEventListener("click", async (e) => {
     e.preventDefault();
     if (!confirm("Disconnect Google Drive? Watch progress stops syncing between PCs until you connect again. Nothing in your Drive is deleted.")) return;
-    try { await api("/drive/disconnect", { method: "POST" }); } catch (_) {}
+    try { await api("/drive/disconnect", { method: "POST" }); } catch (err) {
+      alert("Couldn't disconnect Google Drive: " + err.message);
+    }
     stopPoll();
     await loadSyncStatus();
     refreshSvcStatus();
@@ -349,7 +351,7 @@ async function removeTmdbKey() {
     await api("/tmdb/auth", { method: "DELETE" });
     loadTmdbStatus();
     refreshSvcStatus();
-  } catch (e) { /* ignore */ }
+  } catch (e) { alert("Couldn't remove the TMDB key: " + e.message); }
 }
 
 /* Settings: Torbox API key (stored in-app, validated on save) */
@@ -404,5 +406,5 @@ async function removeTorboxKey() {
     await api("/sources/auth", { method: "DELETE" });
     loadTorboxStatus();
     refreshSvcStatus();
-  } catch (e) { /* ignore */ }
+  } catch (e) { alert("Couldn't remove the TorBox key: " + e.message); }
 }
