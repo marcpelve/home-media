@@ -84,8 +84,9 @@ the whole season) and **Watched** (the season or the whole show). Marking
 one episode is in that episode's menu. An episode is selected when the
 mouse rests on it for a moment, so moving up to the buttons doesn't change
 it. Marking a season or show only marks episodes that have aired.
-Unmarking also resets the saved position. Changes sync to your other PCs
-through Drive.
+Unmarking also resets the saved position. A whole season or show asks first
+and says how many episodes it clears, because that can't be undone. Changes
+sync to your other PCs through Drive.
 
 Every poster card, in the Library too, shows how far you are: a bar (a
 movie's position, or a show's watched episodes out of those aired) and a
@@ -249,7 +250,8 @@ The installed app writes two logs to `%LOCALAPPDATA%\HomeMedia\logs\`:
 - `shell.log`: what the app window did at launch. It says whether it reused
   something already on port 8790 or started the bundled backend, if the
   backend executable was missing (antivirus quarantine), and if the backend
-  exited in its first 30 seconds. On quit it logs `quit requested` and
+  exited. If that happens while the app is open, the app starts it again, at
+  most twice in 10 minutes; after that, **Retry** in the window does. On quit it logs `quit requested` and
   `stopped backend (graceful)` (or `(killed)` if the backend didn't stop
   within 5 seconds).
 - `backend.log`: the backend (rotating, 2 MB x 4). It records the data paths,
@@ -277,6 +279,8 @@ Downloads go to `%LOCALAPPDATA%\HomeMedia\downloads` (Settings -> Storage
 shows the folder and the space used): movies to `Title (Year)\`, episodes
 to `Show\Season 01\Show S01E02.ext`. A failed download says why in the
 Failed list; one cut off by quitting says "Stopped when the app closed".
+Since 0.5.1 the app checks first that there's room (it keeps about 2 GB free),
+and refuses a torrent that has no video in it.
 "Download" in a card's menu takes the best source, like Play. Anime are
 named by their real seasons (`Blue Box\Season 02\Blue Box S02E03.mkv`).
 
@@ -322,7 +326,7 @@ running it again picks up where it stopped.
 
 See `PLAN.md` for the full design and phased build plan.
 See `STATE.md` for the detailed log, `PROGRESS.md` for the phase checklist,
-`HANDOFF.md` for the latest session handoff, `docs/review-2026-12-24-v0.5.0.md`
+`HANDOFF.md` for the latest session handoff, `docs/review-2026-12-25-v0.5.1.md`
 (then the older `docs/review-*.md` files) for the improvement backlog,
 `docs/playback-smoothness.md` for the playback design, and `AGENTS.md` for
 working conventions.

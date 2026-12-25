@@ -1177,6 +1177,19 @@ Full design: PLAN.md. This file tracks multi-session progress.
   faster tests, #61). It carries the new public key 9347CB19A6B40168 and is
   signed with the old one. No newer release before both PCs run 0.5.1
   (AGENTS.md, "Changing the signing key").
+- (2026-12-25) v0.5.1 released (tag on 356519b, PRs #61-#63), after a trial
+  run of the new release job. Checked: published and latest, the signature
+  fits the key in 0.5.0, the manifest's link downloads, and the installer has
+  the pinned mpv, the Google client, Python 3.14.11 and the new public key.
+  The HTPC updated in the app in about 15 s and played a film.
+- (2026-12-25) The new signing key is in use: it is a secret of the `release`
+  environment, limited to `v*` tags, and a trial run from the v0.5.1 tag was
+  signed with it. The old key is deleted from GitHub. The user has the new
+  one in his password manager, with a tested copy elsewhere. A trial run from
+  main now stops at Sign, as it should.
+- (2026-12-25) Release times: 12 min 23 s for 0.5.0, 11 min 7 s for 0.5.1,
+  8 min 38 s for the trial run of the same commit. GitHub's machines differ
+  that much from run to run; compiling Rust is most of it.
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 
