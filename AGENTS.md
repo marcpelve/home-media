@@ -371,6 +371,12 @@ that the version out now accepts.
   (0.2 s on the HTPC). tests/test_tls.py fails without it.
 - The TMDB cache may fail (a damaged database): `_cache_*` in tmdb.py log it
   and go on. Code that reads `tmdb_cache` itself must do the same.
+- The database is copied once a day to backups/ next to it, and a start puts
+  the newest copy back when it's missing or damaged (app/db_copies.py). The
+  copies hold the keys too: never print, send or commit one. Never replace a
+  database for any other error (locked, disk full), and never delete one: the
+  old files go to backups/damaged-<date>. A new table is copied by itself; one
+  that can be made again belongs in `LEFT_OUT`.
 - The shell's `backend::stop` asks the backend to stop (POST /shutdown) and
   kills it only after 5 s, so the lifespan shutdown (final save, pusher
   flush) normally runs. Still, anything that must happen before exit (save,

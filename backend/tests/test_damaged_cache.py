@@ -65,6 +65,9 @@ def test_the_app_starts_and_home_is_answered(monkeypatch, caplog):
     init_db(db)
     _fill(db)
     _damage(db)
+    # A start repairs this now (db_copies.py). Damage that comes later, while
+    # the app runs, must still stop nothing.
+    monkeypatch.setattr(app.main.db_copies, "repair", lambda path: None)
     with caplog.at_level(logging.WARNING, logger="app.tmdb"), TestClient(app.main.app) as c:
         old = app.main.app.state.tmdb_client._client
         app.main.app.state.tmdb_client._token = "token"

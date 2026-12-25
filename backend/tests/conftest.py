@@ -13,6 +13,7 @@ _fast_start takes out two parts of it that no test is about.
 A run of the whole folder uses several processes when pytest-xdist is there
 (requirements-dev.txt); without it, one. `-n 0` always uses one.
 """
+import contextlib
 import dataclasses
 import functools
 import os
@@ -47,7 +48,8 @@ def _fast_start():
 
         def quick(*args, **kwargs):
             conn = connect(*args, **kwargs)
-            conn.execute("PRAGMA synchronous=OFF")
+            with contextlib.suppress(sqlite3.DatabaseError):  # damaged on purpose
+                conn.execute("PRAGMA synchronous=OFF")
             return conn
 
         mp.setattr(sqlite3, "connect", quick)

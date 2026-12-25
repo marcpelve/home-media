@@ -7,6 +7,8 @@ What it checks:
   Watching is refreshed once (added at the top when it wasn't there yet).
 - A pull with no changes doesn't re-fetch Continue Watching.
 - One startup timing report is posted, with whole milliseconds.
+- A database that was put back at this start is said once, after Home is
+  drawn, with the date of the copy.
 - A backend that takes the request but never answers ends in "Backend didn't
   start." after 20 s; Retry then finds one that does.
 
@@ -55,6 +57,7 @@ class Fake:
         self.hold_status = True
         self.startup_polls = 0
         self.hang = False       # /health is never answered
+        self.database = None    # /health: the database was put back
 
     def release(self):
         self.hold_status = False
@@ -72,6 +75,8 @@ class Fake:
         self.calls.append((method, path, r.request.post_data))
         if path == "/health" and self.hang:
             return
+        if path == "/health" and self.database:
+            return r.fulfill(json={"status": "ok", "app": "home-media", "database": self.database})
         if path in STATUS_PATHS:
             if self.hold_status:
                 self.held.append(r)
@@ -161,6 +166,23 @@ def main():
         check("no refresh when nothing changed", fake.count("GET", "/watch") == 1,
               str(fake.count("GET", "/watch")))
         page.close()
+
+        # A database that was put back, from a copy or without one.
+        for repair, words in (({"reason": "damaged", "copy": "2026-12-24"}, ["damaged", "December 24", "Google Drive"]),
+                              ({"reason": "missing", "copy": "2026-12-03"}, ["couldn't find", "December 3"]),
+                              ({"reason": "damaged", "copy": None}, ["no copy", "starts empty", "Accounts"])):
+            fake = Fake(changed=0)
+            fake.database = repair
+            fake.release()
+            page = open_page(browser, fake)
+            said = []
+            page.on("dialog", lambda d: (said.append(d.message), d.accept()))
+            wait_until(page, lambda: said)
+            settle(page)
+            check("Home is there", page.locator("#app .row").count() > 0)
+            check(f"says what happened to the database ({repair['reason']}, {repair['copy']})",
+                  len(said) == 1 and all(w in said[0] for w in words), str(said))
+            page.close()
 
         # A backend that hangs: the request is taken but never answered.
         fake = Fake(changed=0)

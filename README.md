@@ -273,6 +273,22 @@ warns when the backend that's running comes from another build. Each start in
 If the window opens but nothing loads ("Backend didn't start"), read
 `shell.log` first, then `backend.log`.
 
+## The database and its copies
+
+Everything the app knows is in `%LOCALAPPDATA%\HomeMedia\home_media.db`. Google
+Drive has the watch history too, but the settings, keys, sign-ins and the list
+of downloads are only there. So once a day the app makes a small copy in
+`%LOCALAPPDATA%\HomeMedia\backups` and keeps the last 14.
+
+If the database is missing or damaged when the app starts, it puts the newest
+copy back by itself and says so. What you watched since then comes back from
+Drive. The damaged files are kept in `backups\damaged-<date>`.
+
+To go back to a copy yourself: close the app, move `home_media.db` and, if they
+are there, `home_media.db-wal` and `home_media.db-shm` somewhere else, and start
+the app. For an older copy than the newest, move the newer ones out of `backups`
+first. The copies hold your keys, like the database: don't share them.
+
 ## Downloads
 
 Downloads go to `%LOCALAPPDATA%\HomeMedia\downloads` (Settings -> Storage

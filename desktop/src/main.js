@@ -95,6 +95,8 @@ new MutationObserver(() => {
 // The backend takes its port before it's ready (server.py), so a request
 // waits in line for it. Hence the limit on each: one that never gets an
 // answer (the backend hangs) must end in "Backend didn't start" too.
+let databaseRepair = null; // what /health says about it, until it's shown
+
 async function ensureBackend(timeoutMs = 20000) {
   const started = Date.now();
   let left;
@@ -103,7 +105,10 @@ async function ensureBackend(timeoutMs = 20000) {
     const limit = setTimeout(() => ctl.abort(), left);
     try {
       const res = await fetch(API + "/health", { signal: ctl.signal });
-      if (res.ok) return;
+      if (res.ok) {
+        databaseRepair = (await res.json().catch(() => ({}))).database || databaseRepair;
+        return;
+      }
     } catch (_) {
       // not up yet
     } finally {
@@ -114,6 +119,21 @@ async function ensureBackend(timeoutMs = 20000) {
     await new Promise((r) => setTimeout(r, 150));
   }
   throw new Error("backend timeout");
+}
+
+// The database was missing or damaged at this start, and something is lost
+// (db_copies.py). Rare and important, so a box that waits, not a note.
+function showDatabaseRepair() {
+  if (!databaseRepair) return;
+  const { reason, copy } = databaseRepair;
+  databaseRepair = null;
+  const what = reason === "missing" ? "couldn't find its database" : "found its database damaged";
+  const day = copy && new Date(copy + "T00:00").toLocaleDateString(undefined, { month: "long", day: "numeric" });
+  alert(copy
+    ? `Home Media ${what} and put back its copy of ${day}.\n\nWhat you watched since then comes back from Google Drive, `
+      + "if it's connected. Settings you changed since then may have to be set again."
+    : `Home Media ${what}, and there was no copy to put back, so it starts empty.\n\nYour watch history comes back `
+      + "when you connect Google Drive under Settings > Accounts. The damaged file was kept.");
 }
 
 // Retry: asking again isn't enough when no backend runs, so the shell starts
@@ -150,6 +170,7 @@ function backendBack() {
         toast(nowPlaying ? "The backend stopped and was started again. Playback ended."
           : "The backend stopped and was started again");
       }
+      showDatabaseRepair();
       return true;
     }, () => {
       showBackendLost();
@@ -234,7 +255,10 @@ async function boot() {
   watchStartupSync();
   // renderHome resolves after the status dots; the rows are drawn before
   // that, so time the first .row appearing instead.
-  waitForHomeRows().then((homeMs) => reportStartupTiming(backendMs, homeMs));
+  waitForHomeRows().then((homeMs) => {
+    reportStartupTiming(backendMs, homeMs);
+    showDatabaseRepair();
+  });
   home.catch(() => {});
 }
 

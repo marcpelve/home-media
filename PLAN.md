@@ -1183,3 +1183,18 @@ Tag v0.5.1 on 356519b; PRs #61-#63. The details are with their topics above
   `release` environment) and publish (the only job that can write). Exact
   versions in requirements.txt, package-lock.json and Cargo.lock.
 - **Next:** docs/review-2026-12-25-v0.5.1.md §1 and §2.
+
+## 24. v0.5.2
+
+- **A daily copy of the database** (`app/db_copies.py`): 30 s after the start
+  and then every half hour the app looks whether today's copy is there, but not
+  while something plays. Tables are copied one by one in one read of the
+  database, without `tmdb_cache` and `remote_seen`: about 0.4 MB, 14 are kept
+  in `%LOCALAPPDATA%\HomeMedia\backups`.
+- **At start** `repair()` checks the whole file (`integrity_check`, about 10 ms
+  for 12 MB). Damage only in the TMDB cache or an index: rebuilt from itself,
+  nothing lost. Other damage, or no file: the newest good copy, else an empty
+  database. `/health` then has `database: {reason, copy}`, and the page says it
+  once. The next sync reads every doc, because the copy has no `remote_seen`.
+- Tried with every page of a database overwritten, in four ways, and cut off
+  at every page: it always started, with all rows.

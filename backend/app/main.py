@@ -9,6 +9,7 @@ import logging
 import os
 import re
 import shutil
+import sqlite3
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -21,7 +22,7 @@ from fastapi.responses import JSONResponse
 from app.config import load_config
 from app.db import init_db
 from app.drive_auth import make_cloud_backend
-from app import build_info, memtrace, mpv_build
+from app import build_info, db_copies, memtrace, mpv_build
 from app.sync import (BUSY, SHUTDOWN_FLUSH_BUDGET_S, SHUTDOWN_HTTP_TIMEOUT_S,
                       ProgressPusher, read_counts, run_full_sync,
                       startup_pull)
@@ -130,8 +131,29 @@ async def _startup_sync(app: FastAPI) -> None:
         state["done"] = True
 
 
+# The first look comes after the busy start. Then often enough for an app that
+# stays open for days, and for one that is always playing something.
+COPY_FIRST_S = 30.0
+COPY_EVERY_S = 1800.0
+
+
+async def _daily_copy_loop(app: FastAPI) -> None:
+    """One copy of the database a day (db_copies.py), but not during a film."""
+    await asyncio.sleep(COPY_FIRST_S)
+    while True:
+        if not app.state.watcher.active:
+            try:
+                await asyncio.to_thread(db_copies.daily, app.state.db_path)
+            except (sqlite3.Error, OSError) as e:
+                # Damage is dealt with at the next start (db_copies.repair).
+                log.warning("daily copy failed: %s: %s", type(e).__name__, e)
+        await asyncio.sleep(COPY_EVERY_S)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # A missing or damaged DB is replaced first (db_copies.py); the page says so.
+    app.state.database_repair = await asyncio.to_thread(db_copies.repair, _config.db_path)
     # Create the local DB (source of truth) on startup if it is absent.
     init_db(_config.db_path)
     # Create the TMDB client and store it on app state for routers.
@@ -218,6 +240,7 @@ async def lifespan(app: FastAPI):
     # Always started: the loop builds a fresh backend each iteration, so a
     # Drive connection made after startup is picked up on the next tick.
     cloud_task = asyncio.create_task(_cloud_sync_loop(app))
+    copies_task = asyncio.create_task(_daily_copy_loop(app))
     # Opt-in (HM_TRACEMALLOC=1): top allocation sites to backend.log.
     memtrace_task = asyncio.create_task(memtrace.run()) if memtrace.start() else None
     try:
@@ -244,6 +267,7 @@ async def lifespan(app: FastAPI):
             timeout_s=SHUTDOWN_HTTP_TIMEOUT_S)
         cloud_task.cancel()
         startup_task.cancel()
+        copies_task.cancel()
         if memtrace_task:
             memtrace_task.cancel()
     app.state.mpv.stop()
@@ -350,6 +374,8 @@ def health():
     if getattr(getattr(app.state, "server", None), "should_exit", False):
         # About to stop: the shell must not settle for this one (lib.rs).
         said["stopping"] = True
+    if getattr(app.state, "database_repair", None):
+        said["database"] = app.state.database_repair  # the page tells the user
     return said
 
 
