@@ -43,7 +43,8 @@ Playback design and the Kodi comparison: docs/playback-smoothness.md.
               index.html. Rust shell in desktop/src-tauri/src/: lib.rs
               (commands, updater, shell.log, the window's X), backend.rs
               (starts, watches and stops the backend), port.rs (is the port
-              free, or is a usable backend there).
+              free, or is a usable backend there), job.rs (ends the backend
+              with the app).
 - scripts/    dev-PC helpers: build-test.bat (build a pushed branch in
               the reusable C:\ai\repos\home-media-test worktree),
               sync-main.bat (after a release: main = origin/main, prune
@@ -73,8 +74,9 @@ Playback design and the Kodi comparison: docs/playback-smoothness.md.
               job builds in the Google client from the DRIVE_CLIENT_*
               repository secrets (app/drive_client.py).
 - .github/workflows/tests.yml  every push except .md-only ones: backend
-              tests on Windows, browser tests on Linux, and the pinned
-              mpv.exe itself on Windows ("mpv" below). A test that measures
+              tests and the shell's Rust tests on Windows, browser tests on
+              Linux, and the pinned mpv.exe itself on Windows ("mpv" below). A
+              push that doesn't compile fails here. A test that measures
               time needs a wide gap: those machines stall for seconds.
 - gh-pages branch  the website Google's sign-in screen links to
               (https://marcpelve.github.io/home-media/: index.html,
@@ -260,8 +262,9 @@ for the hm-test cleanup in step 5.
    desktop/src-tauri/Cargo.toml, and the `desktop` package in Cargo.lock.
    Open a release PR (release/vX.Y.Z). After changes to release.yml, the user
    can do a trial run once it's merged: on GitHub, Actions > Release > Run
-   workflow. It publishes nothing. From main its Sign job is refused once the
-   `release` environment is limited to `v*` tags; the build is tested then.
+   workflow. It publishes nothing. From main it tests the build and stops at
+   Sign, because the `release` environment is limited to `v*` tags; picking
+   the last release's tag tests signing too, with that tag's release.yml.
 2. After the user merges, the user pushes the tag (Claude's GitHub access
    can't push tags) with the dashboard's Tag release, or: `git tag -a vX.Y.Z -m "Home Media vX.Y.Z"` on main, then
    `git push origin vX.Y.Z`.
