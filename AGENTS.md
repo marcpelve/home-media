@@ -272,7 +272,9 @@ for the hm-test cleanup in step 5.
   db._backup_before_type_migration).
 - Sync never deletes rows. To undo something (unmark watched), write a newer
   row that says so (completed 0, position 0, fresh updated_at); a deleted row
-  comes back from another PC's doc.
+  comes back from another PC's doc. A save that changes a row takes its time
+  from `watch.newer_than`, not a plain now: the row's time can be ahead of
+  this PC's clock.
 - Sync never writes over a doc it can't merge: one from a newer version of the
   app, or with values of the wrong kind (`storage.doc_problem`). A new kind of
   value in an existing field needs a higher `DOC_VERSION`; a new optional
