@@ -1173,6 +1173,10 @@ Full design: PLAN.md. This file tracks multi-session progress.
   - Left for the next round: a daily copy of the database with automatic
     restore, Home from saved answers on the first start of the day, checks of
     the Drive folder.
+- (2026-12-25) v0.5.1 prepared (PR #62 plus the Downloads highlight and the
+  faster tests, #61). It carries the new public key 9347CB19A6B40168 and is
+  signed with the old one. No newer release before both PCs run 0.5.1
+  (AGENTS.md, "Changing the signing key").
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 
