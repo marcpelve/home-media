@@ -278,7 +278,7 @@ def test_drive_listing_cached_between_reads(drive):
 
 
 def test_drive_write_invalidates_stale_listing(drive):
-    """Replace-on-update (delete + create) changes the file id; without
+    """Replace-on-update (create + delete) changes the file id; without
     cache invalidation the next read would use the stale id and 404."""
     backend = drive["backend"]
     doc1 = build_doc(tmdb_id=7, type="movie", title={"title": "A"},

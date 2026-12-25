@@ -976,7 +976,7 @@ As built (released 2026-12-19, tag v0.4.3 on 9c3e8f2; PRs #41-#43):
   `ProgressPusher.flush(budget_s, timeout_s)`. Leaving the app:
   `LEAVE_SYNC_BUDGET_S` 13 s in all, `QUIT_HTTP_TIMEOUT_S` 3 s per request;
   the lifespan flush: `SHUTDOWN_FLUSH_BUDGET_S` 4 s, 1.5 s per request.
-  `write_title(deadline=)` raises `WriteSkipped` before the delete when less
+  `write_title(deadline=)` raises `WriteSkipped` before writing when less
   than two request timeouts are left; skipped titles stay unsynced.
 - **Only changed docs are read:** `DriveBackend.list_versions()` ->
   `{key: "fileId@modifiedTime"}`; table `remote_seen(scope, key, version,
@@ -995,6 +995,9 @@ As built (released 2026-12-19, tag v0.4.3 on 9c3e8f2; PRs #41-#43):
   `_list_subfolder` keeps every copy, a version covers all of them,
   `read_copies` reads them all, and the full sync merges them and writes one
   doc back (`duplicates()`, logged).
+- **A push creates the new doc first, then deletes the old one** (v0.5.1; it
+  was the other way round, so a full Drive left the title without a doc). A
+  delete that fails leaves two docs, and the next sync merges them.
 - **Host check:** `main.reject_foreign_hosts` answers only Host
   127.0.0.1, localhost or [::1] (400 otherwise, logged); `ALLOWED_HOSTS`.
 - **Library:** `library._cached_details` reads `movie/{id}` / `tv/{id}`

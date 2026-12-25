@@ -1007,9 +1007,9 @@ LEAVE_SYNC_WAIT_S = 10.0
 # 15 s for the request itself.
 LEAVE_SYNC_BUDGET_S = 13.0
 # Each Drive request made while closing gives up after this long, with no
-# retry (the full sync allows 15 s and retries a read). A replace needs two
-# requests after its delete, so a title is started only with at least
-# twice this left (DriveBackend.write_title).
+# retry (the full sync allows 15 s and retries a read). Creating the new
+# doc takes two requests, so a title is started only with at least twice
+# this left (DriveBackend.write_title).
 QUIT_HTTP_TIMEOUT_S = 3.0
 # The lifespan's own flush at shutdown: the shell kills the backend 5 s
 # after asking it to stop (GRACEFUL_STOP in lib.rs).
@@ -1132,8 +1132,8 @@ class ProgressPusher:
     def _fire(self, key: str) -> None:
         self._timers.pop(key, None)
         self._pending.discard(key)
-        # The push is blocking network I/O (token refresh, Drive delete +
-        # create). _fire runs on the event loop thread (call_later), so doing
+        # The push is blocking network I/O (token refresh, Drive create +
+        # delete). _fire runs on the event loop thread (call_later), so doing
         # it inline froze every request for a second or more each time a
         # push fired. Run it in a worker thread and keep a handle so flush()
         # can wait for it at shutdown.
@@ -1221,7 +1221,7 @@ class ProgressPusher:
         keys = sorted(self._pending | self._unsynced)
         self._pending.clear()
         # Pushes already running finish first, so shutdown doesn't cut one
-        # off between Drive's delete and create. With a budget, the wait is
+        # off between Drive's create and delete. With a budget, the wait is
         # capped: such a push uses the full sync's timeouts.
         if self._inflight:
             if deadline is None:
