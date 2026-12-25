@@ -1141,6 +1141,13 @@ Full design: PLAN.md. This file tracks multi-session progress.
   run on Playwright's clock. Half the logical cores (4 to 8) instead of a
   fixed 4, the longest first. No check lost; 67 of 70 deliberate breaks in
   the frontend were caught, and the other 3 changed nothing you could see.
+- (2026-12-24) The user's build of v0.5.1/round-1 (e2813ad): Downloads fix
+  good. Backend tests 6 s (were 120 s). Browser tests 53 s, because 7 of 20
+  failed side by side and only passed alone. Cause, there since they first ran
+  in parallel: the web server in run_all.py let 5 connections wait, and
+  Windows refuses the next ones (Linux doesn't), so a page missed a script.
+  Now 128. On GitHub's Windows machine, 8 at a time, three runs each: 7 to 12
+  failures before, none after, 28 to 31 s.
 
 ## Session endpoint (2026-11-11) — GitHub release pipeline
 

@@ -26,8 +26,7 @@ The longest tests start first (LONGEST_FIRST), so that one doesn't start last
 and run on alone.
 
 The tests wait for things to happen, not for fixed times (hm_fakes.py says
-how): with four browsers at once on a loaded PC, tests with fixed waits missed
-them (2026-12-09). In case one still does, a test that fails in the parallel
+how), so a loaded PC doesn't make them fail. In case one still does, a test that fails in the parallel
 run is run again on its own; passing then counts, and the summary names it as
 "only when run alone" so a test that keeps needing it can be fixed. A real
 regression fails both times.
@@ -96,6 +95,10 @@ class _QuietHandler(http.server.SimpleHTTPRequestHandler):
 class _Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+    # Connections that may wait to be accepted. Python's 5 isn't enough for
+    # several browsers starting at once, and Windows refuses the rest: a page
+    # then misses a script and its test sits out its time limit.
+    request_queue_size = 128
 
 
 def serve() -> tuple[_Server, str]:
