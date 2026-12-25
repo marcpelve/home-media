@@ -1157,6 +1157,8 @@ Full design: PLAN.md. This file tracks multi-session progress.
   - Start: the shell takes the port instead of connecting to it (was 750 ms),
     one TLS context for all clients, the backend takes its port first. The
     page's backdrop waits for the highlight to rest 150 ms.
+    Measured on the HTPC (12-25): Home after 1.8 s instead of 3.35 s
+    (docs/perf-baseline.md).
   - The shell starts the backend again when it dies (Defender killed it
     during that test, because the test was started from Windows+R).
   - Sync: what to push is decided row by row, so an episode watched offline
