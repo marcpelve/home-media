@@ -346,7 +346,11 @@ app.include_router(settings_router)
 @app.get("/health")
 def health():
     # build: Settings > About compares it with the app's own (build_info.py).
-    return {"status": "ok", "app": "home-media", "build": build_info.BUILD}
+    said = {"status": "ok", "app": "home-media", "build": build_info.BUILD}
+    if getattr(getattr(app.state, "server", None), "should_exit", False):
+        # About to stop: the shell must not settle for this one (lib.rs).
+        said["stopping"] = True
+    return said
 
 
 @app.get("/mpv")

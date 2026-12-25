@@ -89,18 +89,25 @@ new MutationObserver(() => {
 }).observe(app, { childList: true, subtree: true });
 
 // ---- startup grace ----
-// The desktop webview loads before the sidecar binds :8790, so poll /health
-// until the backend is up (or time out) before rendering. This turns the
-// "frontend loads first" race into a brief "Starting..." state instead of a
-// dead-end error screen.
+// The page loads before the backend is ready, so ask /health until it answers
+// (or time out) before rendering. This turns the "frontend loads first" race
+// into a brief "Starting..." state instead of a dead-end error screen.
+// The backend takes its port before it's ready (server.py), so a request
+// waits in line for it. Hence the limit on each: one that never gets an
+// answer (the backend hangs) must end in "Backend didn't start" too.
 async function ensureBackend(timeoutMs = 20000) {
   const started = Date.now();
-  while (Date.now() - started < timeoutMs) {
+  let left;
+  while ((left = timeoutMs - (Date.now() - started)) > 0) {
+    const ctl = new AbortController();
+    const limit = setTimeout(() => ctl.abort(), left);
     try {
-      const res = await fetch(API + "/health");
+      const res = await fetch(API + "/health", { signal: ctl.signal });
       if (res.ok) return;
     } catch (_) {
       // not up yet
+    } finally {
+      clearTimeout(limit);
     }
     // Short: the backend is usually up within half a second, so a long
     // wait here was most of the "Starting..." time.
