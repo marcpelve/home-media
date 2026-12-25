@@ -982,10 +982,18 @@ As built (released 2026-12-19, tag v0.4.3 on 9c3e8f2; PRs #41-#43):
   `{key: "fileId@modifiedTime"}`; table `remote_seen(scope, key, version,
   data_ts)` with `scope = "drive:<root folder id>"` (rows of other scopes
   are dropped). `_pull` skips a doc whose version was already merged; its
-  stored data_ts stands in for the push check. A version is recorded only
+  stored row times stand in for the push check (next point). A version is recorded only
   after a merge without error, or after our own push (`sync._write_doc`,
   v0.4.4: `write_title` returns the new version from the upload's answer),
   so a push isn't downloaded again. Sync log lines add ", N read, M unchanged".
+- **What to push is decided row by row** (v0.5.1, `sync._row_times`,
+  `_has_newer`): a title is pushed when an episode, the hide, the season
+  layout or the title data here is newer than on Drive, or missing there.
+  Until v0.5.0 it was one newest time per title, so an episode watched
+  offline never got to Drive once the other PC had pushed a later one.
+  `remote_seen.row_times` holds the time of every row in the doc; rows
+  recorded before v0.5.1 have none, so the first full sync after the update
+  reads every doc once. Equal times are never pushed.
 - **Pushes don't lose the other PC's changes** (v0.4.4, `sync._write_doc`):
   when Drive's version of the title isn't the one this PC last merged, the
   push merges it first and builds the doc again. `write_title(replaces=)`
