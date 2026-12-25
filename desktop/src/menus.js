@@ -271,34 +271,79 @@ async function posterMenuItems(item, inContinue) {
   return items;
 }
 
-// Re-fetch the Continue Watching row in place (Home only), keeping focus on
-// the same card or its neighbour.
-// With addIfMissing (the Drive pull at launch), a row that wasn't there yet
-// is added at the top of Home.
-async function refreshContinueWatching(addIfMissing = false) {
-  const row = [...app.querySelectorAll(".row")]
+// Re-fetch the Continue Watching row and change what differs (Home only). The
+// cards that stay are left alone, so the highlight stays on its card and in
+// its place on the screen: Enter must not open another title because the row
+// moved. If its card went, the highlight goes to the one next to it.
+// With addIfMissing (new data that the user didn't ask for), a row that
+// wasn't there yet is added at the top of Home.
+async function refreshContinueWatching(addIfMissing = false, follow = true) {
+  const findRow = () => [...app.querySelectorAll(".row")]
     .find((r) => (r.querySelector("h2") || {}).textContent === "Continue Watching");
-  if (!row && !addIfMissing) return;
+  if (!findRow() && !addIfMissing) return;
   let watch;
   try { watch = await api("/watch"); } catch (e) { return; }
+  if (follow) followSavedAnswers(watch);
   if (!history.state || history.state.view !== "home") return;
   continueStale = false;
-  const hp = (history.state && history.state.params) || {};
-  const cat = hp.category || "all";
-  const cards = row ? [...row.querySelectorAll(".card")] : [];
-  const idx = cards.indexOf(currentFocus());
-  const fresh = makeRow("Continue Watching", filterByCat(continueItems(watch), cat, hp.sub), { withProgress: true });
-  if (!row) {
+  const all = continueItems(watch);
+  keepContinueItems(all);
+  const hp = history.state.params || {};
+  const items = filterByCat(all, hp.category || "all", hp.sub);
+  const row = findRow(); // now: another tab may have been picked meanwhile
+  const cur = currentFocus();
+  const idx = row ? [...row.querySelectorAll(".card")].indexOf(cur) : -1;
+  const before = cur && cur.getBoundingClientRect();
+  if (row && items.length) {
+    if (!updateCards(row.querySelector(".cards"), items)) return;
+  } else if (row) {
+    row.remove();
+  } else {
     const first = app.querySelector(".row");
-    if (fresh && first) first.before(fresh);
-    return;
+    const fresh = first && makeRow("Continue Watching", items, { withProgress: true });
+    if (!fresh) return;
+    first.before(fresh);
   }
-  if (fresh) row.replaceWith(fresh); else row.remove();
-  if (idx !== -1 && fresh) {
+  if (cur && cur.isConnected) {
+    focusNoScroll = true;
+    const after = cur.getBoundingClientRect();
+    if (idx !== -1) cur.parentElement.scrollLeft += after.left - before.left;
+    window.scrollBy(0, after.top - before.top);
+    // As in setFocus: a card that slid under a resting mouse isn't hovered.
+    scrollLockUntil = Date.now() + 120;
+    pointerMoved = false;
+  } else if (idx !== -1 && items.length) {
     setTimeout(() => {
-      const now = [...fresh.querySelectorAll(".card")];
+      const now = [...row.querySelectorAll(".card")];
       const c = now[Math.min(idx, now.length - 1)];
       if (c) focusFromHover(c);
     }, 0);
   }
+}
+
+// Make a row's cards show `items`, keeping the cards of titles already there.
+// Returns whether anything on the page changed.
+function updateCards(box, items) {
+  let changed = false;
+  const wanted = new Set(items.map(statusKey));
+  const have = new Map();
+  for (const c of [...box.children]) {
+    if (wanted.has(statusKey(c._item))) have.set(statusKey(c._item), c);
+    else { c.remove(); changed = true; }
+  }
+  let at = box.firstElementChild;
+  for (const it of items) {
+    let c = have.get(statusKey(it));
+    if (c) {
+      Object.assign(c._item, it); // its click and menu read the episode from this
+      const title = c.querySelector(".title");
+      if (title.textContent !== (it.title || "")) { title.textContent = it.title || ""; changed = true; }
+    } else {
+      c = makeCard(it, { withProgress: true });
+    }
+    if (c === at) { at = at.nextElementSibling; continue; }
+    box.insertBefore(c, at);
+    changed = true;
+  }
+  return changed;
 }

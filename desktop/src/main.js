@@ -83,7 +83,10 @@ document.addEventListener("click", (e) => {
 });
 
 // Rebuild the focus map whenever the app DOM changes (after each render).
-new MutationObserver(() => {
+// Not for the bars and checks on cards: they change nothing in it, and can
+// come seconds after Home, when a rebuild would scroll back to the highlight.
+new MutationObserver((changes) => {
+  if (changes.every((c) => c.target.classList.contains("poster-wrap"))) return;
   buildFocusMap();
   scheduleDecorate();
 }).observe(app, { childList: true, subtree: true });

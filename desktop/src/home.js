@@ -252,7 +252,43 @@ function animeHomeRows(rows, anime) {
   return out;
 }
 
+// The rows Home was drawn from. Picking a tab draws them again, so a refreshed
+// Continue Watching goes in here too.
+let homeRows = null;
+function keepContinueItems(items) {
+  if (!homeRows) return;
+  const cw = homeRows.find(([title]) => title === "Continue Watching");
+  if (cw) cw[1] = items;
+  else homeRows.unshift(["Continue Watching", items, { withProgress: true }]);
+}
+
+// The first Home of the day is drawn from saved TMDB answers, and the backend
+// fetches the new ones behind it (GET /watch says how many). When they're here
+// and one differs, Continue Watching is refreshed, once: last night's episode.
+// The other rows are new the next time Home is drawn: a trending list that
+// changes while you look at it helps nobody.
+let savedAnswersGen = 0;
+async function followSavedAnswers(watch) {
+  const gen = ++savedAnswersGen;
+  if (!watch.refreshing) return;
+  for (let i = 0; i < 120; i++) {
+    await new Promise((r) => setTimeout(r, 1000));
+    if (gen !== savedAnswersGen) return; // asked again since: that one follows
+    if (ctxMenuEl) continue; // not under an open menu
+    let st;
+    try { st = await api("/watch/refreshed"); } catch (_) { continue; }
+    if (gen !== savedAnswersGen) return;
+    if (!st.done) continue;
+    if (st.changed) {
+      if (history.state && history.state.view === "home") refreshContinueWatching(true, false);
+      else continueStale = true; // when Home is shown again
+    }
+    return;
+  }
+}
+
 function renderHomeRows(rows, category, allRejected, sub) {
+  homeRows = rows;
   sub = sub || "all";
   app.innerHTML = "";
   showHero();
@@ -358,6 +394,7 @@ async function renderHome(category, sub) {
   const rows = buildHomeRows(watch, popular, trending, latest, recs);
   const allRejected = [watch, popular, trending, latest, recs].every((r) => r.status === "rejected");
   renderHomeRows(rows, category, allRejected, sub);
+  if (watch.status === "fulfilled") followSavedAnswers(watch.value);
   const drawn = app.firstChild;
   let status;
   try { status = await statusP; } catch (_) { return; }
