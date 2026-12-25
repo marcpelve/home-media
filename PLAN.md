@@ -806,7 +806,12 @@ release PR #22. Differences from the plan and the new surface:
 - **Shell (lib.rs):**
   - The window's X hands over to the frontend's `exitAndSync`, with
     `cancel_close` when the user says no.
-  - `stop_backend` asks `/shutdown` first and kills after 5 s.
+  - `stop_backend` asks `/shutdown` first and kills after 5 s (since 0.5.1
+    `backend::stop`).
+  - Since 0.5.1 the shell watches the backend for as long as the window is
+    open and starts it again when it dies (`backend.rs`: at most twice in 10
+    minutes, not when it was asked to stop). The page waits for it, or shows
+    "The backend stopped." with Retry (`start_backend`).
 - **Frontend screens:**
   - Settings is a rail of five categories (Playback: Play button,
     Fullscreen mode, HDR; Language; Accounts: Torbox, TMDB, Google Drive,
@@ -835,7 +840,10 @@ v0.3.1 (PRs #25-#26), as built:
   background after the backend answers (`GET /sync/startup` reports
   done / changed; Continue Watching refreshes once if rows changed). The
   frontend checks `/health` every 150 ms; `POST /startup-timing` logs a
-  "startup:" line.
+  "startup:" line. Since 0.5.1 the shell checks the port by taking it
+  (`port.rs`), the backend takes the port before it loads the app, so the
+  page's one `/health` request waits in line (20 s at most), and all HTTP
+  clients share one TLS context (`app/tls.py`).
 - **Watch status on every card:** `POST /watch/status {titles: [{id,
   type}]}` -> per title `{frac, done}` (movie position; show watched /
   aired regular episodes, plus `watched`, `aired`). `decorateCards` in

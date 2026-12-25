@@ -38,8 +38,10 @@ Playback design and the Kodi comparison: docs/playback-smoothness.md.
               needs a <script> line, or the build stops.
               `npm run build` (desktop/scripts/build.cjs) copies src/ ->
               dist/ and stamps content hashes on the .js/.css files in
-              index.html. Rust shell (sidecar spawn/kill, shell.log,
-              updater) in desktop/src-tauri/src/lib.rs.
+              index.html. Rust shell in desktop/src-tauri/src/: lib.rs
+              (commands, updater, shell.log, the window's X), backend.rs
+              (starts, watches and stops the backend), port.rs (is the port
+              free, or is a usable backend there).
 - scripts/    dev-PC helpers: build-test.bat (build a pushed branch in
               the reusable C:\ai\repos\home-media-test worktree),
               sync-main.bat (after a release: main = origin/main, prune
@@ -120,9 +122,11 @@ Playback design and the Kodi comparison: docs/playback-smoothness.md.
   when the version number is the same), and install the official
   setup by hand after the release (same version: the updater won't). Files
   and logs go over SSH: "Testing on the HTPC" below.
-- desktop.exe REUSES anything already on 127.0.0.1:8790. "Works on the dev
-  PC" proves nothing about the bundled backend unless the dev uvicorn was
-  stopped first. Check shell.log: "started backend pid ..." vs "reusing".
+- desktop.exe REUSES a backend already on 127.0.0.1:8790 (one that answers
+  /health and isn't stopping). "Works on the dev PC" proves nothing about the
+  bundled backend unless the dev uvicorn was stopped first. Check shell.log:
+  "started backend pid ..." vs "reusing"; "port check: ..." says what was
+  there and how long that took.
 - Don't hand-bump `?v=` in index.html; the build stamps content hashes.
 - Cloud sync is optional: nothing Drive-related may raise out of startup or
   the sync loop (an expired sign-in once killed the backend at launch).
@@ -343,7 +347,20 @@ that the version out now accepts.
   shell only through `tauriInvoke` (core.js) and `#[tauri::command]`s
   registered in lib.rs's `generate_handler!`; app commands need no
   capability. WebView2 ignores `window.close()`: quit through `quit_app`.
-- The shell's `stop_backend` asks the backend to stop (POST /shutdown) and
+- server.py takes the port before it imports the app, so requests wait in line
+  until it's ready. A port that accepts connections doesn't mean the backend
+  is ready: ask /health, with a time limit.
+- The shell starts a backend that dies again, at most twice in 10 minutes
+  (backend.rs), and closes the mpv it left behind. Exit code 0 means it was
+  asked to stop, so it isn't started again: a failure must not exit with 0.
+  A reused backend isn't watched. `api()` (core.js) waits for the new one and
+  repeats a GET, never anything else.
+- Every `httpx.Client(...)` in the app gets `verify=tls.context()`
+  (app/tls.py): each context of its own reads all certificates again
+  (0.2 s on the HTPC). tests/test_tls.py fails without it.
+- The TMDB cache may fail (a damaged database): `_cache_*` in tmdb.py log it
+  and go on. Code that reads `tmdb_cache` itself must do the same.
+- The shell's `backend::stop` asks the backend to stop (POST /shutdown) and
   kills it only after 5 s, so the lifespan shutdown (final save, pusher
   flush) normally runs. Still, anything that must happen before exit (save,
   sync) goes through the API first, as the power button and the window's X
