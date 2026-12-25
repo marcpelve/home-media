@@ -38,6 +38,8 @@ def main() -> None:
     try:
         import uvicorn
 
+        from app import tls
+        tls.warm()  # reads the certificates while the rest is imported
         from app.main import app
     except BaseException:
         log.critical("backend failed to import", exc_info=True)

@@ -19,6 +19,8 @@ from typing import Callable
 import httpx
 import sqlite3
 
+from app import tls
+
 log = logging.getLogger("app.tmdb")
 
 # TTL choices (seconds):
@@ -120,6 +122,7 @@ class TmdbClient:
     async def __aenter__(self) -> "TmdbClient":
         if self._client is None:
             self._client = httpx.AsyncClient(
+                verify=tls.context(),
                 base_url="https://api.themoviedb.org/3",
                 headers={"Authorization": f"Bearer {self._token}"},
                 params={"language": "en-US"},

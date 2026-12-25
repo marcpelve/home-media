@@ -30,6 +30,8 @@ import xml.etree.ElementTree as ET
 
 import httpx
 
+from app import tls
+
 log = logging.getLogger("app.anime_sources")
 
 NYAA_URL = "https://nyaa.si/"
@@ -317,7 +319,7 @@ def _shared_client() -> httpx.AsyncClient:
     fresh TLS handshakes with nyaa, which is where its timeouts happened."""
     global _client
     if _client is None or _client.is_closed:
-        _client = httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=True,
+        _client = httpx.AsyncClient(verify=tls.context(), timeout=TIMEOUT, follow_redirects=True,
                                     headers={"User-Agent": "home-media (personal media app)"})
     return _client
 

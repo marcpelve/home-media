@@ -27,6 +27,8 @@ from pathlib import Path
 
 import httpx
 
+from app import tls
+
 log = logging.getLogger("app.torbox")
 
 # Readable reasons for Torbox's documented error codes
@@ -271,6 +273,7 @@ class TorboxClient:
     async def __aenter__(self) -> "TorboxClient":
         if self._client is None:
             self._client = httpx.AsyncClient(
+                verify=tls.context(),
                 base_url=self._base_url,
                 headers={"Authorization": f"Bearer {self._api_key}"},
                 timeout=30.0,

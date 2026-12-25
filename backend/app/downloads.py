@@ -34,6 +34,7 @@ from urllib.parse import urlparse
 
 import httpx
 
+from app import tls
 from app.db import get_db
 from app.title_identity import resolve_type
 from app.torbox import is_video
@@ -175,7 +176,8 @@ class DownloadManager:
 
     async def __aenter__(self) -> "DownloadManager":
         if self._client is None:
-            self._client = httpx.AsyncClient(timeout=60.0, follow_redirects=True)
+            self._client = httpx.AsyncClient(verify=tls.context(), timeout=60.0,
+                                             follow_redirects=True)
         self._dest_dir.mkdir(parents=True, exist_ok=True)
         return self
 

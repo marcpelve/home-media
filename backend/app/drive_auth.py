@@ -19,7 +19,7 @@ from urllib.parse import urlencode
 
 import httpx
 
-from app import drive_client
+from app import drive_client, tls
 from app.storage import StorageBackend, create_backend
 
 log = logging.getLogger("app.drive_auth")
@@ -214,7 +214,7 @@ def bootstrap_drive_root(
     (e.g. after a re-authorize) reuses the existing folders. Raises
     DriveAuthError on API failure; the caller decides the fallout."""
     if client is None:
-        with httpx.Client(base_url=DRIVE_API_URL) as c:
+        with httpx.Client(verify=tls.context(), base_url=DRIVE_API_URL) as c:
             return _bootstrap_root(db_path, access_token, c)
     return _bootstrap_root(db_path, access_token, client)
 
@@ -251,7 +251,7 @@ def _token_request(client: httpx.Client | None, form: dict) -> dict:
     *client* is injectable for tests (httpx.MockTransport).
     """
     if client is None:
-        with httpx.Client() as c:
+        with httpx.Client(verify=tls.context()) as c:
             resp = c.post(TOKEN_URL, data=form)
     else:
         resp = client.post(TOKEN_URL, data=form)

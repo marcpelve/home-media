@@ -21,6 +21,8 @@ from pathlib import Path
 
 import httpx
 
+from app import tls
+
 log = logging.getLogger("app.storage")
 
 DOC_VERSION = 1
@@ -338,14 +340,14 @@ class DriveBackend(StorageBackend):
         self._write_reserve_s = 2 * (timeout.read or DRIVE_TIMEOUT.read)
         self.client = (
             client if client is not None
-            else httpx.Client(base_url=base_url, timeout=timeout)
+            else httpx.Client(verify=tls.context(), base_url=base_url, timeout=timeout)
         )
         # File CONTENT goes to the upload endpoint (upload/drive/v3); the
         # plain drive/v3 endpoint only does metadata and cannot parse a
         # multipart body (it answers "Parse Error").
         self.upload_client = (
             upload_client if upload_client is not None
-            else httpx.Client(base_url=upload_base_url, timeout=timeout)
+            else httpx.Client(verify=tls.context(), base_url=upload_base_url, timeout=timeout)
         )
         # Folder ids are stable for the app's lifetime; caching them spares
         # a lookup request on every title operation.
