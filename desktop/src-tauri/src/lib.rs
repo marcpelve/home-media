@@ -7,6 +7,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{App, Manager, WindowEvent};
 use tauri_plugin_updater::UpdaterExt;
 
+mod port;
+
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
 
@@ -217,17 +219,12 @@ pub fn run() {
             // sidecar would fail to bind the port and crash, leaving the
             // frontend with no backend to reach. We don't own a reused
             // backend, so store None (the on-close kill is then a no-op).
-            let backend_up = std::net::TcpStream::connect_timeout(
-                &"127.0.0.1:8790".parse().unwrap(),
-                std::time::Duration::from_millis(750),
-            )
-            .is_ok();
             shell_log(&format!(
                 "---- Home Media {} starting",
                 app.package_info().version
             ));
-            if backend_up {
-                shell_log("port 8790 already in use: reusing that backend, not starting the bundled one");
+            let addr = "127.0.0.1:8790".parse().unwrap();
+            if !port::should_start(&addr, Duration::from_secs(5), || false) {
                 app.manage(Mutex::new(None::<Child>));
                 return Ok(());
             }
