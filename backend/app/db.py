@@ -4,6 +4,7 @@ The local DB is the source of truth for all watch progress and library state.
 It works fully offline; Trakt sync is a best-effort overlay.
 """
 
+import os
 import re
 import sqlite3
 from pathlib import Path
@@ -276,12 +277,34 @@ def _migrate_type_identity(conn: sqlite3.Connection) -> None:
     )
 
 
+def _backup_once(conn: sqlite3.Connection, backup_path: Path) -> None:
+    """Copy the DB to *backup_path*, unless an earlier start did.
+
+    Written under a temporary name first: a copy that failed (disk full)
+    used to leave an empty .bak, and the next start took that for the backup
+    and migrated without one. An empty file from then doesn't count either.
+    Uses SQLite's backup API, which is consistent even with a WAL file."""
+    if backup_path.exists() and backup_path.stat().st_size:
+        return
+    tmp = backup_path.with_name(backup_path.name + ".tmp")
+    tmp.unlink(missing_ok=True)
+    try:
+        dest = sqlite3.connect(str(tmp))
+        try:
+            conn.backup(dest)
+        finally:
+            dest.close()
+        os.replace(tmp, backup_path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def _backup_before_type_migration(conn: sqlite3.Connection, path: Path) -> None:
     """Copy an existing DB aside once, before the (tmdb_id, type) migration.
 
     That migration rewrites rows (and drops duplicate title rows), so keep
     the pre-migration state next to the DB as <name>.pre-type-identity.bak.
-    Uses SQLite's backup API, which is consistent even with a WAL file.
     """
     has_wp = conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='watch_progress'"
@@ -291,14 +314,7 @@ def _backup_before_type_migration(conn: sqlite3.Connection, path: Path) -> None:
     cols = {row[1] for row in conn.execute("PRAGMA table_info(watch_progress)")}
     if "type" in cols:
         return  # already migrated
-    backup_path = path.with_name(path.name + ".pre-type-identity.bak")
-    if backup_path.exists():
-        return
-    dest = sqlite3.connect(str(backup_path))
-    try:
-        conn.backup(dest)
-    finally:
-        dest.close()
+    _backup_once(conn, path.with_name(path.name + ".pre-type-identity.bak"))
 
 
 _SEASON_EP = re.compile(r"S(\d{1,3})E\d{1,4}", re.IGNORECASE)
@@ -321,14 +337,7 @@ def _backup_before_download_season(conn: sqlite3.Connection, path: Path) -> None
         return  # already migrated
     if not conn.execute("SELECT 1 FROM downloads LIMIT 1").fetchone():
         return  # nothing to rewrite
-    backup_path = path.with_name(path.name + ".pre-download-season.bak")
-    if backup_path.exists():
-        return
-    dest = sqlite3.connect(str(backup_path))
-    try:
-        conn.backup(dest)
-    finally:
-        dest.close()
+    _backup_once(conn, path.with_name(path.name + ".pre-download-season.bak"))
 
 
 def _migrate_download_columns(conn: sqlite3.Connection) -> None:
