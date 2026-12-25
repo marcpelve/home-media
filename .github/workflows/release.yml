@@ -1,81 +1,94 @@
-# Home Media — build, sign, and publish a release.
+# Home Media - build, sign and publish a release.
 #
-# Triggered by pushing a semver tag (e.g. `v1.2.3`). The tag name becomes the
-# GitHub Release name, and the Tauri updater manifest is generated from it.
+# Push a tag vX.Y.Z (the dashboard's Tag release) and four jobs run in a row:
+#   tests    the same as on every push; nothing goes on if one fails
+#   build    the installer. Runs everybody else's code (Python packages, Rust
+#            crates, PyInstaller), so it gets a read-only token and no key
+#   sign     signs it and makes latest.json. The only job with the signing key;
+#            of other people's code it runs only the Tauri CLI from
+#            package-lock.json
+#   publish  puts the files on a draft release and publishes it when all are
+#            there. The only job that may change releases
 #
-# Required repo secret (Settings -> Secrets and variables -> Actions):
-#   TAURI_SIGNING_PRIVATE_KEY
-#     The base64-encoded minisign private key (the one printed by
-#     `tauri signer generate`). The matching public key is already embedded in
-#     tauri.conf.json. If the key has a password, also set
-#     TAURI_SIGNING_PRIVATE_KEY_PASSWORD.
+# TRIAL RUN: Actions > Release > Run workflow does everything except publish:
+# that job is skipped, and the others can't write to the repository.
+#
+# Secrets (Settings > Secrets and variables > Actions):
+#   TAURI_SIGNING_PRIVATE_KEY, TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+#     What `tauri signer generate` made. They belong in the "release"
+#     environment, open to v* tags only. A job that names an environment also
+#     sees the repository's own secrets; the environment's win. Changing the
+#     key: AGENTS.md, "Changing the signing key".
 #   DRIVE_CLIENT_ID, DRIVE_CLIENT_SECRET (optional)
 #     The Google OAuth client for Drive sign-in, shipped with the app
 #     (backend/app/drive_client.py). Without them every install has to be
-#     given one in Settings.
+#     given one in Settings. Repository secrets: the build job needs them.
 #
-# GITHUB_TOKEN is provided automatically.
+# Actions are pinned by commit, because a tag like v7 can be moved.
 name: Release
 
 on:
   push:
     tags:
       - "v*.*.*"
+  workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  # A tag on a commit whose tests fail publishes nothing.
   tests:
     uses: ./.github/workflows/tests.yml
 
-  build-and-release:
-    name: Build & Release (Windows x64)
+  build:
+    name: Build (Windows x64)
     needs: tests
     runs-on: windows-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt
-
-      - name: Set up Python
-        uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-
-      # Build the FastAPI backend into a PyInstaller one-dir bundle, mirroring
-      # desktop/build-tauri-msvc.bat. The NSIS installer then ships this bundle
-      # as a bundled resource (resources/home-media).
-      - name: Build PyInstaller backend (one-dir)
+    timeout-minutes: 45
+    defaults:
+      run:
         shell: bash
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      sha256: ${{ steps.installer.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Version
+        id: version
+        run: |
+          VERSION=$(jq -er .version desktop/src-tauri/tauri.conf.json | tr -d '\r')
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$VERSION" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but tauri.conf.json says $VERSION"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      # At least 3.14.6, for OpenSSL 3.5. Newer 3.14s come by themselves.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ">=3.14.6 <3.15"
+
+      # The NSIS installer ships this one-dir bundle as a resource
+      # (resources/home-media). Exact versions and checksums: requirements.txt.
+      - name: Build PyInstaller backend (one-dir)
         working-directory: backend
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt
-          python -m pip install pyinstaller
-          pyinstaller backend.spec --noconfirm --distpath dist
+          python -m pip install --only-binary :all: --require-hashes -r requirements.txt
+          python -m PyInstaller backend.spec --noconfirm --distpath dist
 
-      # Stage the one-dir where Tauri expects its bundled resource.
       - name: Stage backend into Tauri resources
-        shell: bash
         run: |
           rm -rf desktop/src-tauri/resources/home-media
           mkdir -p desktop/src-tauri/resources
           cp -r backend/dist/home-media desktop/src-tauri/resources/home-media
 
-      # Build the frontend: the package.json build script copies src/ -> dist/,
-      # which is the frontendDist Tauri bundles. No npm deps are required.
-      # Also writes the build stamp and, from the two secrets, the Google client
-      # for Drive sign-in next to the staged backend (scripts/build.cjs), and
-      # puts the pinned mpv there: the build named in backend/app/mpv_pin.json,
-      # checked by sha256, or the step fails (scripts/mpv.cjs).
+      # Copies src/ -> dist/, writes the build stamp and, from the two secrets,
+      # the Google client next to the staged backend (scripts/build.cjs), and
+      # puts the pinned mpv there or fails (scripts/mpv.cjs).
       - name: Build frontend (src -> dist) and bundle mpv
-        shell: bash
         working-directory: desktop
         env:
           DRIVE_CLIENT_ID: ${{ secrets.DRIVE_CLIENT_ID }}
@@ -86,115 +99,163 @@ jobs:
           [ -f src-tauri/resources/home-media/drive-client.json ] || \
             echo "::warning::No Google Drive client in this release: set the DRIVE_CLIENT_ID and DRIVE_CLIENT_SECRET secrets"
 
-      # Build the NSIS installer, sign it, create the GitHub release, and
-      # upload the signed artifacts + updater manifest. tauri-action handles
-      # all of this when given tagName + releaseName.
-      - name: Build and sign installer
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        with:
-          projectPath: desktop/src-tauri
-          tagName: ${{ github.ref_name }}
-          releaseName: Home Media ${{ github.ref_name }}
-          includeUpdaterJson: false
+      # The Tauri CLI from package-lock.json, the crates from Cargo.lock.
+      # Cargo.lock out of step with Cargo.toml stops it here.
+      - name: Build the installer
+        working-directory: desktop
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          cargo fetch --locked --manifest-path src-tauri/Cargo.toml
+          node_modules/.bin/tauri build -- --locked
 
-      # tauri-action@v0 only uploads the main .exe and skips the signatures +
-      # updater manifest, so upload those to the release it created here.
-      - name: Sign and upload updater assets
-        shell: bash
+      # GitHub would turn the spaces in the name into dots; latest.json needs
+      # the final name.
+      - name: The installer and its checksum
+        id: installer
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          mkdir out
+          cp "desktop/src-tauri/target/release/bundle/nsis/Home Media_${VERSION}_x64-setup.exe" \
+            "out/Home.Media_${VERSION}_x64-setup.exe"
+          SHA256=$(sha256sum < "out/Home.Media_${VERSION}_x64-setup.exe" | cut -d' ' -f1)
+          echo "sha256=$SHA256" | tee -a "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installer
+          path: out
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true # by a re-run
+          retention-days: 7
+
+  sign:
+    name: Sign
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    outputs:
+      sums: ${{ steps.files.outputs.sums }}
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      EXE: out/Home.Media_${{ needs.build.outputs.version }}_x64-setup.exe
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /desktop/package.json
+            /desktop/package-lock.json
+            /desktop/scripts/check-signature.cjs
+            /desktop/src-tauri/tauri.conf.json
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: installer
+          path: out
+
+      - name: Is it the file the build job made?
+        env:
+          SHA256: ${{ needs.build.outputs.sha256 }}
+        run: echo "$SHA256  $EXE" | sha256sum --check --strict
+
+      - name: Tauri CLI (package-lock.json)
+        working-directory: desktop
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Sign
+        env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
-          TAG="${GITHUB_REF#refs/tags/}"
-          VERSION="${TAG#v}"
-          NSIS="desktop/src-tauri/target/release/bundle/nsis"
-          BUNDLE="desktop/src-tauri/target/release/bundle"
-          EXE="$NSIS/Home Media_${VERSION}_x64-setup.exe"
-          ZIP="$NSIS/Home Media_${VERSION}_x64-setup.nsis.zip"
-
-          echo "PWD: $(pwd)"
-          echo "--- NSIS dir (before signing) ---"
-          ls -la "$NSIS" || { echo "::error::NSIS dir missing"; exit 1; }
-
-          if [ ! -f "$EXE" ]; then
-            echo "::error::Installer not found: $EXE"
+          # A line break pasted along with the key would make it unreadable.
+          TAURI_SIGNING_PRIVATE_KEY=$(printf %s "$TAURI_SIGNING_PRIVATE_KEY" | tr -d '[:space:]')
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "::error::No TAURI_SIGNING_PRIVATE_KEY in the release environment or the repository secrets"
             exit 1
           fi
+          desktop/node_modules/.bin/tauri signer sign --app-version "$VERSION" "$EXE" > /dev/null
 
-          # tauri build did not sign the bundles, so sign them here.
-          command -v tauri >/dev/null 2>&1 || npm install -g @tauri-apps/cli@v2
-
-          # Write the key to a temp file for --private-key-path.
-          # TAURI_SIGNING_PRIVATE_KEY is already base64-encoded — write it as-is.
-          KEY_FILE="$(mktemp)"
-          printf '%s' "$TAURI_SIGNING_PRIVATE_KEY" | tr -d '[:space:]' > "$KEY_FILE"
-
-          # Create the updater zip (the .exe zipped) and sign both files.
-          # Use Python's zipfile module — the Windows runner has no `zip` binary.
-          python -c "
-          import zipfile, os
-          nsis = '$NSIS'
-          exe = os.path.join(nsis, 'Home Media_${VERSION}_x64-setup.exe')
-          zip_path = os.path.join(nsis, 'Home Media_${VERSION}_x64-setup.nsis.zip')
-          with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as z:
-              z.write(exe)
-          "
-          # Unset the env var so the CLI doesn't auto-detect it as --private-key
-          # (conflicts with --private-key-path).
-          unset TAURI_SIGNING_PRIVATE_KEY
-          # Only pass --password if the secret is set (key may have no password).
-          if [ -n "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" ]; then
-            PASS_ARGS="--password \"$TAURI_SIGNING_PRIVATE_KEY_PASSWORD\""
-          else
-            PASS_ARGS=""
+      # An installed app checks an update with the public key it was built with.
+      # So this uses the key of the version that is out now, not of this one:
+      # they differ in the release that brings a new key (AGENTS.md).
+      - name: Will the installed apps accept it?
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          OUT_NOW=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          gh api -H "Accept: application/vnd.github.raw+json" \
+            "repos/$GITHUB_REPOSITORY/contents/desktop/src-tauri/tauri.conf.json?ref=$OUT_NOW" > installed.json
+          echo "The version out now is $OUT_NOW."
+          if ! node desktop/scripts/check-signature.cjs installed.json "$EXE" "$VERSION"; then
+            echo "::error::Signed with a key that $OUT_NOW doesn't accept, so no PC could update. Nothing was published. See AGENTS.md, 'Changing the signing key'"
+            exit 1
           fi
-          tauri signer sign --private-key-path "$KEY_FILE" $PASS_ARGS "$EXE"
-          tauri signer sign --private-key-path "$KEY_FILE" $PASS_ARGS "$ZIP"
-          rm -f "$KEY_FILE"
+          node desktop/scripts/check-signature.cjs desktop/src-tauri/tauri.conf.json
+          if [ "$(jq -r .plugins.updater.pubkey installed.json)" != "$(jq -r .plugins.updater.pubkey desktop/src-tauri/tauri.conf.json)" ]; then
+            echo "::notice::This version has a new public key. Once it is out and on every PC, the next release must be signed with the new key: AGENTS.md, 'Changing the signing key'"
+          fi
 
-          echo "--- NSIS dir (after signing) ---"
-          ls -la "$NSIS"
-
-          # Upload signatures + updater zip (dot-named to match the manifest URL).
-          for f in \
-            "Home Media_${VERSION}_x64-setup.exe.sig" \
-            "Home Media_${VERSION}_x64-setup.nsis.zip.sig"; do
-            echo "Uploading: $f"
-            gh release upload "$TAG" "$NSIS/$f" --clobber
-          done
-          ZIP_DST="$BUNDLE/Home.Media_${VERSION}_x64-setup.nsis.zip"
-          cp "$ZIP" "$ZIP_DST"
-          echo "Uploading: $(basename "$ZIP_DST")"
-          gh release upload "$TAG" "$ZIP_DST" --clobber
-
-          # Updater manifest (latest.json) in Tauri v2's documented static format:
-          # a `platforms` map keyed OS-ARCH, each with the url + the .sig
-          # contents. (Earlier releases wrote the dynamic-server shape with a
-          # top-level url/signature.) It points at the signed setup .exe, which
-          # the v2 updater installs directly; the .nsis.zip is v1-era and is
-          # only still uploaded for older clients. The app's updater endpoint
-          # is releases/latest/download/latest.json (tauri.conf.json).
-          SIG=$(cat "$NSIS/Home Media_${VERSION}_x64-setup.exe.sig" | tr -d '[:space:]')
-          jq -n \
-            --arg version "$VERSION" \
-            --arg tag "$TAG" \
-            --arg sig "$SIG" \
+      # Tauri v2's static manifest. The app reads it from
+      # releases/latest/download/latest.json (tauri.conf.json).
+      - name: latest.json
+        id: files
+        run: |
+          jq -n --arg version "$VERSION" --rawfile sig "$EXE.sig" \
+            --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/$(basename "$EXE")" \
             --arg pub_date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-            '{version: $version, notes: ("Home Media v" + $version), pub_date: $pub_date, platforms: {"windows-x86_64": {url: ("https://github.com/marcpelve/home-media/releases/download/" + $tag + "/Home.Media_" + $version + "_x64-setup.exe"), signature: $sig}}}' \
-            > "$BUNDLE/latest.json"
-          # Fail the release rather than publish a manifest the app can't use.
-          jq -e '.platforms["windows-x86_64"].url and .platforms["windows-x86_64"].signature' "$BUNDLE/latest.json" > /dev/null
-          echo "latest.json:"
-          cat "$BUNDLE/latest.json"
-          echo "Uploading: latest.json"
-          gh release upload "$TAG" "$BUNDLE/latest.json" --clobber
+            '{version: $version, notes: ("Home Media v" + $version), pub_date: $pub_date,
+              platforms: {"windows-x86_64": {url: $url, signature: ($sig | gsub("\\s"; ""))}}}' > out/latest.json
+          cat out/latest.json
+          cd out
+          { echo "sums<<END"; sha256sum -- *; echo END; } >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_EVENT_NAME" != push ]; then
+            echo "Trial run: version $VERSION was built and signed, and installed apps would accept it. Nothing was published." >> "$GITHUB_STEP_SUMMARY"
+          fi
 
-          echo "Release: https://github.com/marcpelve/home-media/releases/tag/$TAG"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: out
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true # by a re-run
+          retention-days: 7
 
+  publish:
+    name: Publish
+    needs: sign
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: out
 
+      # A draft until every file is there: the app never sees half a release.
+      - name: Publish
+        working-directory: out
+        env:
+          SUMS: ${{ needs.sign.outputs.sums }}
+        run: |
+          printf '%s\n' "$SUMS" | sha256sum --check --strict
+          case "$(gh release view "$TAG" --json isDraft --jq .isDraft 2> /dev/null || true)" in
+            true) gh release delete "$TAG" --yes ;; # left by an attempt that stopped halfway
+            false) echo "::error::$TAG is already published. Make a new version instead"; exit 1 ;;
+          esac
+          EXE="Home.Media_${TAG#v}_x64-setup.exe"
+          gh release create "$TAG" --draft --verify-tag --title "Home Media $TAG" --notes "" \
+            "$EXE" "$EXE.sig" latest.json
+          gh release edit "$TAG" --draft=false --latest
+          echo "https://github.com/$GH_REPO/releases/tag/$TAG" >> "$GITHUB_STEP_SUMMARY"
