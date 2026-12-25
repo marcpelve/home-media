@@ -191,6 +191,19 @@ async function setSeasonWatched(d, wm, season, watched) {
   }
 }
 
+function watchedCount(wm) {
+  return Object.values(wm).reduce((n, eps) => n + eps.size, 0);
+}
+
+// Unmarking can't be undone: it clears the dates and positions here, and the
+// next sync clears them on the other PC. So a season or show asks first. One
+// episode doesn't: marking it again puts back nearly everything.
+function confirmUnmark(what, count) {
+  if (count < 2) return true;
+  return confirm(`Unmark ${what}? This clears the watch dates and positions of ${count} watched `
+    + "episodes, also on your other PC. It can't be undone.");
+}
+
 async function setShowWatched(d, wm, watched) {
   if (watched) {
     for (const s of airedSeasons(d)) await setSeasonWatched(d, wm, s, true);

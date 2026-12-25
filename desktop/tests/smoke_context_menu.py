@@ -358,7 +358,22 @@ with sync_playwright() as p:
     labels = menu_labels(pg)
     check("Enter hold on episode", labels[0] == "Play E3" and "Unmark season watched" in labels, labels)
     pg.keyboard.up("Enter")
-    # Keyboard: go to "Unmark season watched" with End, Enter.
+    # Keyboard: go to "Unmark season watched" with End, Enter. It can't be
+    # undone, so it asks first; No leaves everything.
+    pg.evaluate("""() => { window.__asked = []; window.__yes = false;
+        window.confirm = (m) => { window.__asked.push(m); return window.__yes; }; }""")
+    pg.keyboard.press("End")
+    pg.keyboard.press("Enter")
+    settle(pg)
+    asked = pg.evaluate("window.__asked")
+    check("unmarking a season asks, with how much it clears",
+          len(asked) == 1 and "season 8" in asked[0] and "18 watched" in asked[0], asked)
+    check("No keeps the season", checked() == list(range(1, 19))
+          and backend("/watch/progress/79744/watched") == {"8": list(range(1, 19))}, checked())
+    pg.evaluate("window.__yes = true")
+    pg.locator(".ep-card[data-ep='3']").focus()
+    pg.keyboard.press("ContextMenu")
+    menu_labels(pg)
     pg.keyboard.press("End")
     pg.keyboard.press("Enter")
     wait_until(pg, lambda: checked() == [])
@@ -366,6 +381,26 @@ with sync_playwright() as p:
     check("backend season cleared", backend("/watch/progress/79744/watched") == {})
     check("focus back on the card", pg.evaluate("document.activeElement.dataset.ep") == "3",
           pg.evaluate("document.activeElement.className"))
+    # The whole show, from its button: the same question.
+    if not pg.locator(".ep-picker .btn-group.open").count():
+        watch_toggle.click()
+    show_btn.click()
+    wait_until(pg, lambda: show_btn.inner_text() == "Unmark show")
+    marked = sum(len(eps) for eps in backend("/watch/progress/79744/watched").values())
+    pg.evaluate("() => { window.__asked = []; window.__yes = false; }")
+    show_btn.click()
+    settle(pg)
+    asked = pg.evaluate("window.__asked")
+    check("unmarking a show asks, with how much it clears",
+          marked > 18 and len(asked) == 1 and f"{marked} watched" in asked[0], (marked, asked))
+    check("No keeps the show", show_btn.inner_text() == "Unmark show"
+          and sum(len(eps) for eps in backend("/watch/progress/79744/watched").values()) == marked)
+    pg.evaluate("window.__yes = true")
+    show_btn.click()
+    wait_until(pg, lambda: show_btn.inner_text() == "Show")
+    check("Yes unmarks it", backend("/watch/progress/79744/watched") == {})
+    pg.keyboard.press("Escape")
+    pg.locator(".ep-card[data-ep='3']").focus()
     # A short Enter tap on an episode card plays it (source picker opens).
     pg.keyboard.press("Enter")
     pg.wait_for_selector(".overlay .picker")

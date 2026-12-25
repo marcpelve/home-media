@@ -282,6 +282,8 @@ function renderDetail(d, currentEp, autoplay, pick) {
     const eps = watched ? view.aired(s).filter((e) => !watchedShown(s, e)) : view.all(s);
     await markEps(s, eps, watched);
   };
+  const confirmUnmarkSeason = (s) =>
+    confirmUnmark(`season ${s}`, view.all(s).filter((e) => watchedShown(s, e)).length);
   if (d._type === "tv" && Array.isArray(d.seasons) && d.seasons.length) {
     // Proxies so the downstream play/prefetch/mark-watched code that reads
     // *.value keeps working; the episode grid and the season dropdown are the
@@ -414,7 +416,10 @@ function renderDetail(d, currentEp, autoplay, pick) {
         {
           label: seasonDone ? "Unmark season watched" : "Mark season watched",
           disabled: !seasonDone && !view.aired(s).length,
-          action: () => changeWatched(() => markSeason(s, !seasonDone), s, null, !seasonDone),
+          action: () => {
+            if (seasonDone && !confirmUnmarkSeason(s)) return;
+            return changeWatched(() => markSeason(s, !seasonDone), s, null, !seasonDone);
+          },
         },
       ];
     };
@@ -698,6 +703,7 @@ function renderDetail(d, currentEp, autoplay, pick) {
     });
     markSeasonBtn.addEventListener("click", () => {
       const s = curSeason, w = !seasonDoneShown(s);
+      if (!w && !confirmUnmarkSeason(s)) return;
       runMark(markSeasonBtn, async () => {
         await markSeason(s, w);
         if (!w) clearShownProgress();
@@ -705,6 +711,7 @@ function renderDetail(d, currentEp, autoplay, pick) {
     });
     markShowBtn.addEventListener("click", () => {
       const w = !showAllWatched(d, wm);
+      if (!w && !confirmUnmark(d.name || "this show", watchedCount(wm))) return;
       runMark(markShowBtn, async () => {
         await setShowWatched(d, wm, w);
         if (!w) clearShownProgress();
