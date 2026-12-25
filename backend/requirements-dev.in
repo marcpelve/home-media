@@ -1,0 +1,9 @@
+# For tests and upkeep, on top of requirements.txt. Never in the app.
+# requirements-dev.txt is made from this list, see requirements.in.
+pytest
+# Runs them in several processes (tests/conftest.py decides how many).
+pytest-xdist
+# The browser tests (desktop/tests).
+playwright
+# scripts\update-python-packages.bat
+uv

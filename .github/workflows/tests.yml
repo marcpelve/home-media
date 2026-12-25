@@ -33,14 +33,15 @@ jobs:
         shell: bash
         working-directory: backend
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.12"
+          python-version: ">=3.14.6 <3.15"
           cache: pip
           cache-dependency-path: backend/requirements*.txt
       - name: Install
-        run: python -m pip install -r requirements.txt -r requirements-dev.txt
+        run: |
+          python -m pip install --only-binary :all: -r requirements.txt -r requirements-dev.txt
       - name: Test
         # The slowest ones are listed, so a test that starts to wait shows up.
         run: python -m pytest tests -q -p no:cacheprovider --durations=15
@@ -52,15 +53,15 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.12"
+          python-version: ">=3.14.6 <3.15"
       - name: Download the pinned mpv
         run: node desktop/scripts/mpv.cjs
       - name: Check it with the app's code
         run: |
-          python -m pip install -r backend/requirements.txt
+          python -m pip install --only-binary :all: -r backend/requirements.txt
           python backend/check_mpv.py
 
   browser:
@@ -68,15 +69,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.12"
+          python-version: ">=3.14.6 <3.15"
       - name: Check the frontend's files parse
         run: for f in desktop/src/*.js; do node --check "$f" || exit 1; done
       - name: Install Playwright
         run: |
-          python -m pip install playwright
+          python -m pip install --only-binary :all: -r backend/requirements-dev.txt
           python -m playwright install --with-deps --only-shell chromium
       - name: Test
         run: python desktop/tests/run_all.py

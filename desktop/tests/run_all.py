@@ -32,8 +32,8 @@ run is run again on its own; passing then counts, and the summary names it as
 regression fails both times.
 
 Needs Playwright once per Python:
-  python -m pip install playwright
-  python -m playwright install chromium
+  python -m pip install -r backend/requirements-dev.txt
+  python -m playwright install --only-shell chromium
 """
 from __future__ import annotations
 
