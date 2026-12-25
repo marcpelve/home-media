@@ -3,7 +3,7 @@
 Lightweight native Windows media app to replace Kodi.
 Design: PLAN.md  ·  Detailed log: STATE.md  ·  Latest handoff: HANDOFF.md  ·  This file: phase checklist.
 
-**All build phases done. Current release: v0.5.0 (2026-12-24, built by CI). Next: 0.6.0 (UI/UX improvements, the user picks), and docs/review-2026-12-24-v0.5.0.md.**
+**All build phases done. Current release: v0.5.1 (2026-12-25, built by CI). Next: a daily copy of the database and a faster first start of the day (docs/review-2026-12-25-v0.5.1.md), then 0.6.0 (UI/UX improvements, the user picks).**
 
 ## Phases
 
@@ -81,6 +81,12 @@ Design: PLAN.md  ·  Detailed log: STATE.md  ·  Latest handoff: HANDOFF.md  · 
       chapters, a close button and fades over the video, one pinned mpv
       (20261210), real episode numbers for shows TMDB numbers straight
       through, fixes from a review (PRs #54-#59)
+- [x] v0.5.1 (2026-12-25) - Home in half the time on the HTPC; the backend
+      comes back when it dies and ends with the app; sync decides row by row
+      and writes before it deletes; free space checked before a download;
+      unmarking a season or show asks first; the Downloads highlight stays
+      put; faster tests; releases signed in a job of their own with a new
+      key, exact package versions, Python 3.14 (PRs #61-#63)
 
 ## Cloud-storage sync (PLAN.md S16) - complete
 
@@ -291,6 +297,8 @@ Also in the release: the Drive panel's pending count and Sync now refresh
       for 0.5.0 (review 2026-12-23 §1)
 - [ ] Skip intro in a real episode: the user reports when a file names its
       intro
+- [ ] A daily copy of the database with automatic restore, and Home from
+      saved answers on the first start of the day (review 2026-12-25 §1, §2)
 - [ ] 0.6.0: UI/UX improvements. Decided: 2 px more on all text. The rest is
       the user's pick (docs/review-2026-12-24-v0.5.0.md)
 
@@ -308,15 +316,15 @@ Also in the release: the Drive panel's pending count and Sync now refresh
 - [x] Check the sync fix (PR #32) on the dev PC (2026-12-10)
 - [x] Progress syncs between the dev PC and the HTPC again (2026-12-10:
       the dev PC pulled 121 rows from the HTPC)
-- [ ] Older review items (docs/review-*.md), e.g. the port
-      check trusting anything on :8790, Drive PATCH instead of delete +
-      create (reading every remote doc every 5 minutes: done in 0.4.3)
+- [ ] Older review items (docs/review-*.md)
 - [x] Review 2026-12-19: For You per tab (§1), record our own pushes'
       Drive version (§2): done in 0.4.4
 - [x] Review 2026-12-23: releases wait for the tests (§2), a new install
       without a TMDB key (§3): done in 0.5.0
-- [ ] Review 2026-12-24 (docs/review-2026-12-24-v0.5.0.md): the Downloads
-      highlight, the port check, TorBox's 404 warnings, narrow windows
+- [x] Review 2026-12-24: the Downloads highlight, and most of the port check:
+      done in 0.5.1
+- [ ] Review 2026-12-25 (docs/review-2026-12-25-v0.5.1.md): the database copy,
+      the first start of the day, the Drive folder, TorBox's 404 warnings
 
 ## Legend
 

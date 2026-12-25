@@ -1163,3 +1163,23 @@ Tag v0.5.0 on 687d225; PRs #54-#59.
   `app/mpv_build.py`. `GET /mpv` says which one is there: `state` is pinned,
   other or missing. `POST /play` answers 503 with what to do when it's
   missing. mpv runs with `--config-dir` set to the app's own folder.
+
+## 23. v0.5.1 (released 2026-12-25)
+
+Tag v0.5.1 on 356519b; PRs #61-#63. The details are with their topics above
+(downloads, the shell, sync) and in AGENTS.md.
+
+- **Start:** `port.rs` takes port 8790 for a moment instead of connecting to
+  it; `server.py` takes it before it imports the app, so the page's first
+  request waits in line; `app/tls.py` has one TLS context for every HTTP
+  client. Home on the HTPC: 1.8 s after the click, was 3.35 s.
+- **The backend's life:** `backend.rs` starts it, watches it and starts it
+  again when it dies; `job.rs` ends it, and mpv, with the app's process.
+- **Sync:** `remote_seen.row_times` holds the time of every row on Drive, and
+  what to push is decided from that. New doc first, then the old one is
+  deleted.
+- **Downloads:** free space first, video files only, "Disk full" is said.
+- **Releases** (release.yml): tests, build (no key), sign (the key, in the
+  `release` environment) and publish (the only job that can write). Exact
+  versions in requirements.txt, package-lock.json and Cargo.lock.
+- **Next:** docs/review-2026-12-25-v0.5.1.md §1 and §2.

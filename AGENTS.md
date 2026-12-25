@@ -10,11 +10,13 @@ mpv playback, watch tracking with a local SQLite source of truth synced
 across machines via Google Drive (Trakt is a one-time history import).
 
 Full design: PLAN.md. Detailed log: STATE.md. Latest handoff: HANDOFF.md.
-v0.5.0 is released (play next, skip intro and recap, one pinned mpv, the
-close button; PLAN.md S22). 0.6.0 is UI/UX improvements: the user decides
-what goes in, and what's known so far is in the review below.
-Improvement backlog: docs/review-2026-12-24-v0.5.0.md first (what's left
-after v0.5.0), then docs/review-2026-12-23-v0.4.5.md, then
+v0.5.1 is released (faster start, safer sync, downloads and releases;
+PLAN.md S23). Next is a round with a daily copy of the database and a faster
+first start of the day, then 0.6.0, UI/UX improvements: the user decides
+what goes in.
+Improvement backlog: docs/review-2026-12-25-v0.5.1.md first (what's left
+after v0.5.1), then docs/review-2026-12-24-v0.5.0.md (the 0.6.0 list), then
+docs/review-2026-12-23-v0.4.5.md, then
 docs/review-2026-12-19-v0.4.3.md, then
 docs/review-2026-12-10-v0.4.2.md, then
 docs/review-2026-12-09-v0.4.0.md, then
@@ -232,6 +234,8 @@ when the user asks for them.
 App logs on the HTPC: AppData\Local\HomeMedia\logs
 
 1. Copy any needed files with `scp <file> htpc:AppData/Local/hm-test/`.
+   Files the user downloads for this go in his Downloads\hm-send folder, so
+   start his commands with `cd ~\Downloads\hm-send`.
 2. Write the manual steps to steps.html (numbered, large text, copy button
    on each command) and copy it to htpc:AppData/Local/hm-test/steps.html.
    Don't have commands pasted into Windows+R, and don't let a script open
@@ -283,7 +287,7 @@ Going back after a bad release (the user does it):
    is then offered the version before it (check that it now says "Latest").
 2. The updater never goes back by itself: on each PC that has the bad one,
    close the app and run the setup .exe of the version before it.
-3. The older version opens today's database (checked up to 0.5.0).
+3. The older version opens today's database (checked up to 0.5.0; 0.5.1 only added a column).
 4. Fix it in a new version number. Never reuse or move a tag.
 
 ### Changing the signing key

@@ -1,46 +1,49 @@
 # Project Handoff: home-media
 
-**Date:** 2026-12-24
-**Branch:** `main` @ `687d225`, tagged and released as **v0.5.0** (plus the
+**Date:** 2026-12-25
+**Branch:** `main` @ `356519b`, tagged and released as **v0.5.1** (plus the
 docs PR that adds this file)
 **Pick up here:** "Next steps" below.
 
 ## Where things stand
-- **v0.5.0 is released** by CI (workflow green, tests included):
-  - Published, not a draft; `latest.json` says 0.5.0; the link downloads
-    (206).
-  - The installer was unpacked: it has the pinned mpv (20261210, checked by
-    sha256) and the button script from main.
-- **HTPC:** on 0.5.0, updated in the app (2026-12-24). Low spec is on,
-  Exclusive fullscreen, HDR switching off. Its TV is 40 inch, 4K at 30 Hz
-  without HDR, 2 m away, Windows at 350%. Test real HDR output on the dev PC.
-- **Dev PC:** everything in 0.5.0 was tested on branch builds. The main
-  checkout is at `687d225`.
+- **v0.5.1 is released** by the new release job and checked: published and
+  latest, the signature fits, the installer has the right parts.
+- **HTPC:** on the official 0.5.1, updated in the app (2026-12-25). It has an
+  i7-9700 with UHD 630 graphics and 16 GB; the graphics are the limit. Low
+  spec is on, Exclusive fullscreen, HDR switching off. Its TV is 40 inch, 4K
+  at 30 Hz without HDR, 2 m away, Windows at 350%. Test real HDR output on
+  the dev PC.
+- **Dev PC:** main is built from `356519b`, with the new public key.
 - **GitHub:** `main` and `gh-pages` (the website; keep it). No open PRs
   besides this one. The pre-release `mpv-builds` holds our copies of mpv; it
   must never become "latest".
+- **Signing key:** new since 0.5.1. It's in the `release` environment, for
+  `v*` tags only, and the user has it in his password manager. Never ask for
+  it. The old key is gone.
 - **Google sign-in:** unchanged since 0.4.5 (a "Desktop app" client from the
   repository secrets, `drive.file` only).
 
-## What changed since v0.4.5 (and why)
-STATE.md has one entry per step, PLAN.md S22 the as-built notes.
-- **Play next (#54):** a button from 88% of an episode, only on mouse
-  movement; a 10 s countdown at the credits, or over the last 12 s; "Still
-  watching?" after two in a row.
-- **One pinned mpv (#55, #56):** local builds and releases had different ones.
-  Now `app/mpv_pin.json` decides for every build, and GitHub runs the real
-  mpv.exe on every push. The new build (20261210) was compared on both PCs.
-- **Close button (#57):** an X at the top right, for people who don't use the
-  keyboard.
-- **#58:** Skip intro and Skip recap from the file's own chapters; the fades;
-  what an independent review of the new playback code found (a lost connection
-  counted as the end, among others); real episode numbers for shows that TMDB
-  numbers straight through; small leftovers from the old reviews.
+## What changed since v0.5.0 (and why)
+STATE.md has the entries, PLAN.md S23 the as-built notes. Before 0.6.0 the
+user wanted the tests, speed, data safety and releases audited.
+- **#61:** the highlight on Downloads stays on its button; the backend tests
+  take 6 s instead of 2 min on the dev PC.
+- **#62, start:** Home on the HTPC after 1.8 s instead of 3.35 s. It was
+  nearly all waiting: a port check, and reading the certificates four times.
+- **#62, the backend:** it's started again when it dies, and it ends with the
+  app however that ends. The user's rule: the app must never look like one
+  that can't be closed.
+- **#62, sync:** decided row by row. An episode watched offline could stay on
+  one PC for good.
+- **#62, the rest:** free space before a download, video files only, a
+  question before unmarking a season or show, mpv opens only its own file.
+- **#62, releases:** the key is no longer in the job that runs everybody
+  else's code; exact package versions; Python 3.14 everywhere; a trial run.
+- **#63:** the version, and the new public key.
 
 ## Decisions
 - **Skip intro uses the file's chapters only.** Online databases were
-  measured on the user's own episodes and turned down: about 60% covered,
-  often in disagreement, thin for new shows.
+  measured on the user's own episodes and turned down.
 - **No player embedded in the app.** A separate mpv window is fine; embedding
   could undo the playback tuning.
 - **On hold until the user decides:** the Now Playing screen, the mini player,
@@ -48,6 +51,8 @@ STATE.md has one entry per step, PLAN.md S22 the as-built notes.
 - **0.6.0 is UI/UX improvements, picked by the user.** Decided so far: 2 px
   more on all text. The list to pick from is in
   docs/review-2026-12-24-v0.5.0.md.
+- **Nothing of the app outlives its window,** starts it again, or starts with
+  Windows (2026-12-25, AGENTS.md).
 - **Not planned:** more anime sources; preferring the same release group;
   season-pack downloads; refresh-rate switching; external subtitles.
 
@@ -76,9 +81,10 @@ STATE.md has one entry per step, PLAN.md S22 the as-built notes.
    `%LOCALAPPDATA%\HomeMedia\logs\backend.log` through the connected
    folder. For the HTPC, read `logs\backend.log` in the main checkout after
    the user's Get HTPC logs, and check its times first.
-6. GitHub runs all the tests on every push (backend on Windows, about
-   4 minutes; browser on Linux; the real mpv.exe on Windows). Wait for them
-   before handing a branch over.
+6. GitHub runs all the tests on every push (backend, the real mpv.exe and the
+   shell's Rust tests on Windows; browser on Linux), about 3 minutes. Wait
+   for them before handing a branch over. A push that only changes .md files
+   runs none.
 7. To test a fresh install without touching the real data, start the test
    build from a PowerShell window with `$env:LOCALAPPDATA` set to an empty
    folder, and delete that folder afterwards: it holds a working Drive
@@ -92,15 +98,24 @@ STATE.md has one entry per step, PLAN.md S22 the as-built notes.
    agents), within reason.
 
 ## Next steps
-1. **The user:** says what goes into 0.6.0, and whether the Downloads
-   highlight bug (review 2026-12-24 §1) is fixed before it.
-2. **0.6.0** (above).
+1. **The database copy and the first start of the day**
+   (docs/review-2026-12-25-v0.5.1.md §1 and §2), as one round.
+2. **0.6.0:** the user says what goes in.
 3. **When it comes up:**
    - Skip intro in a real episode: read the chapters in backend.log.
    - The HTTP 400 on a just-added torrent: read its body in backend.log.
-4. The rest of docs/review-2026-12-24-v0.5.0.md, in its suggested order.
+4. The rest of docs/review-2026-12-25-v0.5.1.md, in its suggested order.
 
 ## Gotchas learned
+- **Defender stops the backend of an app that a script opened** from a
+  command pasted into Windows+R. Tests on the HTPC start from a normal
+  PowerShell window, and the user opens the app himself (AGENTS.md).
+- **Measure, don't go by feel:** the user wants numbers from the HTPC. The
+  baseline and how it was taken are in docs/perf-baseline.md.
+- **Times on GitHub vary a lot:** the same release job took 8.6 and 11.1
+  minutes an hour apart.
+- **Task Manager asks an app to close before it stops it,** so a normal
+  close can start and then be cut off.
 - **mpv says "eof" for a lost connection too.** `hm-ended` (home_media.lua)
   tells where the file really was; never take "eof" alone for the end.
 - **After loadfile, mpv can still answer for the last file** (duration, eof).
@@ -160,17 +175,19 @@ STATE.md has one entry per step, PLAN.md S22 the as-built notes.
   lines: `backend starting: build=[...]` (which build), `sync (...): pushed=N
   ... N read, M unchanged`, `hdr low spec: ...`, `restarting mpv: ... (hdr
   low spec was on)`, `drive: using the HomeMedia folder`, `tmdb cache:
-  removed N old answers`.
+  removed N old answers`. In shell.log: `port check: ... (N ms)`, `backend
+  exited while the app was open`, `starting the backend again`.
 - **Website:** `gh-pages` branch, served at
   `https://marcpelve.github.io/home-media/` (`index.html`,
   `privacy.html`, `terms.html`). The privacy policy describes what the
-  app does with Drive data; update it if that changes (0.5.0 didn't).
+  app does with Drive data; update it if that changes (0.5.1 didn't).
 - **Scripts:** `scripts\build-test.bat`, `scripts\sync-main.bat`,
   `scripts\anime_survey.py`, `scripts\anime_source_probe.py`,
   `scripts\scrape_timing.py`, `scripts\measure.ps1`,
-  `scripts\measure_home.py`, `scripts\hdr_check.py`.
-- **Tests:** 915 backend; 19 browser files (`desktop/tests/smoke_*.py`, all
-  faked), run by `run_all.py`.
-- **Plan and results:** PLAN.md S20-S22, `docs/playback-smoothness.md`.
-- **Backlog:** `docs/review-2026-12-24-v0.5.0.md` first, then the older
+  `scripts\measure_home.py`, `scripts\hdr_check.py`,
+  `scripts\update-python-packages.bat` (about once per release).
+- **Tests:** 1,055 backend; 22 browser files (`desktop/tests/smoke_*.py`, all
+  faked), run by `run_all.py`; 8 in the shell (`cargo test --lib`).
+- **Plan and results:** PLAN.md S20-S23, `docs/playback-smoothness.md`.
+- **Backlog:** `docs/review-2026-12-25-v0.5.1.md` first, then the older
   `docs/review-*.md`.
