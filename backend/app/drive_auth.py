@@ -51,6 +51,10 @@ ROOT_SUBFOLDERS = ("movies", "shows")
 # Refresh a touch before expiry so a call can't straddle the boundary.
 _REFRESH_SKEW_S = 60.0
 
+# Google's access tokens last an hour. An expiry further away than that was
+# stored while this PC's clock ran ahead, and the token may be long dead.
+_TOKEN_LIFE_S = 3600.0
+
 
 class DriveAuthError(Exception):
     """Raised when the OAuth connect or token exchange fails."""
@@ -262,7 +266,7 @@ def _store_tokens(db_path: str, tokens: dict) -> None:
     # existing stored refresh token.
     if "refresh_token" in tokens:
         _set_setting(db_path, "drive_refresh_token", tokens["refresh_token"])
-    expires_in = tokens.get("expires_in", 3600)
+    expires_in = min(tokens.get("expires_in", _TOKEN_LIFE_S), _TOKEN_LIFE_S)
     _set_setting(
         db_path, "drive_access_expires_at", str(time.time() + expires_in)
     )
@@ -293,7 +297,7 @@ def get_valid_access_token(
         expires_at = 0.0
 
     # Token still valid (not within the skew window).
-    if time.time() < expires_at - _REFRESH_SKEW_S:
+    if _REFRESH_SKEW_S < expires_at - time.time() < _TOKEN_LIFE_S + _REFRESH_SKEW_S:
         return access
 
     # Need a refresh: requires a stored refresh token + client credentials.

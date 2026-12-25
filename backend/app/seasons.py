@@ -30,6 +30,8 @@ import logging
 import re
 import sqlite3
 
+from app.watch import newer_than
+
 log = logging.getLogger("app.seasons")
 
 ANIMATION = 16
@@ -323,7 +325,8 @@ def store_choice(db_path: str, tmdb_id: int, choice: str, media_type: str = "tv"
         conn.execute(
             "INSERT INTO season_layout (title_id, type, choice, chosen_at) "
             "VALUES (?, ?, ?, datetime('now')) ON CONFLICT(title_id, type) "
-            "DO UPDATE SET choice = excluded.choice, chosen_at = excluded.chosen_at",
+            "DO UPDATE SET choice = excluded.choice, "
+            f"chosen_at = {newer_than('season_layout.chosen_at')}",
             (tmdb_id, media_type, choice))
         conn.commit()
     finally:
