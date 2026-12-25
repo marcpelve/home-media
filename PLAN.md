@@ -281,7 +281,15 @@ Watch tracking model (the key requirement):
   torrent never showed up in the old 6 s poll. Torbox's error codes become
   readable reasons in the response's `error`; network failures give
   "Couldn't reach Torbox". The file is picked by season/episode (SxxEyy or
-  8x09 in the file name, samples skipped), else the largest video.
+  8x09 in the file name, samples skipped), else the largest video. A torrent
+  without a video file gives an error, and a download is refused unless its
+  file name ends in a video extension (since v0.5.1).
+- Disk space (since v0.5.1): a download starts only if it fits next to what
+  the running ones still need, with 2 GB to spare; else POST /downloads
+  answers 507 with a `detail` to show, and a season download stops there. One
+  that fills the disk anyway ends as "Disk full" and keeps its partial file,
+  minus the last 256 MB. A row that says it's running without a task counts
+  as failed.
 
 ### 8.4 Cocoscrapers (standalone) - the P1 spike
 Verified from source (v1.0.32): it is pure Python. The ONLY files that touch

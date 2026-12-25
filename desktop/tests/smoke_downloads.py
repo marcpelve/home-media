@@ -58,7 +58,7 @@ def check(name, ok, detail=""):
     print(("PASS " if ok else "FAIL ") + name + (f"  [{detail}]" if detail else ""))
 
 
-def new_page(browser, calls):
+def new_page(browser, calls, refused=None):
     page = browser.new_page()
     page.add_init_script(TAURI_STUB)
 
@@ -69,6 +69,8 @@ def new_page(browser, calls):
         if path == "/downloads" and method == "GET":
             return r.fulfill(json=calls_downloads(calls))
         if path == "/downloads" and method == "POST":
+            if refused:
+                return r.fulfill(status=507, json={"detail": refused})
             return r.fulfill(json={"id": 9})
         if path == "/sources/resolve":
             return r.fulfill(json={"download_url": "https://cdn/x", "file_id": 1,
@@ -132,6 +134,19 @@ def main():
         body = posts[0] if posts else {}
         check("download request sends the season",
               body.get("season") == 2 and body.get("episode") == 3, str(body))
+        page.close()
+
+        # One the backend refuses says why, in its words.
+        why = "Not enough disk space. This needs 10.0 GB plus 2.0 GB to spare, and 3.0 GB is free."
+        page = new_page(browser, [], refused=why)
+        res = page.evaluate("""async () => {
+          const said = [];
+          const r = await pickSourceDownload({id: 7, _type: 'tv', name: 'Show'}, {hash: 'abc'}, 2, 3,
+            { step() {}, done() { said.push("done"); }, fail(m) { said.push(m); } });
+          return { r, said };
+        }""")
+        check("a refused download says why", res["said"] == [why]
+              and res["r"] == {"ok": False, "error": why}, str(res))
         page.close()
 
         # Library title page: labels and season-aware removal.

@@ -355,7 +355,7 @@ async function pickSourceDownload(d, source, season, episode, reporter, signal) 
     // The file the backend picked (the episode's video in a season pack).
     const files = resolved.files || [];
     const target = files.find((f) => f.file_id === resolved.file_id) || files[0] || {};
-    await api("/downloads", {
+    const res = await fetch(API + "/downloads", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -374,6 +374,14 @@ async function pickSourceDownload(d, source, season, episode, reporter, signal) 
         } : {}),
       }),
     });
+    if (!res.ok) {
+      // A refusal says why (no room on the disk, for one).
+      const said = await res.json().catch(() => null);
+      const error = said && typeof said.detail === "string" ? said.detail
+        : `Download failed: ${res.status} ${res.statusText}`;
+      r.fail(error);
+      return { ok: false, error };
+    }
     r.done();
     toast("Download started");
     return { ok: true };

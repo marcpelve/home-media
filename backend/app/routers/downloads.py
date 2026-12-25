@@ -11,7 +11,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
-from app.downloads import DownloadManager
+from app.downloads import DownloadManager, DownloadRefused, NoSpace
 from app.routers.sources import SourceQuery, get_sources
 from app.routers.torbox import ResolveRequest, resolve
 from app.season_downloads import SeasonJobs, Target
@@ -64,18 +64,22 @@ def _get_jobs(request: Request) -> SeasonJobs:
 @router.post("")
 async def start_download(req: DownloadRequest, request: Request):
     mgr = _get_manager(request)
-    dl_id = mgr.start(
-        req.hash,
-        req.file_url,
-        title_id=req.title_id,
-        episode=req.episode,
-        season=req.season,
-        size_bytes=req.size_bytes,
-        filename=req.filename,
-        media_type=req.type,
-        display_season=req.display_season,
-        display_episode=req.display_episode,
-    )
+    try:
+        dl_id = mgr.start(
+            req.hash,
+            req.file_url,
+            title_id=req.title_id,
+            episode=req.episode,
+            season=req.season,
+            size_bytes=req.size_bytes,
+            filename=req.filename,
+            media_type=req.type,
+            display_season=req.display_season,
+            display_episode=req.display_episode,
+        )
+    except DownloadRefused as e:
+        # The page shows the detail as it is.
+        raise HTTPException(status_code=507 if isinstance(e, NoSpace) else 400, detail=str(e))
     return {"id": dl_id}
 
 
