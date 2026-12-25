@@ -159,7 +159,13 @@ call npm run build || exit /b 1
 echo === [7/7] Tauri build, the first in a new worktree compiles all Rust crates (%TIME%)
 call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" > nul || exit /b 1
 cd /d "%WT%\desktop\src-tauri" || exit /b 1
-call npx --yes @tauri-apps/cli@2 build || exit /b 1
+rem The Tauri CLI from package-lock.json, the crates from Cargo.lock, as in a
+rem release. npm runs only when the lock file changed: it needs internet.
+fc /b "%WT%\desktop\package-lock.json" "%WT%\desktop\node_modules\installed-lock.json" > nul 2>&1 || (
+  call npm ci --prefix "%WT%\desktop" --ignore-scripts --no-audit --no-fund || exit /b 1
+  copy /y "%WT%\desktop\package-lock.json" "%WT%\desktop\node_modules\installed-lock.json" > nul
+)
+call "%WT%\desktop\node_modules\.bin\tauri.cmd" build -- --locked || exit /b 1
 if not exist "%WT%\desktop\src-tauri\target\release\desktop.exe" exit /b 1
 echo.
 echo Built: %WT%\desktop\src-tauri\target\release\desktop.exe (%TIME%)

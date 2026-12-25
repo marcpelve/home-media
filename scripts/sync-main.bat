@@ -117,7 +117,13 @@ call npm run build || exit /b 1
 echo --- Tauri build
 call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" > nul || exit /b 1
 cd /d "%REPO%\desktop\src-tauri" || exit /b 1
-call npx --yes @tauri-apps/cli@2 build
+rem The Tauri CLI from package-lock.json, the crates from Cargo.lock, as in a
+rem release. npm runs only when the lock file changed: it needs internet.
+fc /b "%REPO%\desktop\package-lock.json" "%REPO%\desktop\node_modules\installed-lock.json" > nul 2>&1 || (
+  call npm ci --prefix "%REPO%\desktop" --ignore-scripts --no-audit --no-fund || exit /b 1
+  copy /y "%REPO%\desktop\package-lock.json" "%REPO%\desktop\node_modules\installed-lock.json" > nul
+)
+call "%REPO%\desktop\node_modules\.bin\tauri.cmd" build -- --locked || exit /b 1
 if not exist "%REPO%\desktop\src-tauri\target\release\desktop.exe" exit /b 1
 echo.
 findstr /c:"\"version\"" "%REPO%\desktop\src-tauri\tauri.conf.json"
