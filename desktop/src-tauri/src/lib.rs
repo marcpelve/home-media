@@ -6,6 +6,7 @@ use tauri::{App, Manager, WindowEvent};
 use tauri_plugin_updater::UpdaterExt;
 
 mod backend;
+mod job;
 mod port;
 
 /// Update info surfaced to the frontend.

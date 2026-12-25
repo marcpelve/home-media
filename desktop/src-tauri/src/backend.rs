@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Manager};
 
-use crate::{port, shell_log, Closing};
+use crate::{job, port, shell_log, Closing};
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -119,6 +119,9 @@ fn spawn(app: &AppHandle) -> Option<Child> {
     match cmd.spawn() {
         Ok(child) => {
             shell_log(&format!("started backend pid {}: {}", child.id(), sidecar.display()));
+            if let Err(e) = job::tie(&child) {
+                shell_log(&format!("couldn't tie the backend to the app (it runs, but may outlive a killed app): {e}"));
+            }
             Some(child)
         }
         Err(e) => {

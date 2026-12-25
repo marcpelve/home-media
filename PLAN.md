@@ -812,6 +812,9 @@ release PR #22. Differences from the plan and the new surface:
     open and starts it again when it dies (`backend.rs`: at most twice in 10
     minutes, not when it was asked to stop). The page waits for it, or shows
     "The backend stopped." with Retry (`start_backend`).
+  - The backend and mpv end with the app's process, also when that is killed
+    (`job.rs`, a Windows job object). A film's HDR is put back at the next
+    start then, as after a crash.
 - **Frontend screens:**
   - Settings is a rail of five categories (Playback: Play button,
     Fullscreen mode, HDR; Language; Accounts: Torbox, TMDB, Google Drive,

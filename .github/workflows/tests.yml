@@ -64,6 +64,26 @@ jobs:
           python -m pip install --only-binary :all: -r backend/requirements.txt
           python backend/check_mpv.py
 
+  # The shell's own tests. It also means the Rust code compiles on Windows
+  # before the dev PC's build finds out. build.rs and the tauri macros want
+  # the folders a real build fills.
+  shell:
+    name: Shell (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Test
+        working-directory: desktop/src-tauri
+        run: |
+          mkdir -p ../dist resources/home-media
+          cp ../src/index.html ../dist/
+          touch resources/home-media/placeholder
+          cargo test --locked --lib
+
   browser:
     name: Browser (Linux)
     runs-on: ubuntu-latest

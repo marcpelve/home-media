@@ -355,6 +355,10 @@ that the version out now accepts.
   asked to stop, so it isn't started again: a failure must not exit with 0.
   A reused backend isn't watched. `api()` (core.js) waits for the new one and
   repeats a GET, never anything else.
+- Ending the app must always end all of it (the user, 2026-12-25): the backend
+  and its mpv are in a job object that ends with the app's process (job.rs).
+  Never start anything that outlives the window, starts the window again, or
+  starts with Windows.
 - Every `httpx.Client(...)` in the app gets `verify=tls.context()`
   (app/tls.py): each context of its own reads all certificates again
   (0.2 s on the HTPC). tests/test_tls.py fails without it.
