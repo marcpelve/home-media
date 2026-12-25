@@ -130,9 +130,9 @@ def run_one(path: Path, url: str) -> tuple[str, str, float, str]:
                               capture_output=True, text=True, encoding="utf-8", errors="replace",
                               timeout=TEST_TIMEOUT_S)
     except subprocess.TimeoutExpired as e:
-        out = (e.stdout or "") + (e.stderr or "")
-        if isinstance(out, bytes):
-            out = out.decode("utf-8", "replace")
+        # Bytes here, whatever text= says.
+        out = "".join(o.decode(errors="replace") if isinstance(o, bytes) else o or ""
+                      for o in (e.stdout, e.stderr))
         return "fail", f"timed out after {TEST_TIMEOUT_S} s", time.monotonic() - start, out
     secs = time.monotonic() - start
     out = proc.stdout + proc.stderr
