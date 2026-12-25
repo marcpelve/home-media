@@ -377,6 +377,11 @@ that the version out now accepts.
   database for any other error (locked, disk full), and never delete one: the
   old files go to backups/damaged-<date>. A new table is copied by itself; one
   that can be made again belongs in `LEFT_OUT`.
+- Only Home's own requests may use expired TMDB answers without waiting
+  (`with saved_answers_first():` in the route). What decides which episode
+  plays or gets downloaded must wait for the new one. A row on Home that
+  changes by itself keeps its cards (`updateCards` in menus.js), so the
+  highlight can't end up on another title.
 - The shell's `backend::stop` asks the backend to stop (POST /shutdown) and
   kills it only after 5 s, so the lifespan shutdown (final save, pusher
   flush) normally runs. Still, anything that must happen before exit (save,

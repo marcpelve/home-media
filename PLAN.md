@@ -214,6 +214,14 @@ Watch tracking model (the key requirement):
   - Images -> download to local disk (cache dir) and serve locally; do not
     re-fetch. TMDB image CDN URLs are stable.
   - Trending/search -> short TTL (minutes) in-memory/DB.
+  - Home doesn't wait for expired answers (after v0.5.1,
+    `tmdb.saved_answers_first`): one that expired up to 7 days ago is used at
+    once, and the new one is fetched behind it, 4 at a time. `GET /watch` says
+    how many (`refreshing`), `GET /watch/refreshed` when they're here (`done`,
+    `changed`), and the page then refreshes Continue Watching once, without
+    moving the highlight. The other rows are new the next time Home is drawn.
+    Everything else (a title's page, search, play next) waits for the new
+    answer.
 - Best practice: batch by ID, reuse cached rows, never hammer the API.
 
 ### 8.2 Trakt (tracking + sync)

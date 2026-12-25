@@ -18,6 +18,7 @@ from pydantic import BaseModel
 from app import library, seasons, watch
 from app.sync import normalize_ts, push_key_for
 from app.title_identity import TYPES, resolve_type_db
+from app.tmdb import SavedAnswers, saved_answers_first
 
 log = logging.getLogger("app.library")
 
@@ -77,9 +78,28 @@ async def watch_list(request: Request):
     play, a rewatch) don't hold it in the row. A movie is a single card while
     it is incomplete. Titles that cannot be resolved (offline, unknown id) are
     skipped so the row still renders the rest.
+
+    The TMDB part can be a day old (saved_answers_first), so an episode from
+    last night may still be missing. `refreshing` is then how many new answers
+    are being fetched, and GET /watch/refreshed says when they're here.
     """
-    return {"items": await continue_watching(request.app.state.db_path,
-                                             request.app.state.tmdb_client)}
+    with saved_answers_first() as saved:
+        items = await continue_watching(request.app.state.db_path,
+                                        request.app.state.tmdb_client)
+    request.app.state.continue_saved = saved
+    if saved.refreshes:
+        log.info("home: Continue Watching used %d saved answers, fetching the new ones",
+                 len(saved.refreshes))
+    return {"items": items, "refreshing": len(saved.refreshes)}
+
+
+@router.get("/refreshed")
+async def watch_refreshed(request: Request):
+    """Whether the new answers behind the last GET /watch are here, and how
+    many differ. Asked again and again rather than held open: a request that
+    waits would delay closing the app."""
+    saved = getattr(request.app.state, "continue_saved", None) or SavedAnswers()
+    return {"done": saved.done, "changed": saved.changed}
 
 
 # How many titles Continue Watching looks up at once. Overlapping the

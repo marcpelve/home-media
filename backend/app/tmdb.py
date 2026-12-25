@@ -2,15 +2,18 @@
 
 Used by the /tmdb/* router. All calls are cached at day-level TTLs to be
 gentle on TMDB's rate limits. The Bearer token comes from Config and is
-never logged.
+never logged. Home's requests don't wait for expired answers
+(saved_answers_first).
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import json
 import logging
+import re
 import time
 import urllib.parse
 from datetime import date, timedelta
@@ -55,6 +58,13 @@ AIRING_RECENT_DAYS = 14
 # TMDB unreachable: for this long, whatever is saved is used straight away
 # instead of waiting for each request to time out.
 OFFLINE_RETRY_S = 60.0
+# Home (saved_answers_first): how long after it expired an answer may still be
+# shown while the new one is fetched. prune_cache keeps the lists as long.
+SAVED_OK_S = 7 * 86_400
+# Those fetches start after this, so Home's own requests and drawing go
+# first on a slow PC, and run a few at a time (as CW_CONCURRENCY).
+REFRESH_AFTER_S = 0.5
+REFRESH_AT_ONCE = 4
 AIRING_STATUSES = frozenset({"Returning Series", "In Production", "Planned", "Pilot"})
 
 
@@ -93,6 +103,55 @@ def season_ttl(season: dict, today: date | None = None) -> int:
     return TTL_DETAILS
 
 
+class SavedAnswers:
+    """The saved answers one request used, each with the fetch of its new one."""
+
+    def __init__(self) -> None:
+        self.refreshes: set[asyncio.Task] = set()
+
+    @property
+    def done(self) -> bool:
+        return all(t.done() for t in self.refreshes)
+
+    @property
+    def changed(self) -> int:
+        """How many new answers differ from the saved ones, so far."""
+        return sum(t.done() and not t.cancelled() and t.result() for t in self.refreshes)
+
+
+_saved_first: contextvars.ContextVar[SavedAnswers | None] = contextvars.ContextVar(
+    "saved_first", default=None)
+
+
+@contextlib.contextmanager
+def saved_answers_first():
+    """For Home's requests: inside this, an expired answer (SAVED_OK_S) is
+    used at once and the new one is fetched behind it, so the first opening
+    of the day doesn't wait for TMDB. Everything else waits for the new one:
+    a title's page must know today's episodes."""
+    saved = SavedAnswers()
+    token = _saved_first.set(saved)
+    try:
+        yield saved
+    finally:
+        _saved_first.reset(token)
+
+
+# These move every day, and nothing on Home shows them.
+_NOT_SHOWN = {"popularity", "vote_average", "vote_count"}
+
+
+def _shown(value):
+    """A payload without _NOT_SHOWN, to tell whether anything really changed."""
+    if isinstance(value, dict):
+        return {k: _shown(v) for k, v in value.items() if k not in _NOT_SHOWN}
+    if isinstance(value, list):
+        return [_shown(v) for v in value]
+    return value
+
+
+_DATE = re.compile(r"\d{4}-\d\d-\d\d")
+
 # What a damaged database or row raises (_cache_failed).
 _CACHE_ERRORS = (sqlite3.Error, ValueError, TypeError)
 
@@ -121,7 +180,15 @@ class TmdbClient:
         self._locks: dict[str, asyncio.Lock] = {}
         self._offline_until = 0.0  # time.monotonic()
         self._cache_warned_at: float | None = None  # time.monotonic()
-        # Requests that went to TMDB (cache misses), for timing log lines.
+        self._refreshing: dict[str, asyncio.Task] = {}  # cache key -> fetch behind Home
+        self._refresh_gate = asyncio.Semaphore(REFRESH_AT_ONCE)
+        self._refresh_paused_until = 0.0  # time.monotonic()
+        self._refresh_started = 0.0  # time.monotonic()
+        self._refresh_errors: list[str] = []
+        self._refresh_count = self._refresh_changed = 0
+        self._gone: set[str] = set()  # cache keys TMDB answered 404 for
+        # Requests that went to TMDB (cache misses) while someone waited, for
+        # timing log lines.
         self.network_fetches = 0
 
     async def __aenter__(self) -> "TmdbClient":
@@ -139,6 +206,10 @@ class TmdbClient:
         await self.close()
 
     async def close(self) -> None:
+        refreshes = list(self._refreshing.values())
+        for task in refreshes:
+            task.cancel()
+        await asyncio.gather(*refreshes, return_exceptions=True)
         if self._owns_client and self._client is not None:
             await self._client.aclose()
             self._client = None
@@ -170,7 +241,8 @@ class TmdbClient:
     def set_key(self, key: str) -> None:
         """Store the API token in the settings table (in-app auth)."""
         self._set_setting("tmdb_api_key", key.strip())
-        self._offline_until = 0.0  # ask again now, not in a minute
+        # Ask again now, not in a minute.
+        self._offline_until = self._refresh_paused_until = 0.0
 
     def get_key(self) -> str | None:
         """The API token stored in the settings table, if any."""
@@ -270,6 +342,21 @@ class TmdbClient:
             self._cache_failed("read", e)
             return None
 
+    def _cache_recent(self, path: str) -> tuple[dict, str] | None:
+        """The saved payload, parsed and as text, if it expired at most
+        SAVED_OK_S ago. The lists of what's new have today's date in their
+        path: an earlier day's does for those."""
+        try:
+            with contextlib.closing(sqlite3.connect(self._db_path)) as conn:
+                row = conn.execute(
+                    "SELECT payload FROM tmdb_cache WHERE path GLOB ? "
+                    "AND created_at + ttl_seconds > ? ORDER BY created_at DESC LIMIT 1",
+                    (_DATE.sub("????-??-??", path), time.time() - SAVED_OK_S)).fetchone()
+            return (json.loads(row[0]), row[0]) if row else None
+        except _CACHE_ERRORS as e:
+            self._cache_failed("read", e)
+            return None
+
     def prune_cache(self) -> int:
         """Delete saved answers nothing reads again; returns how many.
 
@@ -302,6 +389,63 @@ class TmdbClient:
         except _CACHE_ERRORS as e:
             self._cache_failed("save to", e)
 
+    # -- new answers behind Home (saved_answers_first) -----------------------
+
+    def _refresh_later(self, key: str, *args) -> asyncio.Task:
+        """The running fetch of this answer, or a new one."""
+        task = self._refreshing.get(key)
+        if task is None:
+            if not self._refreshing:
+                self._refresh_started = time.monotonic()
+                self._refresh_count = self._refresh_changed = 0
+                self._refresh_errors = []
+            self._refresh_count += 1
+            task = self._refreshing[key] = asyncio.create_task(self._refresh(key, *args))
+            task.add_done_callback(lambda t: self._refresh_ended(key, t))
+        return task
+
+    async def _refresh(self, key: str, old: str, path: str, ttl: int, params: dict | None,
+                       ttl_for: Callable[[dict], int] | None) -> bool:
+        """Fetch and save the new answer; True when it differs from the old
+        one in something Home can show. Never raises: Home has its answer."""
+        await asyncio.sleep(REFRESH_AFTER_S)
+        async with self._refresh_gate:
+            if self._refresh_paused():
+                self._refresh_errors.append("not asked")
+                return False
+            try:
+                new = await self._fetch(path, ttl, params, ttl_for, behind=True)
+                return _shown(json.loads(old)) != _shown(new)
+            except Exception as e:
+                status = e.response.status_code if isinstance(e, httpx.HTTPStatusError) else 0
+                if status == 404:
+                    # Gone from TMDB: Home drops it, as without a saved answer.
+                    self._gone.add(key)
+                    return True
+                self._refresh_errors.append(f"HTTP {status}" if status else type(e).__name__)
+                if status < 500:
+                    # No connection, a refused key or too many requests: the
+                    # others would only fail too.
+                    self._refresh_paused_until = time.monotonic() + OFFLINE_RETRY_S
+                return False
+
+    def _refresh_paused(self) -> bool:
+        return time.monotonic() < max(self._offline_until, self._refresh_paused_until)
+
+    def _refresh_ended(self, key: str, task: asyncio.Task) -> None:
+        self._refreshing.pop(key, None)
+        if task.cancelled():
+            return  # closing
+        self._refresh_changed += task.result()
+        if self._refreshing:
+            return
+        failed = len(self._refresh_errors)
+        log.log(logging.WARNING if failed else logging.INFO,
+                "home: refreshed %d of %d saved answers, %d changed, %d ms%s",
+                self._refresh_count - failed, self._refresh_count, self._refresh_changed,
+                (time.monotonic() - self._refresh_started) * 1000,
+                f" (first error: {self._refresh_errors[0]})" if failed else "")
+
     # -- core fetch ----------------------------------------------------------
 
     async def _fetch(
@@ -310,6 +454,7 @@ class TmdbClient:
         ttl: int,
         params: dict | None = None,
         ttl_for: Callable[[dict], int] | None = None,
+        behind: bool = False,
     ) -> dict:
         """Fetch a TMDB path with cache + de-duplication.
 
@@ -320,6 +465,10 @@ class TmdbClient:
 
         ttl_for, if given, picks the TTL from the payload itself (stored on
         write, applied on read alongside the stored one); ttl is the default.
+
+        Inside saved_answers_first() an expired answer is used straight away.
+        behind=True is the fetch that follows it (_refresh, which also logs
+        for it): only a new answer will do, so a failure is raised.
         """
         # Cache key must include params: same path with different query
         # strings (e.g. search) must not collide, else the first result wins.
@@ -328,6 +477,15 @@ class TmdbClient:
         cached = self._cache_get(cache_key, ttl, ttl_for)
         if cached is not None:
             return cached
+
+        saved = None if behind else _saved_first.get()
+        if saved is not None and cache_key not in self._gone:
+            old = self._cache_recent(cache_key)
+            if old is not None:
+                if self.is_configured() and not self._refresh_paused():
+                    saved.refreshes.add(self._refresh_later(
+                        cache_key, old[1], path, ttl, params, ttl_for))
+                return old[0]
 
         # De-duplicate in-flight requests per cache key
         if cache_key not in self._locks:
@@ -341,7 +499,7 @@ class TmdbClient:
             if cached is not None:
                 return cached
 
-            if time.monotonic() < self._offline_until:
+            if time.monotonic() < self._offline_until and not behind:
                 old = self._cache_any_age(cache_key)
                 if old is not None:
                     return old
@@ -356,7 +514,7 @@ class TmdbClient:
                 raise TmdbNotConfigured("no TMDB key yet")
 
             client = self._client
-            self.network_fetches += 1
+            self.network_fetches += not behind
             try:
                 resp = await client.get(
                     path,
@@ -365,6 +523,8 @@ class TmdbClient:
                 )
                 resp.raise_for_status()
             except httpx.HTTPStatusError as e:
+                if behind:
+                    raise
                 # 404 is routine (title() probes movie before tv); log only
                 # real failures.
                 status = e.response.status_code
@@ -377,6 +537,8 @@ class TmdbClient:
                 raise
             except httpx.HTTPError as e:
                 self._offline_until = time.monotonic() + OFFLINE_RETRY_S
+                if behind:
+                    raise
                 old = self._cache_any_age(cache_key)
                 log.warning("TMDB %s failed: %s%s", path, type(e).__name__,
                             "; using the saved copy" if old is not None else "")
@@ -384,6 +546,7 @@ class TmdbClient:
                     return old
                 raise
             self._offline_until = 0.0
+            self._gone.discard(cache_key)
             data = resp.json()
             self._cache_set(cache_key, data, ttl_for(data) if ttl_for else ttl)
             return data

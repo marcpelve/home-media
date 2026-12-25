@@ -12,7 +12,7 @@ from pydantic import BaseModel
 
 from app.routers.library import _schedule_push
 from app.seasons import AUTO, TMDB_ORDER, season_layout, store_choice
-from app.tmdb import TmdbClient
+from app.tmdb import TmdbClient, saved_answers_first
 
 router = APIRouter(prefix="/tmdb", tags=["tmdb"])
 
@@ -45,28 +45,32 @@ async def search(request: Request, q: str = Query(..., min_length=1)):
 async def home(request: Request):
     _ensure_configured(request)
     client = get_tmdb_client(request)
-    return await client.home()
+    with saved_answers_first():
+        return await client.home()
 
 
 @router.get("/popular")
 async def popular(request: Request):
     _ensure_configured(request)
     client = get_tmdb_client(request)
-    return await client.popular()
+    with saved_answers_first():
+        return await client.popular()
 
 
 @router.get("/latest")
 async def latest(request: Request):
     _ensure_configured(request)
     client = get_tmdb_client(request)
-    return await client.latest()
+    with saved_answers_first():
+        return await client.latest()
 
 
 @router.get("/anime")
 async def anime(request: Request):
     """The Anime tab's rows: airing, popular, new, top (TmdbClient.anime)."""
     _ensure_configured(request)
-    return await get_tmdb_client(request).anime()
+    with saved_answers_first():
+        return await get_tmdb_client(request).anime()
 
 
 @router.get("/recommendations")
@@ -75,7 +79,8 @@ async def recommendations(request: Request):
     TMDB's recommendations for the titles watched here (app.recommendations)."""
     _ensure_configured(request)
     from app import recommendations as recs
-    return await recs.build(request.app.state.db_path, get_tmdb_client(request))
+    with saved_answers_first():
+        return await recs.build(request.app.state.db_path, get_tmdb_client(request))
 
 
 @router.get("/categories")
