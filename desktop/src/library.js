@@ -473,9 +473,11 @@ async function removeDownload(page, card) {
 
 async function clearFailedDownloads(page) {
   page.clearAll.disabled = true;
+  let kept = 0;
   for (const card of [...page.failed]) {
-    try { await api(card.path, { method: "DELETE" }); } catch (e) { /* best-effort */ }
+    try { await api(card.path, { method: "DELETE" }); } catch (e) { kept += 1; }
   }
+  if (kept) toast(`Couldn't clear ${kept} of them`);
   await refreshAfterRemoving(page);
   page.clearAll.disabled = false;
 }
